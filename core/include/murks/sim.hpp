@@ -93,6 +93,12 @@ float slope_factor_min(int mobility); // the smallest slope_factor can be (x0.84
 // Forest and towns hide a unit that sits still (or moves deliberately) and has not fired for
 // a few minutes: it is spotted only within these ranges, beyond them only by chance.
 constexpr int CONCEAL_SPOT_HEXES = 2;       // 1 km
+// Line of sight through scattered woods and hedgerows (MRK-30): mixed ground, or any open or farmland hex with
+// low cover (at most THIN_COVER_MAX_M, the baker's 6 m "scattered woods") thins a sight line
+// rather than walling it off. A line may pass the cover of THIN_HEXES_BLOCK - 1 such hexes;
+// the next one blocks. Ground always blocks, and forest and town cover still block outright.
+constexpr int THIN_COVER_MAX_M = 6;
+constexpr int THIN_HEXES_BLOCK = 3;
 constexpr int CONCEAL_SPOT_HEXES_RECON = 4; // 2 km
 inline bool terrain_conceals(int terrain) { return terrain == T_FOREST || terrain == T_URBAN || terrain == T_MIXED; }
 // Mixed ground (hedgerows, copses) hides less: a unit sitting still is found within 2 km (3 by recon).
