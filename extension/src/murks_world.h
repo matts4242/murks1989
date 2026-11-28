@@ -131,6 +131,8 @@ public:
     int get_time_minutes() const;
     String get_time_string() const;
     bool is_night() const;
+    Dictionary get_weather() const;          // kind, name, visibility, wet, night, since
+    void set_weather(int kind, double wet);  // sandbox and tests
     bool player_in_hot_zone() const;
     bool player_in_contact() const;
     Dictionary get_objectives() const;

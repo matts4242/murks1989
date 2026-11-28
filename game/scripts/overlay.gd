@@ -175,11 +175,17 @@ func _draw_towns(xf: Transform2D, zoom: float, view: Rect2) -> void:
 		var spots := [Vector2(6, -6), Vector2(-tsz.x * 0.5, -px * 0.6 - 4.0), Vector2(-tsz.x * 0.5, px * 0.6 + tsz.y),
 			Vector2(-tsz.x - 6, -6), Vector2(6, tsz.y + 2)]
 		var p: Vector2 = s + spots[0]
+		var free := false
 		for off in spots:
 			var q: Vector2 = s + off
 			if not _covered(Rect2(q + Vector2(-2, -tsz.y * 0.8), Vector2(tsz.x + 4, tsz.y))):
 				p = q
+				free = true
 				break
+		# A small place whose name would land on a counter goes unnamed: the situation window
+		# names the major town nearest the view. Towns of 10,000 and more are always named.
+		if not free and pop < 10000:
+			continue
 		draw_string_outline(font, p, tname, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 4, Color(1, 1, 0.94, 0.85))
 		draw_string(font, p, tname, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.12, 0.10, 0.08))
 

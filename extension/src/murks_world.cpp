@@ -98,6 +98,8 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_time_minutes"), &MurksWorld::get_time_minutes);
     ClassDB::bind_method(D_METHOD("get_time_string"), &MurksWorld::get_time_string);
     ClassDB::bind_method(D_METHOD("is_night"), &MurksWorld::is_night);
+    ClassDB::bind_method(D_METHOD("get_weather"), &MurksWorld::get_weather);
+    ClassDB::bind_method(D_METHOD("set_weather", "kind", "wet"), &MurksWorld::set_weather);
     ClassDB::bind_method(D_METHOD("player_in_hot_zone"), &MurksWorld::player_in_hot_zone);
     ClassDB::bind_method(D_METHOD("player_in_contact"), &MurksWorld::player_in_contact);
     ClassDB::bind_method(D_METHOD("get_objectives"), &MurksWorld::get_objectives);
@@ -625,6 +627,25 @@ int MurksWorld::advance(int ticks, double budget_ms) { return generated_ ? world
 int MurksWorld::get_time_minutes() const { return (int)world_.time_min; }
 String MurksWorld::get_time_string() const { return to_gd(world_.time_string()); }
 bool MurksWorld::is_night() const { return world_.is_night(); }
+
+// Weather: what the info window and the unit panel show.
+Dictionary MurksWorld::get_weather() const {
+    Dictionary d;
+    d["kind"] = (int)world_.weather;
+    d["name"] = String(murks::weather_name(world_.weather));
+    d["visibility"] = world_.visibility();                       // spotting range factor now
+    d["weather_visibility"] = murks::weather_visibility(world_.weather); // the weather's part alone
+    d["wet"] = world_.ground_wet;
+    d["night"] = world_.is_night();
+    d["since_min"] = (int64_t)(world_.time_min - world_.weather_since);
+    // Off-road going on this ground, as a factor on the dry time.
+    d["mud_tracked"] = murks::mud_factor(murks::M_TRACKED, world_.ground_wet);
+    d["mud_wheeled"] = murks::mud_factor(murks::M_WHEELED, world_.ground_wet);
+    d["mud_foot"] = murks::mud_factor(murks::M_FOOT, world_.ground_wet);
+    return d;
+}
+
+void MurksWorld::set_weather(int kind, double wet) { world_.set_weather(kind, (float)wet); }
 bool MurksWorld::player_in_hot_zone() const { return world_.player_in_hot_zone(); }
 bool MurksWorld::player_in_contact() const { return world_.player_in_contact(); }
 
@@ -904,7 +925,7 @@ Dictionary MurksWorld::get_unit_info(int id) const {
     }
     d["location"] = to_gd(world_.place_name(u.pos));
     d["hex"] = Vector2i(u.pos.col, u.pos.row);
-    d["spot_range_km"] = ti.spot_range * 0.5 * (world_.is_night() ? 0.35 : 1.0);
+    d["spot_range_km"] = world_.effective_spot_range(u) * 0.5; // weather and night, and pinned
     d["weapon_range_km"] = murks::World::weapon_range(u) * 0.5;
     if (const murks::GunInfo *g = ti.indirect ? murks::gun_info(u.equipment) : nullptr) {
         d["gun_name"] = g->label;

@@ -498,6 +498,13 @@ struct Formation {
 
 enum Outcome : uint8_t { OUT_ONGOING = 0, OUT_VICTORY, OUT_DEFEAT };
 
+// Weather: changes hour by hour on its own dice. It cuts spotting range (rain, snow,
+// fog) and rain and snow wet the ground, which slows movement off the roads until it dries.
+enum Weather : uint8_t { W_CLEAR = 0, W_OVERCAST, W_RAIN, W_FOG, W_SNOW, W_COUNT };
+const char *weather_name(int w);         // "clear", "overcast", ...
+float weather_visibility(int w);         // spotting range factor in daylight: 1.0 clear ... 0.2 fog
+float mud_factor(int mobility, float wet); // off-road step cost factor on ground this wet (0-1)
+
 enum EventKind : uint8_t {
     EV_INFO = 0,
     EV_CONTACT,
@@ -677,6 +684,12 @@ public:
     std::vector<uint8_t> save_state() const;
     bool load_state(const uint8_t *data, size_t size, std::string *error = nullptr);
     bool is_night() const;
+    // Weather.
+    uint8_t weather = W_CLEAR;
+    float ground_wet = 0.0f;     // 0 dry ... 1 sodden: rain and snow wet it, sun and wind dry it
+    int64_t weather_since = 0;   // minute the current weather set in
+    float visibility() const;    // spotting range factor now: weather, then x0.35 at night
+    void set_weather(int w, float wet); // for tests, harnesses and the sandbox
     std::string time_string() const { return time_string_at(time_min); }
     static std::string time_string_at(int64_t minutes);
     std::string place_name(HexCoord h) const; // "in Korec" or "8 km E of Wolze"
@@ -749,7 +762,7 @@ public:
     static constexpr float DIRECT_FIRE_WEIGHT = MURKS_DIRECT_FIRE_WEIGHT;
     bool reachable(HexCoord a, HexCoord b) const; // same connected piece of land
     const SimStats &stats() const { return stats_; }
-    void reseed_rng(uint64_t s) { rng_.reseed(s * 31ull + 7); } // for tests and harnesses
+    void reseed_rng(uint64_t s) { rng_.reseed(s * 31ull + 7); wx_rng_.reseed(s * 131ull + 0xA11CEull); } // for tests and harnesses
 
     // Holdings. holding_at: the holding whose footprint holds the hex, -1 none. in_place: the
     // unit stands inside the holding's footprint.
@@ -936,6 +949,8 @@ private:
     bool clock_started_ = false; // the clock has moved since setup (locks the sandbox start time)
     // Civilians (MRK-34), in civilians.cpp.
     Rng civ_rng_;                           // their own dice: spawning never shifts the military rolls
+    Rng wx_rng_;                            // the weather's own dice, for the same reason
+    void update_weather();                  // hourly
     int civ_next_id_ = 0;
     int civ_paths_this_tick_ = 0;
     std::vector<int> active_towns_;         // settlements within reach of the fighting, hourly

@@ -423,7 +423,7 @@ func _process(delta: float) -> void:
 	_prune_selection()
 	_update_oob_under()
 	_update_los()
-	night_tint.color = Color(0.62, 0.66, 0.82) if world.is_night() else Color.WHITE
+	night_tint.color = _sky_tint()
 	map_view.update_view(camera.get_screen_center_position(), camera.zoom.x, get_viewport_rect().size)
 	overlay.queue_redraw()
 	tools.queue_redraw()
@@ -436,6 +436,7 @@ func _process(delta: float) -> void:
 		routes = world.get_supply_routes()
 		hud.refresh(world.get_time_string(), world.is_night(), stats, Engine.get_frames_per_second(),
 			"script %.1f ms · chunks %d" % [script_ms, map_view.chunks.size()])
+		_refresh_situation()
 		hud.set_speed(speed_index, eff != speed_index)
 		_refresh_selection_panel()
 		_refresh_oob()
@@ -2194,6 +2195,29 @@ func _run_uitest() -> void:
 	await _frames(2)
 	check.call(not hud.title_screen.visible and not hud.is_modal(), "New campaign leaves the title screen")
 
+	# The situation window: time, nearest major town, weather and visibility.
+	await _frames(8)
+	var wx0: Dictionary = world.get_weather()
+	check.call(hud.situation_panel.visible and hud.sit_time.text == "06:00" and hud.sit_date.text == "Friday 14 April 1989",
+		"the situation window shows the time and date (%s, %s)" % [hud.sit_time.text, hud.sit_date.text])
+	check.call(hud.sit_place.text.contains("Sulechów"), "it names the major town nearest the view (%s)" % hud.sit_place.text)
+	check.call(hud.sit_weather.text.begins_with(String(wx0["name"]).capitalize()) and hud.sit_weather.text.contains("visibility"),
+		"it gives the weather and visibility (%s)" % hud.sit_weather.text)
+	var wx_was := int(wx0["kind"])
+	var wet_was := float(wx0["wet"])
+	world.set_weather(3, 0.8) # fog on sodden ground
+	await _frames(8)
+	check.call(hud.sit_weather.text.begins_with("Fog") and hud.sit_weather.text.contains("very poor"), "fog: visibility very poor (%s)" % hud.sit_weather.text)
+	check.call(hud.sit_ground.text.begins_with("Ground sodden") and hud.sit_ground.text.contains("wheels +"), "sodden ground and what it costs off-road (%s)" % hud.sit_ground.text)
+	check.call(night_tint.color != Color.WHITE, "the map is greyed under fog")
+	var spot_fog := float(world.get_unit_info(_own_selected_or_first()).get("spot_range_km", 0.0))
+	world.set_weather(0, 0.0)
+	await _frames(4)
+	var spot_clear := float(world.get_unit_info(_own_selected_or_first()).get("spot_range_km", 0.0))
+	check.call(spot_fog > 0.0 and spot_fog < spot_clear * 0.3, "the unit panel's spotting range falls in fog (%.1f km vs %.1f km)" % [spot_fog, spot_clear])
+	world.set_weather(wx_was, wet_was)
+	await _frames(2)
+
 	# Right-click a hex with the whole company selected: the order menu opens; pick Road march here.
 	_select_company_of(0)
 	var own := _own_selected()
@@ -3677,6 +3701,56 @@ func _shot_fire(name: String, zoom: float) -> void:
 
 
 ## `before_capture`, if given, runs once the view has settled (e.g. to open a menu).
+## Some own unit to read figures from in the UI test.
+func _own_selected_or_first() -> int:
+	for i in snapshot.size() / stride:
+		if int(snapshot[i * stride + 1]) == 0:
+			return int(snapshot[i * stride])
+	return 0
+
+
+## The map's colour under the sky: bluer and darker at night, greyer in rain and snow,
+## paler in fog. Multiplies everything drawn on the map, not the panels.
+func _sky_tint() -> Color:
+	var c := Color.WHITE
+	match int(world.get_weather().get("kind", 0)):
+		2: c = Color(0.86, 0.89, 0.94)   # rain
+		3: c = Color(0.92, 0.93, 0.95)   # fog
+		4: c = Color(0.95, 0.96, 1.0)    # snow
+		1: c = Color(0.95, 0.96, 0.97)   # overcast
+	if world.is_night():
+		c *= Color(0.62, 0.66, 0.82)
+	return c
+
+
+const MAJOR_TOWN := 10000   # the situation window names the nearest place at least this big
+
+## The situation window: time, the major town nearest the middle of the view, the weather.
+func _refresh_situation() -> void:
+	var centre := camera.get_screen_center_position()
+	var best := -1
+	var best_d := INF
+	for i in overlay.town_pos.size():
+		if int(overlay.town_pop[i]) < MAJOR_TOWN:
+			continue
+		var d: float = (overlay.town_pos[i] as Vector2).distance_squared_to(centre)
+		if d < best_d:
+			best_d = d
+			best = i
+	var place := ""
+	if best >= 0:
+		var tname: String = overlay.town_names[best]
+		var off: Vector2 = centre - (overlay.town_pos[best] as Vector2)
+		var km := off.length() / 1000.0
+		if km < 1.5:
+			place = tname
+		else:
+			var dirs := ["E", "NE", "N", "NW", "W", "SW", "S", "SE"]
+			var ang := rad_to_deg(atan2(-off.y, off.x))
+			place = "%d km %s of %s" % [roundi(km), dirs[int(floor((ang + 360.0 + 22.5) / 45.0)) % 8], tname]
+	hud.set_situation(int(world.get_time_minutes()), place, world.get_weather())
+
+
 func _shot(name: String, pos: Vector2, zoom: float, before_capture := Callable()) -> void:
 	camera.position = pos
 	camera.zoom = Vector2.ONE * zoom
@@ -3685,6 +3759,7 @@ func _shot(name: String, pos: Vector2, zoom: float, before_capture := Callable()
 		map_view.update_view(camera.get_screen_center_position(), camera.zoom.x, get_viewport_rect().size)
 		overlay.queue_redraw()
 		hud.refresh(world.get_time_string(), world.is_night(), world.get_stats(), Engine.get_frames_per_second(), "chunks %d" % map_view.chunks.size())
+		_refresh_situation()
 		_refresh_selection_panel()
 		_refresh_oob()
 		await get_tree().process_frame

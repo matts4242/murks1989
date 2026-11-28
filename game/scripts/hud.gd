@@ -135,6 +135,12 @@ var speed_index := 0
 var top_bar: PanelContainer
 var objective_panel: PanelContainer
 var status_panel: PanelContainer
+var situation_panel: PanelContainer   # top left: time, place, weather
+var sit_time: Label
+var sit_date: Label
+var sit_place: Label
+var sit_weather: Label
+var sit_ground: Label
 var log_panel: PanelContainer
 var log_fold: Button
 var log_filter_buttons: Array[Button] = []
@@ -233,6 +239,7 @@ func _ready() -> void:
 	_build_ruler_panel()
 	_build_sandbox_panel()
 	_build_status()
+	_build_situation()
 	_build_banners()
 	_build_end_screen()
 	_build_pause_menu()
@@ -2276,6 +2283,80 @@ func _build_status() -> void:
 	sp.visible = false
 
 
+## The situation window, top left under the contract line: the time, the major town nearest
+## the middle of the view, the weather and visibility, and how wet the ground is.
+func _build_situation() -> void:
+	var sp := PanelContainer.new()
+	sp.add_theme_stylebox_override("panel", _panel_style(0.82))
+	sp.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	sp.mouse_filter = Control.MOUSE_FILTER_PASS
+	sp.tooltip_text = "Time, the major town nearest the middle of the view, weather and visibility.\nVisibility is the share of a unit's clear-day spotting range; wet ground slows driving off the roads."
+	add_child(sp)
+	situation_panel = sp
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 0)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sp.add_child(col)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(row)
+	sit_time = _label("--:--", 22, Color(1, 0.95, 0.8))
+	row.add_child(sit_time)
+	sit_date = _label("", 13, Color(0.8, 0.8, 0.74))
+	sit_date.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(sit_date)
+	sit_place = _label("", 15, Color(0.92, 0.92, 0.86))
+	col.add_child(sit_place)
+	sit_weather = _label("", 14)
+	col.add_child(sit_weather)
+	sit_ground = _label("", 12, Color(0.75, 0.75, 0.7))
+	col.add_child(sit_ground)
+	for l in [sit_time, sit_date, sit_place, sit_weather, sit_ground]:
+		(l as Label).mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+const WEEKDAYS := ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+const MONTHS := ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const MONTH_DAYS := [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+const WEATHER_COL := [Color("#ffe9a8"), Color("#c9ced4"), Color("#8fb8ff"), Color("#d8dde2"), Color("#ffffff")]
+
+## Fills the situation window. `minutes` counts from 14 April 1989, 00:00 (a Friday).
+func set_situation(minutes: int, place: String, wx: Dictionary) -> void:
+	if situation_panel == null:
+		return
+	var day := 13 + minutes / 1440   # 0-based day of April
+	var month := 3
+	var year := 1989
+	while day >= int(MONTH_DAYS[month]):
+		day -= int(MONTH_DAYS[month])
+		month += 1
+		if month == 12:
+			month = 0
+			year += 1
+	var m := minutes % 1440
+	sit_time.text = "%02d:%02d" % [m / 60, m % 60]
+	sit_date.text = "%s %d %s %d" % [WEEKDAYS[(4 + minutes / 1440) % 7], day + 1, MONTHS[month], year]
+	sit_place.text = place
+	if wx.is_empty():
+		sit_weather.text = ""
+		sit_ground.text = ""
+		return
+	var night: bool = wx.get("night", false)
+	var kind := int(wx.get("kind", 0))
+	var vis := float(wx.get("visibility", 1.0))
+	var word := "good" if vis >= 0.85 else ("fair" if vis >= 0.5 else ("poor" if vis >= 0.25 else "very poor"))
+	sit_weather.text = "%s%s · visibility %s (%d%%)" % [String(wx.get("name", "clear")).capitalize(), ", night" if night else "", word, roundi(vis * 100.0)]
+	sit_weather.add_theme_color_override("font_color", (WEATHER_COL[clampi(kind, 0, 4)] as Color).darkened(0.25 if night else 0.0))
+	var wet := float(wx.get("wet", 0.0))
+	if wet < 0.05:
+		sit_ground.text = "Ground dry"
+	else:
+		sit_ground.text = "Ground %s: off-road wheels +%d%%, tracks +%d%%" % [
+			"damp" if wet < 0.35 else ("wet" if wet < 0.7 else "sodden"),
+			roundi((float(wx["mud_wheeled"]) - 1.0) * 100.0), roundi((float(wx["mud_tracked"]) - 1.0) * 100.0)]
+
+
 func _build_banners() -> void:
 	banner = _label("", 17, Color(1, 0.85, 0.5))
 	banner.set_anchors_preset(Control.PRESET_CENTER_TOP)
@@ -2774,11 +2855,15 @@ func _layout() -> void:
 	if oob_panel.visible:
 		_dock(oob_panel, DOCK_PAD, below, LEFT_W, maxf(120.0, vs.y - DOCK_PAD - lh - 6.0 - below))
 		left_r = DOCK_PAD + LEFT_W + 6.0
+	var banner_y := below # banners stay centred over the map at the same height
+	if situation_panel != null:
+		_dock(situation_panel, left_r, below, 0.0, 0.0)
+		below += situation_panel.get_combined_minimum_size().y + 6.0
 	_dock(status_panel, left_r, below, 0.0, 0.0)
 	var cx := (left_r + map_r) * 0.5
 	var half := minf(390.0, (map_r - left_r) * 0.5 - 10.0)
-	_dock(banner, cx - half, below + 46.0, half * 2.0, 30.0)
-	_dock(toast, cx - half, below + 132.0, half * 2.0, 26.0)
+	_dock(banner, cx - half, banner_y + 46.0, half * 2.0, 30.0)
+	_dock(toast, cx - half, banner_y + 132.0, half * 2.0, 26.0)
 
 
 func _dock(c: Control, x: float, y: float, w: float, h: float) -> void:
