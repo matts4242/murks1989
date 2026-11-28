@@ -231,6 +231,8 @@ void World::attach_map() {
     formations.clear();
     holdings.clear();
     routes.clear();
+    fire_requests.clear();
+    next_fire_request = 1;
     label_land_regions();
 }
 
@@ -316,6 +318,8 @@ void World::setup_scenario(int extra_groups, int kind) {
     groups.clear();
     holdings.clear();
     routes.clear();
+    fire_requests.clear();
+    next_fire_request = 1;
     events_.clear();
     stock = CompanyStock{};
     used_diesel_l_ = used_ammo_t_ = 0;
@@ -508,6 +512,8 @@ void World::setup_scenario(int extra_groups, int kind) {
 void World::setup_holdings() {
     holdings.clear();
     routes.clear();
+    fire_requests.clear();
+    next_fire_request = 1;
     const auto &S = map.settlements;
     if (S.empty() || player_home < 0) return;
     const HexCoord home = S[player_home].pos;
@@ -1827,6 +1833,273 @@ template <typename F> void World::for_units_near(HexCoord h, int radius, F &&fn)
 }
 
 // ------------------------------------------------------------------------------------
+// Fire support requests
+// ------------------------------------------------------------------------------------
+
+namespace {
+bool fs_reaches_net(const World &w, const Unit &u) {
+    if (unit_type_info(u.type).indirect) return true;
+    const FireNetLink l = w.fire_net_link(u);
+    return l.role != FN_NONE && l.status != FN_CUT;
+}
+} // namespace
+
+const FireRequest *World::fire_request(int id) const {
+    for (const auto &r : fire_requests)
+        if (r.id == id) return &r;
+    return nullptr;
+}
+
+bool World::pool_guns_reach(int side, int pool, HexCoord at) const {
+    for (const auto &g : units)
+        if (g.alive && g.side == side && g.fs_pool == pool && unit_type_info(g.type).indirect &&
+            hex_distance(g.pos, at) <= weapon_range(g))
+            return true;
+    return false;
+}
+
+int World::fire_spotter(const FireRequest &r) const {
+    if (r.blind) return -1;
+    const Unit *t = r.target >= 0 ? &units[r.target] : nullptr;
+    int best = -1;
+    for_units_near(r.at, 24, [&](const Unit &o) {
+        if (best >= 0 || !o.alive || o.side != r.side || o.fs_pool != r.pool || o.embarked) return;
+        if (unit_type_info(o.type).indirect) return; // the guns cannot see their own fall of shot
+        if (t) {
+            if (!observes(o, *t)) return;
+        } else {
+            const int d = hex_distance(o.pos, r.at);
+            if (d > (int)effective_spot_range(o) || (d > 0 && !line_of_sight(o.pos, r.at, 3.0f, 0.0f))) return;
+        }
+        if (!fs_reaches_net(*this, o)) return;
+        best = o.id;
+    });
+    return best;
+}
+
+int World::call_for_fire(int caller, HexCoord at, std::string *why, int cycles) {
+    auto fail = [&](const char *w) {
+        if (why) *why = w;
+        return -1;
+    };
+    if (caller < 0 || caller >= (int)units.size() || !map.in_bounds(at)) return fail("no such unit or place");
+    const Unit &c = units[caller];
+    if (!c.alive || c.removed) return fail("the unit is gone");
+    if (unit_type_info(c.type).indirect) return fail("guns cannot spot for themselves: order blind fire, or call from a unit that sees the place");
+    if (!fs_reaches_net(*this, c)) return fail("cannot reach the fire net (no guns, or nobody on the net within radio range)");
+    if (!pool_guns_reach(c.side, c.fs_pool, at)) return fail("no guns in its fire support pool reach that far");
+    FireRequest r;
+    r.id = next_fire_request++;
+    r.side = c.side;
+    r.caller = caller;
+    r.pool = c.fs_pool;
+    r.at = at;
+    r.player = true;
+    r.posted = r.spotted = time_min;
+    r.cycles_left = std::max(1, cycles);
+    // On an enemy seen in the hex, the mission follows it while it is in sight.
+    for (const auto &e : units)
+        if (e.alive && e.side != c.side && e.pos == at && seen_by(e, c.side) && !e.embarked) {
+            r.target = e.id;
+            break;
+        }
+    if (fire_spotter(r) < 0) return fail("nobody in its fire support pool can see that place: select gun units for blind fire");
+    fire_requests.push_back(r);
+    if (c.side == SIDE_PLAYER)
+        push_event(EV_ORDER, caller, false,
+                   fmt("%s calls for fire (pool %d) on %s, %s.", c.name.c_str(), (int)r.pool,
+                       r.target >= 0 ? (std::string("a ") + side_word(units[r.target].side) + " " + unit_type_info(units[r.target].type).name).c_str() : "the area",
+                       place_name(at).c_str()));
+    return r.id;
+}
+
+int World::order_blind_fire(int gun, HexCoord at, std::string *why, int cycles) {
+    auto fail = [&](const char *w) {
+        if (why) *why = w;
+        return -1;
+    };
+    if (gun < 0 || gun >= (int)units.size() || !map.in_bounds(at)) return fail("no such unit or place");
+    Unit &g = units[gun];
+    if (!g.alive || g.removed || !unit_type_info(g.type).indirect) return fail("only guns fire blind");
+    if (hex_distance(g.pos, at) > weapon_range(g)) return fail("out of the guns' range");
+    // A direct order to the guns replaces whatever they were doing.
+    for (auto &r : fire_requests)
+        if (r.gun == gun) r.gun = -1;
+    FireRequest r;
+    r.id = next_fire_request++;
+    r.side = g.side;
+    r.caller = gun;
+    r.pool = g.fs_pool;
+    r.at = at;
+    r.player = true;
+    r.blind = true;
+    r.posted = r.spotted = time_min;
+    r.not_before = time_min + command_delay(g);
+    r.gun = gun;
+    r.cycles_left = std::max(1, cycles);
+    fire_requests.push_back(r);
+    g.fs_mission = -1;
+    if (g.side == SIDE_PLAYER)
+        push_event(EV_ORDER, gun, false,
+                   fmt("%s ordered to fire blind on %s (no observer: fire unadjusted). Order arrives in %d min.",
+                       g.name.c_str(), place_name(at).c_str(), (int)(r.not_before - time_min)));
+    return r.id;
+}
+
+bool World::cancel_fire_request(int id) {
+    for (size_t i = 0; i < fire_requests.size(); ++i)
+        if (fire_requests[i].id == id) {
+            if (fire_requests[i].gun >= 0) units[fire_requests[i].gun].fs_mission = -1;
+            fire_requests.erase(fire_requests.begin() + (long)i);
+            return true;
+        }
+    return false;
+}
+
+void World::set_fs_pool(int unit_id, int pool) {
+    if (unit_id < 0 || unit_id >= (int)units.size()) return;
+    units[unit_id].fs_pool = (uint8_t)std::clamp(pool, 1, FS_POOLS);
+}
+
+void World::update_fire_requests() {
+    // 1. Missions that are over: target gone, nobody to spot it, the cycles fired.
+    for (size_t i = 0; i < fire_requests.size();) {
+        FireRequest &r = fire_requests[i];
+        bool done = false;
+        const char *why = nullptr;
+        if (r.target >= 0) {
+            const Unit &t = units[r.target];
+            if (!t.alive || t.removed) {
+                done = true;
+                why = "the target is destroyed or gone";
+            } else if (seen_by(t, r.side)) {
+                r.at = t.pos;
+            }
+        }
+        if (!done && r.cycles_left == 0) {
+            done = true;
+            why = "rounds complete";
+        }
+        if (!done && !r.player && !pool_guns_reach(r.side, r.pool, r.at)) {
+            done = true; // out of reach of every gun in the pool: the caller looks for another target
+            why = "out of range";
+        }
+        if (!done && !r.blind) {
+            if (fire_spotter(r) >= 0) r.spotted = time_min;
+            else if (time_min - r.spotted > FS_LOST_SIGHT_MIN) {
+                done = true;
+                why = "no observer has eyes on the target";
+            }
+        }
+        if (!done && r.gun >= 0 && !r.blind && units[r.gun].moving()) {
+            // Guns on the move cannot fire: the call goes back to the pool (blind fire waits).
+            if (units[r.gun].fs_mission == r.id) units[r.gun].fs_mission = -1;
+            r.gun = -1;
+        }
+        if (!done && r.gun >= 0 && !r.player && units[r.gun].roe != ROE_FREE) {
+            // Guns told to hold their fire drop the automatic calls (the player's they keep).
+            if (units[r.gun].fs_mission == r.id) units[r.gun].fs_mission = -1;
+            r.gun = -1;
+        }
+        if (!done && r.gun >= 0) {
+            const Unit &g = units[r.gun];
+            if (!g.alive || g.removed || g.fs_pool != r.pool || hex_distance(g.pos, r.at) > weapon_range(g)) {
+                if (r.blind) {
+                    done = true;
+                    why = "the guns cannot carry it out";
+                } else {
+                    r.gun = -1; // back to the pool
+                }
+            }
+        }
+        if (done) {
+            if (r.gun >= 0 && units[r.gun].fs_mission == r.id) units[r.gun].fs_mission = -1;
+            if (r.player && r.side == SIDE_PLAYER)
+                push_event(EV_ORDER, r.gun >= 0 ? r.gun : r.caller, false,
+                           fmt("Fire mission on %s ended: %s.", place_name(r.at).c_str(), why));
+            fire_requests.erase(fire_requests.begin() + (long)i);
+        } else {
+            ++i;
+        }
+    }
+    // 2. Automatic calls: a unit in contact that sees an enemy within reach of its pool's guns
+    // calls fire on it, one call at a time, unless that enemy is already under a call.
+    for (const auto &u : units) {
+        if (!u.alive || u.removed || u.zone != Z_HOT || u.embarked || unit_type_info(u.type).indirect) continue;
+        bool busy = false;
+        for (const auto &r : fire_requests)
+            if (r.caller == u.id) {
+                busy = true;
+                break;
+            }
+        if (busy) continue;
+        int best = -1, best_d = 1 << 30;
+        for_units_near(u.pos, (int)effective_spot_range(u), [&](const Unit &t) {
+            if (t.side == u.side || !t.alive || t.removed || t.embarked) return;
+            const int d = hex_distance(u.pos, t.pos);
+            if (d >= best_d || !observes(u, t)) return;
+            for (const auto &r : fire_requests)
+                if (r.side == u.side && r.target == t.id) return;
+            if (!pool_guns_reach(u.side, u.fs_pool, t.pos)) return;
+            best = t.id;
+            best_d = d;
+        });
+        if (best < 0 || !fs_reaches_net(*this, u)) continue;
+        FireRequest r;
+        r.id = next_fire_request++;
+        r.side = u.side;
+        r.caller = u.id;
+        r.pool = u.fs_pool;
+        r.at = units[best].pos;
+        r.target = best;
+        r.posted = r.spotted = time_min;
+        fire_requests.push_back(r);
+    }
+    // Guns with a mission are in the fight, even firing blind where no enemy is seen.
+    for (const auto &r : fire_requests)
+        if (r.gun >= 0) {
+            Unit &g = units[r.gun];
+            g.hot_until = std::max(g.hot_until, time_min + 2);
+            g.zone = Z_HOT;
+        }
+    // 3. Idle guns take the pool's calls: the player's first, then the oldest, within range.
+    for (auto &g : units) {
+        if (!g.alive || g.removed || !unit_type_info(g.type).indirect || g.ammo <= 0 || g.moving()) continue;
+        bool laid = false;
+        for (const auto &r : fire_requests)
+            if (r.gun == g.id) {
+                laid = true;
+                break;
+            }
+        if (laid) continue;
+        FireRequest *pick = nullptr;
+        for (auto &r : fire_requests) {
+            if (r.gun >= 0 || r.side != g.side || r.pool != g.fs_pool || r.blind) continue;
+            if (!r.player && g.roe != ROE_FREE) continue; // hold or return fire: only the player's calls
+            if (hex_distance(g.pos, r.at) > weapon_range(g)) continue;
+            // The player's calls first, the oldest first; then the automatic calls on the enemy
+            // nearest the guns (the closest threat, as the guns chose before calls existed).
+            if (!pick || (r.player && !pick->player)) {
+                pick = &r;
+            } else if (r.player == pick->player) {
+                const bool better = r.player ? r.posted < pick->posted
+                                             : hex_distance(g.pos, r.at) < hex_distance(g.pos, pick->at);
+                if (better) pick = &r;
+            }
+        }
+        if (pick) {
+            pick->gun = g.id;
+            g.hot_until = std::max(g.hot_until, time_min + 2);
+            g.zone = Z_HOT;
+            if (pick->player && g.side == SIDE_PLAYER)
+                push_event(EV_ORDER, g.id, false,
+                           fmt("%s takes the call for fire from %s on %s.", g.name.c_str(), units[pick->caller].name.c_str(),
+                               place_name(pick->at).c_str()));
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------
 // Orders
 // ------------------------------------------------------------------------------------
 
@@ -2707,6 +2980,7 @@ void World::tick() {
         update_zones();
     }
     update_spotting(time_min % 5 == 0);
+    update_fire_requests();
     update_combat();
     update_suppression();
     update_morale_and_sop();
@@ -3286,22 +3560,76 @@ void World::update_combat() {
             }
         }
         if (u.ammo <= 0) continue;
-        if (u.roe == ROE_HOLD) continue;
-        if (u.roe == ROE_RETURN && time_min - u.last_targeted > 5) continue;
+        // Guns fire only the call for fire they have taken (their rules of engagement decide
+        // which calls they take; see update_fire_requests).
+        FireRequest *req = nullptr;
+        if (ti.indirect) {
+            for (auto &r : fire_requests)
+                if (r.gun == u.id) {
+                    req = &r;
+                    break;
+                }
+            if (!req || time_min < req->not_before || u.moving()) {
+                u.acquired = -1;
+                u.fs_mission = -1;
+                continue;
+            }
+        } else {
+            if (u.roe == ROE_HOLD) continue;
+            if (u.roe == ROE_RETURN && time_min - u.last_targeted > 5) continue;
+        }
         int best = -1, best_d = 1 << 30, best_call = 0;
         const int range = weapon_range(u);
+        if (req) {
+            // The target: the enemy the call is on while it is where the call puts it; otherwise
+            // whatever enemy is in the hex (area fire hits what is there, seen or not).
+            best_d = hex_distance(u.pos, req->at);
+            if (req->target >= 0 && units[req->target].alive && units[req->target].pos == req->at) best = req->target;
+            else
+                for (const auto &e : units)
+                    if (e.alive && !e.removed && !e.embarked && e.side != u.side && e.pos == req->at) {
+                        best = e.id;
+                        break;
+                    }
+            best_call = !req->blind && req->caller >= 0 && fire_net_link(units[req->caller]).status == FN_RELAY ? 1 : 0;
+            const EngagementTime et0 = engagement_time(u);
+            if (u.fs_mission != req->id) {
+                // A new mission: plotted, laid on, the first rounds on their way (a relayed call
+                // takes longer to come in).
+                float acquire = et0.acquire;
+                if (u.last_target >= 0 && time_min - u.last_fired <= 10 && hex_distance(units[u.last_target].pos, req->at) <= 2)
+                    acquire = std::min(acquire, 2.0f * et0.factor);
+                if (best_call > 0) acquire += FIRE_RELAY_MIN;
+                u.fs_mission = req->id;
+                u.acquired = best;
+                int m = (int)acquire;
+                if (rng_.chance(acquire - m)) ++m;
+                u.fire_cooldown = std::max(0, m);
+                if (u.fire_cooldown > 0) continue;
+            }
+            u.acquired = best;
+            if (best < 0) {
+                // Rounds on ground with no enemy in it: ammunition spent, the cycle counted.
+                u.fire_cooldown = std::max(1, (int)et0.cycle);
+                u.ammo = std::max(0.0f, u.ammo - (ti.ammo_per_round > 0 ? ti.ammo_per_round * ti.rounds_per_cycle : 2.5f));
+                u.last_fired = time_min;
+                if (u.fire_pos_since < 0) {
+                    u.fire_pos_since = time_min;
+                    u.displace_after = rng_.range_int(15, 20);
+                }
+                if (req->cycles_left > 0) --req->cycles_left;
+                note_danger(req->at, true);
+                continue;
+            }
+        } else
         for_units_near(u.pos, range, [&](const Unit &t) {
             if (t.side == u.side || !t.alive || !seen_by(t, u.side)) return;
             int d = hex_distance(u.pos, t.pos);
             if (d > range || d >= best_d) return;
             // Same sight line as spotting: whatever a unit can see in range, it can shoot at.
-            if (!ti.indirect && !line_of_sight(u.pos, t.pos, 3.0f, 2.5f)) return;
-            // Guns fire only on what someone who can call fire on the fire net can see.
-            int call = 0;
-            if (ti.indirect && (call = fire_call(u, t)) < 0) return;
+            if (!line_of_sight(u.pos, t.pos, 3.0f, 2.5f)) return;
             best = t.id;
             best_d = d;
-            best_call = call;
         });
         if (best < 0) {
             u.acquired = -1;
@@ -3315,7 +3643,7 @@ void World::update_combat() {
             if (rng_.chance(x - m)) ++m;
             return std::max(0, m);
         };
-        if (best != u.acquired) {
+        if (!req && best != u.acquired) {
             // Guns that were just firing shift to a target within 1 km of the last one in about
             // 2 minutes (FM 100-2-1 standard) instead of plotting a new mission.
             float acquire = et.acquire;
@@ -3334,6 +3662,7 @@ void World::update_combat() {
         float p;
         if (ti.indirect) {
             p = 0.35f * (soft ? cover_mod(th, true) * 1.4f : 0.8f);
+            if (req && req->blind) p *= FS_BLIND_ACCURACY; // nobody to adjust the fall of shot
         } else {
             p = 0.42f * (1.0f - 0.5f * best_d / (ti.weapon_range + 1.0f)) * cover_mod(th, soft) *
                 (t.moving() ? 0.8f : 1.0f);
@@ -3354,6 +3683,7 @@ void World::update_combat() {
         u.last_fired = time_min;
         u.last_target = t.id;
         u.readiness = std::max(20.0f, u.readiness - 0.1f);
+        if (req && req->cycles_left > 0) --req->cycles_left;
         if (ti.indirect && u.fire_pos_since < 0) {
             u.fire_pos_since = time_min;
             u.displace_after = rng_.range_int(15, 20);
@@ -4226,7 +4556,7 @@ bool World::set_start_time(int day, int hour) {
 // ------------------------------------------------------------------------------------
 
 namespace {
-constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'F'}; // v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
+constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'G'}; // v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
 
 struct SaveWriter {
     std::vector<uint8_t> b;
@@ -4337,6 +4667,8 @@ template <typename A, typename U> void io_unit(A &a, U &u) {
     a.pod(u.removed);
     // v14: engineers.
     a.pod(u.build_kind); a.pod(u.build_done); a.pod(u.build_pos);
+    // v16: fire support pools.
+    a.pod(u.fs_pool); a.pod(u.fs_mission);
 }
 
 template <typename A, typename H> void io_holding(A &a, H &h) {
@@ -4423,6 +4755,11 @@ std::vector<uint8_t> World::save_state() const {
     for (const auto &q : reinforcements) { w.pod(q.unit); w.pod(q.count); w.pod(q.asked); w.pod(q.due); }
     w.pod(weather); w.pod(ground_wet); w.pod(weather_since); w.pod(wx_rng_.state()); // v15
     w.pod(visibility_m); w.pod(temperature_c); w.pod(cloud_eighths); w.pod(weather_station);
+    w.pod(next_fire_request); w.pod((uint32_t)fire_requests.size()); // v16
+    for (const auto &q : fire_requests) {
+        w.pod(q.id); w.pod(q.side); w.pod(q.caller); w.pod(q.pool); w.pod(q.at); w.pod(q.target); w.pod(q.player);
+        w.pod(q.blind); w.pod(q.posted); w.pod(q.not_before); w.pod(q.gun); w.pod(q.cycles_left); w.pod(q.spotted);
+    }
     return w.b;
 }
 
@@ -4514,7 +4851,20 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     int8_t cloud8 = 9;
     int32_t station = -1;
     r.pod(vis_m); r.pod(temp_c); r.pod(cloud8); r.pod(station);
+    int32_t next_fr = 1;
+    uint32_t n_fr = 0;
+    r.pod(next_fr); r.pod(n_fr);
+    if (!r.ok || n_fr > 100000) return fail("save is truncated or corrupt");
+    std::vector<FireRequest> frs(n_fr);
+    for (auto &q : frs) {
+        r.pod(q.id); r.pod(q.side); r.pod(q.caller); r.pod(q.pool); r.pod(q.at); r.pod(q.target); r.pod(q.player);
+        r.pod(q.blind); r.pod(q.posted); r.pod(q.not_before); r.pod(q.gun); r.pod(q.cycles_left); r.pod(q.spotted);
+    }
     if (!r.ok) return fail("save is truncated or corrupt");
+    for (const auto &q : frs)
+        if (q.caller < 0 || q.caller >= (int)us.size() || q.target >= (int)us.size() || q.gun >= (int)us.size() ||
+            q.pool < 1 || q.pool > FS_POOLS || !map.in_bounds(q.at))
+            return fail("save is corrupt");
     if (wx >= W_COUNT || !(wet >= 0.0f && wet <= 1.0f) || !(vis_m > 0.0f) || station < -1 || station >= weather_station_count())
         return fail("save is corrupt");
     if (scn >= SC_COUNT) return fail("save is corrupt");
@@ -4552,7 +4902,8 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
         if (u.id != i || u.formation < 0 || u.formation >= (int)fs.size() || !map.in_bounds(u.pos) ||
             u.side < 0 || u.side >= SIDE_COUNT || u.type >= U_TYPE_COUNT || u.path_i > u.path.size() || u.elements_max <= 0 || u.elements < 0 ||
             u.elements > u.elements_max || u.carrier >= (int)us.size() || u.dismounts >= (int)us.size() ||
-            u.carrier < -1 || u.dismounts < -1 || u.holding >= (int)hs.size() || u.convoy_route >= (int)rts.size())
+            u.carrier < -1 || u.dismounts < -1 || u.holding >= (int)hs.size() || u.convoy_route >= (int)rts.size() ||
+            u.fs_pool < 1 || u.fs_pool > FS_POOLS)
             return fail("save is corrupt");
         for (int idx : u.path)
             if (idx < 0 || idx >= n_cells) return fail("save is corrupt");
@@ -4599,6 +4950,8 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     temperature_c = temp_c;
     cloud_eighths = cloud8;
     weather_station = station;
+    next_fire_request = next_fr;
+    fire_requests = std::move(frs);
     used_diesel_l_ = used_l;
     used_ammo_t_ = used_t;
     formations = std::move(fs);

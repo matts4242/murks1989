@@ -85,6 +85,7 @@ var groups_cache: Array = []       # own teams: {id, name, color, leader, units,
 var show_supply := false           # supply overlay (F3): routes and convoys
 var holdings: Array = []           # world.get_holdings(), refreshed with the HUD
 var routes: Array = []             # world.get_supply_routes(), refreshed with the HUD
+var fire_requests: Array = []      # world.get_fire_requests(): the company's calls for fire, refreshed with the HUD
 var selected_holding := -1         # holding shown in the panel (clears the unit selection)
 var show_cmd := false              # direct command overlay: every unit linked to its commander, zones, outlines
 var show_fs := false               # fire support overlay: the fire net, range rings, fire missions, outlines
@@ -434,6 +435,7 @@ func _process(delta: float) -> void:
 		var stats: Dictionary = world.get_stats()
 		holdings = world.get_holdings()
 		routes = world.get_supply_routes()
+		fire_requests = world.get_fire_requests()
 		hud.refresh(world.get_time_string(), world.is_night(), stats, Engine.get_frames_per_second(),
 			"script %.1f ms · chunks %d" % [script_ms, map_view.chunks.size()])
 		_refresh_situation()
@@ -547,6 +549,18 @@ func _update_orders_state() -> void:
 		can_reinforce = can_reinforce or int(mi.get("vehicles_short", 0)) > 0
 		can_build = can_build or (mi.get("engineer", false) and not mi.has("build_kind"))
 	hud.set_reinforce_state(can_reinforce)
+	var fs_pool := 0
+	var has_guns := false
+	var has_callers := false
+	for id in _own_selected():
+		var fi: Dictionary = world.get_unit_info(id)
+		var pl := int(fi.get("fs_pool", 1))
+		fs_pool = pl if fs_pool == 0 else (fs_pool if fs_pool == pl else -1)
+		if int(fi.get("type", -1)) == 5: # U_ARTILLERY
+			has_guns = true
+		else:
+			has_callers = true
+	hud.set_fs_state(fs_pool, has_guns, has_callers)
 	hud.set_build_state(can_build)
 	hud.set_mount_state(can_dis, can_mnt)
 	hud.set_rejoin_state(detached)
@@ -1505,6 +1519,13 @@ func _on_command(name: String) -> void:
 			_select_company_of(selected[0])
 	elif name == "hold":
 		_order_hold()
+	elif name == "call_fire" or name == "blind_fire":
+		_fire_order(name == "blind_fire", world.world_to_hex(menu_world_pos))
+	elif name.begins_with("fs_pool_"):
+		var pool := name.substr(8).to_int()
+		for id in _own_selected():
+			world.set_fs_pool(id, pool)
+		hud.show_toast("Fire support pool %d: calls for fire go there, and guns in it take only calls made there." % pool, 5.0)
 	elif name == "reinforce":
 		var asked := 0
 		var shortest := 1 << 30
@@ -2220,6 +2241,65 @@ func _run_uitest() -> void:
 	check.call(spot_fog > 0.0 and spot_fog < spot_clear * 0.3, "the unit panel's spotting range falls in fog (%.1f km vs %.1f km)" % [spot_fog, spot_clear])
 	world.set_weather(wx_was, wet_was)
 	world.set_weather_station(int(wx0.get("station_index", -1)))
+	await _frames(2)
+
+	# Fire support: a call for fire from the recon section, blind fire from the battery, pools.
+	var rc := -1
+	var bty := -1
+	for i in snapshot.size() / stride:
+		if int(snapshot[i * stride + 1]) != 0:
+			continue
+		var tp := int(snapshot[i * stride + 2])
+		if tp == 4 and rc < 0: rc = int(snapshot[i * stride])
+		if tp == 5 and bty < 0: bty = int(snapshot[i * stride])
+	var xf := get_viewport().get_canvas_transform()
+	var rc_hex: Vector2i = world.get_unit_info(rc)["hex"]
+	var aim := rc_hex + Vector2i(2, 0)
+	selected = [rc]
+	_refresh_selection_panel()
+	await _frames(2)
+	_push_click(MOUSE_BUTTON_RIGHT, xf * world.hex_to_world(aim))
+	await _frames(3)
+	var fs_sub := _submenu_of(hud.order_popup, "Fire support")
+	check.call(fs_sub != null and _menu_pick(fs_sub, "Call for fire here"), "the order menu has Fire support > Call for fire here")
+	hud.order_popup.hide()
+	await _frames(2)
+	var call_ok := false
+	for q in world.get_fire_requests():
+		if int(q["caller"]) == rc and q["player"] and Vector2i(q["hex"]) == aim:
+			call_ok = true
+	check.call(call_ok, "the recon section's call for fire is in the pool")
+	selected = [bty]
+	_refresh_selection_panel()
+	await _frames(2)
+	var far := Vector2i(world.get_unit_info(bty)["hex"]) + Vector2i(8, 0)
+	_push_click(MOUSE_BUTTON_RIGHT, xf * world.hex_to_world(far))
+	await _frames(3)
+	fs_sub = _submenu_of(hud.order_popup, "Fire support")
+	check.call(fs_sub != null and _menu_pick(fs_sub, "Fire here blind (guns)"), "with the battery selected: Fire here blind (guns)")
+	hud.order_popup.hide()
+	await _frames(2)
+	var blind_ok := false
+	for q in world.get_fire_requests():
+		if int(q["gun"]) == bty and q["blind"]:
+			blind_ok = true
+	check.call(blind_ok, "blind fire goes straight to the battery")
+	fire_requests = world.get_fire_requests()
+	await _frames(2)
+	check.call(not fire_requests.is_empty(), "the calls are drawn on the map (%d)" % fire_requests.size())
+	selected = [rc]
+	_refresh_selection_panel()
+	await _frames(2)
+	_push_click(MOUSE_BUTTON_RIGHT, xf * world.hex_to_world(aim))
+	await _frames(3)
+	var st_sub := _submenu_of(hud.order_popup, "Standing orders")
+	var pool_sub := _submenu_of(st_sub, "Fire support pool") if st_sub != null else null
+	check.call(pool_sub != null and _menu_pick(pool_sub, "Pool 2") and int(world.get_unit_info(rc).get("fs_pool", 0)) == 2,
+		"Standing orders > Fire support pool > Pool 2 moves the recon section to pool 2")
+	hud.order_popup.hide()
+	world.set_fs_pool(rc, 1)
+	for q in world.get_fire_requests():
+		world.cancel_fire_request(int(q["id"]))
 	await _frames(2)
 
 	# Right-click a hex with the whole company selected: the order menu opens; pick Road march here.
@@ -3705,6 +3785,29 @@ func _shot_fire(name: String, zoom: float) -> void:
 
 
 ## `before_capture`, if given, runs once the view has settled (e.g. to open a menu).
+## Calls for fire (observed: the first selected unit that has a spotter for the place) or
+## blind fire (every selected gun unit).
+func _fire_order(blind: bool, hex: Vector2i) -> void:
+	var why := ""
+	var done := 0
+	for id in _own_selected():
+		var is_gun := int(world.get_unit_info(id).get("type", -1)) == 5 # U_ARTILLERY
+		if is_gun != blind:
+			continue
+		var res: Dictionary = world.order_blind_fire(id, hex) if blind else world.call_for_fire(id, hex)
+		if int(res.get("id", -1)) > 0:
+			done += 1
+			if not blind:
+				break # one call is enough: any guns in the pool may take it
+		else:
+			why = String(res.get("why", ""))
+	if done > 0:
+		hud.show_toast(("Blind fire ordered: the guns fire when the order reaches them, unadjusted." if blind
+			else "Call for fire made: the first free guns in the pool take it before the units' own calls."), 5.0)
+	else:
+		hud.show_toast(("No blind fire: " if blind else "No call for fire: ") + (why if why != "" else "select a unit"), 6.0)
+
+
 ## Some own unit to read figures from in the UI test.
 func _own_selected_or_first() -> int:
 	for i in snapshot.size() / stride:

@@ -201,6 +201,8 @@ struct Unit {
     // or knocked out; strength is 100 x elements / elements_max, kept for the existing rules.
     int elements_max = 1, elements = 1;
     int acquired = -1; // target this unit has acquired and is laid on (-1 none)
+    uint8_t fs_pool = 1; // fire support pool (1..FS_POOLS): its calls for fire go there; guns take calls from it
+    int fs_mission = -1; // guns: the fire request they are laid on (-1 none)
     uint8_t standoff = STANDOFF_DEFAULT; // see STANDOFF_*
     int64_t standoff_next = 0;   // next stand-off check (every few minutes)
     int group = -1;              // team (Group index), -1 none
@@ -439,6 +441,31 @@ struct FireNetLink {
     int distance = 0;         // hexes to the guns (direct, cut) or to the relay (relay)
 };
 constexpr int FIRE_RELAY_MIN = 2; // minutes a relayed call for fire adds (estimate)
+
+// Fire support requests. Any unit may call for fire; a call goes into its fire support pool,
+// and any gun unit assigned to that pool may take it (calls the player ordered first, then
+// the oldest). Observed fire needs a spotter: some unit of the pool with eyes on the target that
+// can reach the fire net; with none for FS_LOST_SIGHT_MIN the mission ends. Blind fire, on a
+// place nobody sees, only on the player's direct order to the guns, at FS_BLIND_ACCURACY.
+constexpr int FS_POOLS = 3;              // pools 1..3; every unit starts in pool 1
+constexpr int FS_PLAYER_CYCLES = 3;      // fire cycles in a mission the player calls (about 12 minutes)
+constexpr int FS_LOST_SIGHT_MIN = 2;     // minutes without a spotter before an observed mission ends
+constexpr float FS_BLIND_ACCURACY = 0.4f; // hit chance of unobserved fire against observed (estimate)
+struct FireRequest {
+    int id = 0;
+    int8_t side = 0;
+    int caller = -1;          // the unit that called; for blind fire, the guns themselves
+    uint8_t pool = 1;
+    HexCoord at;              // the target hex (the target unit's, updated while it is seen)
+    int target = -1;          // an enemy unit, or -1: fire on the hex (area fire)
+    bool player = false;      // called on the player's order
+    bool blind = false;       // no spotter: the player's direct order to `gun`
+    int64_t posted = 0;
+    int64_t not_before = 0;   // blind fire: when the order reaches the guns
+    int gun = -1;             // the gun unit that took it, -1 waiting
+    int cycles_left = -1;     // fire cycles still to fire, -1 while the target is seen (automatic calls)
+    int64_t spotted = 0;      // last minute a spotter had eyes on the target
+};
 
 // Suppression. One fire cycle at a unit adds (100 - s) x (1 - e^(-S / SUPP_S0)), where S sums
 // the shooters' elements x their weight per element and cycle: about 1 for one 155 mm round
@@ -774,6 +801,23 @@ public:
     // can reach the guns; 0 an observer on the net (or the guns themselves) sees it; 1 it is
     // seen by someone whose call is relayed (FIRE_RELAY_MIN more). *observer: who sees it.
     int fire_call(const Unit &battery, const Unit &target, int *observer = nullptr) const;
+    // Fire support requests (see FireRequest).
+    std::vector<FireRequest> fire_requests;
+    int next_fire_request = 1;
+    // The player orders a unit to call for fire on a hex it (or another unit of its pool) can
+    // see. Returns the request id, or -1 with *why saying what stops it.
+    int call_for_fire(int caller, HexCoord at, std::string *why = nullptr, int cycles = FS_PLAYER_CYCLES);
+    // The player orders gun unit `gun` to fire on a hex nobody need see (blind fire). It goes
+    // through the guns' command delay. Returns the request id or -1 (*why).
+    int order_blind_fire(int gun, HexCoord at, std::string *why = nullptr, int cycles = FS_PLAYER_CYCLES);
+    bool cancel_fire_request(int request_id);
+    void set_fs_pool(int unit_id, int pool); // 1..FS_POOLS; takes effect at once (a net assignment)
+    // A unit of the request's side and pool with eyes on its target that can reach the fire net;
+    // -1 none.
+    int fire_spotter(const FireRequest &r) const;
+    const FireRequest *fire_request(int id) const;
+    // Can any gun of this pool reach the hex?
+    bool pool_guns_reach(int side, int pool, HexCoord at) const;
     bool observes(const Unit &o, const Unit &t) const; // o has eyes on t now (range and sight line)
     // Suppression one element of this shooter puts on a soft target in the open per fire cycle.
     static float suppression_weight(const Unit &shooter);
@@ -919,6 +963,7 @@ private:
     HexCoord slot_for(const Group &g, int k, HexCoord center, float heading) const;
     void deploy_if_off_road(Unit &u);
     void update_combat();
+    void update_fire_requests(); // calls for fire: expire, automatic calls, guns take them
     void update_suppression();
     void dismount_now(Unit &carrier);
     void start_mount(Unit &ordered);

@@ -187,7 +187,8 @@ var orders_hint: Label
 # roe / brk / shape / spacing / standoff: -1 mixed across the selection.
 var ord := {"has_own": false, "mode": -1, "roe": 0, "brk": 0, "pending": false, "delay": "",
 	"in_team": false, "can_form": false, "shape": -1, "spacing": -1, "team": "",
-	"standoff": 255, "default_standoff": 0, "can_dismount": false, "can_mount": false, "detached": false, "can_reinforce": false, "can_build": false}
+	"standoff": 255, "default_standoff": 0, "can_dismount": false, "can_mount": false, "detached": false, "can_reinforce": false, "can_build": false,
+	"fs_pool": 1, "has_guns": false, "has_callers": false}
 
 # Holding panel (a town, farm collective or depot selected by its pennant)
 var holding_panel: PanelContainer
@@ -624,6 +625,14 @@ func fill_orders(pm: PopupMenu, at_hex: bool, ctx: Dictionary) -> void:
 		var can_move: bool = ctx.get("can_move", true)
 		for i in MOVES.size():
 			_add(pm, String(MOVES[i][0]) + " here", "cmd", "move_here_%d" % i, int(MOVES[i][1]), can_move, -1, String(MOVES[i][2]))
+		if ord["has_callers"] or ord["has_guns"]:
+			var fsm := _submenu(pm, "Fire support")
+			if ord["has_callers"]:
+				_add(fsm, "Call for fire here", "cmd", "call_fire", 0, true, -1,
+					"The selected unit calls for fire on this place (3 fire cycles). Any guns in its fire support pool may take the call; yours go before the units' own calls. Someone in the pool must see the place.")
+			if ord["has_guns"]:
+				_add(fsm, "Fire here blind (guns)", "cmd", "blind_fire", 0, true, -1,
+					"The selected guns fire on this place with no observer: a direct order, through their command delay, fire unadjusted (less accurate).")
 		pm.add_separator()
 	else:
 		pm.add_separator("Next right-click sends")
@@ -660,6 +669,11 @@ func fill_orders(pm: PopupMenu, at_hex: bool, ctx: Dictionary) -> void:
 	for s2 in STANDOFFS:
 		var v: int = s2[1]
 		_add(so, String(s2[0]), "cmd", "standoff_%d" % v, 0, true, 3 if int(ord["standoff"]) == v else 2, _standoff_tip(v))
+	var fsp := int(ord["fs_pool"])
+	var pool := _submenu(st, "Fire support pool: " + ("mixed" if fsp < 1 else str(fsp)))
+	for i in range(1, 4):
+		_add(pool, "Pool %d" % i, "cmd", "fs_pool_%d" % i, 0, true, 3 if fsp == i else 2,
+			"Its calls for fire go to pool %d, and guns in pool %d take only calls made there. Applies at once." % [i, i])
 	var dso := _submenu(st, "Company default stand-off: " + _standoff_label(int(ord["default_standoff"])))
 	for i in range(1, STANDOFFS.size()):
 		var v: int = STANDOFFS[i][1]
@@ -1200,7 +1214,9 @@ func _update_fold_summaries() -> void:
 	var brk_t := (_choice_name(BREAKS, brk).to_lower() if brk >= 0 else "mixed")
 	var so := int(ord["standoff"])
 	var so_t := "S/O " + ((_standoff_label(int(ord["default_standoff"])) + " (co.)") if so == 255 else _standoff_label(so))
-	_set_fold_summary(standing_toggle, "%s · %s · %s" % [fire, brk_t, so_t])
+	var fsp := int(ord.get("fs_pool", 1))
+	var pool_t := "" if fsp == 1 else (" · FS pool %d" % fsp if fsp > 1 else " · mixed pools")
+	_set_fold_summary(standing_toggle, "%s · %s · %s%s" % [fire, brk_t, so_t, pool_t])
 	if ord["in_team"]:
 		var sh := int(ord["shape"])
 		var spc := SPREADS.find(int(ord["spacing"]))
@@ -1284,6 +1300,14 @@ func set_build_state(can: bool) -> void:
 
 func set_reinforce_state(can: bool) -> void:
 	ord["can_reinforce"] = can
+
+
+## Fire support: the selection's pool (-1 mixed), and whether it holds guns and units that can call.
+func set_fs_state(pool: int, has_guns: bool, has_callers: bool) -> void:
+	ord["fs_pool"] = pool
+	ord["has_guns"] = has_guns
+	ord["has_callers"] = has_callers
+	_update_fold_summaries()
 
 
 func set_rejoin_state(detached: bool) -> void:

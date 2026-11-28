@@ -101,6 +101,11 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_weather"), &MurksWorld::get_weather);
     ClassDB::bind_method(D_METHOD("set_weather", "kind", "wet"), &MurksWorld::set_weather);
     ClassDB::bind_method(D_METHOD("set_weather_station", "station"), &MurksWorld::set_weather_station);
+    ClassDB::bind_method(D_METHOD("call_for_fire", "id", "hex"), &MurksWorld::call_for_fire);
+    ClassDB::bind_method(D_METHOD("order_blind_fire", "id", "hex"), &MurksWorld::order_blind_fire);
+    ClassDB::bind_method(D_METHOD("cancel_fire_request", "request_id"), &MurksWorld::cancel_fire_request);
+    ClassDB::bind_method(D_METHOD("set_fs_pool", "id", "pool"), &MurksWorld::set_fs_pool);
+    ClassDB::bind_method(D_METHOD("get_fire_requests"), &MurksWorld::get_fire_requests);
     ClassDB::bind_method(D_METHOD("player_in_hot_zone"), &MurksWorld::player_in_hot_zone);
     ClassDB::bind_method(D_METHOD("player_in_contact"), &MurksWorld::player_in_contact);
     ClassDB::bind_method(D_METHOD("get_objectives"), &MurksWorld::get_objectives);
@@ -653,6 +658,69 @@ Dictionary MurksWorld::get_weather() const {
 
 void MurksWorld::set_weather(int kind, double wet) { world_.set_weather(kind, (float)wet); }
 void MurksWorld::set_weather_station(int station) { world_.set_weather_station(station); }
+
+static bool own_unit(const murks::World &w, int id);
+
+// Fire support requests and pools.
+Dictionary MurksWorld::call_for_fire(int id, Vector2i hex) {
+    Dictionary d;
+    std::string why;
+    const int r = own_unit(world_, id) ? world_.call_for_fire(id, {hex.x, hex.y}, &why) : -1;
+    d["id"] = r;
+    d["why"] = String::utf8(why.c_str());
+    return d;
+}
+
+Dictionary MurksWorld::order_blind_fire(int id, Vector2i hex) {
+    Dictionary d;
+    std::string why;
+    const int r = own_unit(world_, id) ? world_.order_blind_fire(id, {hex.x, hex.y}, &why) : -1;
+    d["id"] = r;
+    d["why"] = String::utf8(why.c_str());
+    return d;
+}
+
+bool MurksWorld::cancel_fire_request(int request_id) {
+    const murks::FireRequest *r = world_.fire_request(request_id);
+    if (!r || r->side != murks::SIDE_PLAYER) return false;
+    return world_.cancel_fire_request(request_id);
+}
+
+void MurksWorld::set_fs_pool(int id, int pool) {
+    if (own_unit(world_, id)) world_.set_fs_pool(id, pool);
+}
+
+Array MurksWorld::get_fire_requests() const {
+    Array out;
+    for (const auto &r : world_.fire_requests) {
+        if (r.side != murks::SIDE_PLAYER) continue;
+        Dictionary d;
+        d["id"] = r.id;
+        d["caller"] = r.caller;
+        d["caller_name"] = String::utf8(world_.units[r.caller].name.c_str());
+        d["pool"] = (int)r.pool;
+        d["hex"] = Vector2i(r.at.col, r.at.row);
+        const murks::Vec2 c = murks::hex_center(r.at);
+        d["pos"] = Vector2((float)c.x, (float)c.y);
+        d["target"] = r.target;
+        d["player"] = r.player;
+        d["blind"] = r.blind;
+        d["gun"] = r.gun;
+        d["gun_name"] = r.gun >= 0 ? String::utf8(world_.units[r.gun].name.c_str()) : String();
+        d["cycles_left"] = r.cycles_left;
+        String state = "waiting for guns";
+        if (r.gun >= 0) {
+            const murks::Unit &g = world_.units[r.gun];
+            if (world_.time_min < r.not_before) state = String("order on its way, ") + String::num_int64(r.not_before - world_.time_min) + " min";
+            else if (g.fs_mission == r.id && g.fire_cooldown <= 0 && g.last_fired >= world_.time_min - 1) state = "firing";
+            else if (g.fs_mission == r.id && world_.time_min - g.last_fired <= 6) state = "firing";
+            else state = "laying on";
+        }
+        d["state"] = state;
+        out.append(d);
+    }
+    return out;
+}
 bool MurksWorld::player_in_hot_zone() const { return world_.player_in_hot_zone(); }
 bool MurksWorld::player_in_contact() const { return world_.player_in_contact(); }
 
@@ -945,6 +1013,7 @@ Dictionary MurksWorld::get_unit_info(int id) const {
     d["mode"] = (int)u.mode;
     d["mode_name"] = kModes[u.mode];
     d["roe"] = (int)u.roe;
+    d["fs_pool"] = (int)u.fs_pool;
     d["roe_name"] = kRoe[u.roe];
     d["break_contact"] = (int)u.brk;
     d["break_contact_name"] = kBrk[u.brk];

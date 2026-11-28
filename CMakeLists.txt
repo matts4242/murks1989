@@ -110,6 +110,10 @@ target_link_libraries(engineers_test PRIVATE murks_core)
 add_executable(weather_test tests/weather_test.cpp)
 target_link_libraries(weather_test PRIVATE murks_core)
 
+# Fire support requests and pools: calls, spotters, blind fire, the player's calls first, save/load. build/fire_request_test
+add_executable(fire_request_test tests/fire_request_test.cpp)
+target_link_libraries(fire_request_test PRIVATE murks_core)
+
 # Real-map 4-day scripted runs over several seeds (needs zlib). build/playtest game/data/poland_1989.murkz 4 active 1989 8
 find_package(ZLIB)
 if(ZLIB_FOUND)

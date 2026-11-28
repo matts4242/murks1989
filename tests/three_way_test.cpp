@@ -238,7 +238,7 @@ int main() {
         // The scenario kind sits before the reinforcement count (4 bytes, none queued here) and
         // the weather (kind 1, wet 4, since 8, dice 8, visibility 4, temperature 4, cloud 1,
         // station 4 bytes: v15).
-        bad[bad.size() - 1 - 4 - 34] = SC_COUNT;
+        bad[bad.size() - 1 - 4 - 34 - 8] = SC_COUNT; // then the fire requests (next id 4, count 4: v16)
         check(!r.load_state(bad.data(), bad.size(), &err), "an unknown scenario kind is refused");
     }
 
