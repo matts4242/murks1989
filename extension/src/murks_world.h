@@ -133,6 +133,7 @@ public:
     bool is_night() const;
     Dictionary get_weather() const;          // kind, name, visibility, wet, night, since
     void set_weather(int kind, double wet);  // sandbox and tests
+    void set_weather_station(int station);   // -1: the random model
     bool player_in_hot_zone() const;
     bool player_in_contact() const;
     Dictionary get_objectives() const;

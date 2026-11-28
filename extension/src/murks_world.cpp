@@ -100,6 +100,7 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("is_night"), &MurksWorld::is_night);
     ClassDB::bind_method(D_METHOD("get_weather"), &MurksWorld::get_weather);
     ClassDB::bind_method(D_METHOD("set_weather", "kind", "wet"), &MurksWorld::set_weather);
+    ClassDB::bind_method(D_METHOD("set_weather_station", "station"), &MurksWorld::set_weather_station);
     ClassDB::bind_method(D_METHOD("player_in_hot_zone"), &MurksWorld::player_in_hot_zone);
     ClassDB::bind_method(D_METHOD("player_in_contact"), &MurksWorld::player_in_contact);
     ClassDB::bind_method(D_METHOD("get_objectives"), &MurksWorld::get_objectives);
@@ -633,8 +634,13 @@ Dictionary MurksWorld::get_weather() const {
     Dictionary d;
     d["kind"] = (int)world_.weather;
     d["name"] = String(murks::weather_name(world_.weather));
-    d["visibility"] = world_.visibility();                       // spotting range factor now
-    d["weather_visibility"] = murks::weather_visibility(world_.weather); // the weather's part alone
+    d["vis_km"] = world_.visibility_m / 1000.0;
+    d["sight_km"] = world_.sight_limit_hexes() * 0.5;           // nobody spots further than this now
+    d["temp_c"] = world_.temperature_c;                          // -99 unknown
+    d["cloud"] = (int)world_.cloud_eighths;                      // eighths, 9 unknown
+    d["real"] = world_.weather_real();                           // a 1989 station report
+    d["station_index"] = world_.weather_station;
+    d["station"] = world_.weather_station >= 0 ? String::utf8(murks::weather_station(world_.weather_station).name) : String();
     d["wet"] = world_.ground_wet;
     d["night"] = world_.is_night();
     d["since_min"] = (int64_t)(world_.time_min - world_.weather_since);
@@ -646,6 +652,7 @@ Dictionary MurksWorld::get_weather() const {
 }
 
 void MurksWorld::set_weather(int kind, double wet) { world_.set_weather(kind, (float)wet); }
+void MurksWorld::set_weather_station(int station) { world_.set_weather_station(station); }
 bool MurksWorld::player_in_hot_zone() const { return world_.player_in_hot_zone(); }
 bool MurksWorld::player_in_contact() const { return world_.player_in_contact(); }
 

@@ -19,6 +19,7 @@ add_library(murks_core STATIC
     core/src/render_data.cpp
     core/src/sim.cpp
     core/src/civilians.cpp
+    core/src/weather.cpp
 )
 target_include_directories(murks_core PUBLIC core/include)
 

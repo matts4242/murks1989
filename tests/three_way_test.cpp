@@ -236,8 +236,9 @@ int main() {
               "a save from before the third side is refused as older");
         std::vector<uint8_t> bad = blob;
         // The scenario kind sits before the reinforcement count (4 bytes, none queued here) and
-        // the weather (kind 1, wet 4, since 8, dice 8 bytes: v15).
-        bad[bad.size() - 1 - 4 - 21] = SC_COUNT;
+        // the weather (kind 1, wet 4, since 8, dice 8, visibility 4, temperature 4, cloud 1,
+        // station 4 bytes: v15).
+        bad[bad.size() - 1 - 4 - 34] = SC_COUNT;
         check(!r.load_state(bad.data(), bad.size(), &err), "an unknown scenario kind is refused");
     }
 

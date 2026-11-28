@@ -2205,6 +2205,9 @@ func _run_uitest() -> void:
 		"it gives the weather and visibility (%s)" % hud.sit_weather.text)
 	var wx_was := int(wx0["kind"])
 	var wet_was := float(wx0["wet"])
+	check.call(bool(wx0.get("real", false)) and String(wx0.get("station", "")) == "Zielona Góra" and hud.sit_ground.text.contains("Zielona Góra, 1989 report"),
+		"the weather is the real 1989 report from Zielona Góra (%s)" % hud.sit_ground.text.replace("\n", " / "))
+	check.call(int(wx0["kind"]) == 0 and float(wx0["vis_km"]) >= 15.0, "14 April 1989, 06:00: clear, %.0f km" % float(wx0["vis_km"]))
 	world.set_weather(3, 0.8) # fog on sodden ground
 	await _frames(8)
 	check.call(hud.sit_weather.text.begins_with("Fog") and hud.sit_weather.text.contains("very poor"), "fog: visibility very poor (%s)" % hud.sit_weather.text)
@@ -2216,6 +2219,7 @@ func _run_uitest() -> void:
 	var spot_clear := float(world.get_unit_info(_own_selected_or_first()).get("spot_range_km", 0.0))
 	check.call(spot_fog > 0.0 and spot_fog < spot_clear * 0.3, "the unit panel's spotting range falls in fog (%.1f km vs %.1f km)" % [spot_fog, spot_clear])
 	world.set_weather(wx_was, wet_was)
+	world.set_weather_station(int(wx0.get("station_index", -1)))
 	await _frames(2)
 
 	# Right-click a hex with the whole company selected: the order menu opens; pick Road march here.
@@ -3715,7 +3719,8 @@ func _sky_tint() -> Color:
 	var c := Color.WHITE
 	match int(world.get_weather().get("kind", 0)):
 		2: c = Color(0.86, 0.89, 0.94)   # rain
-		3: c = Color(0.92, 0.93, 0.95)   # fog
+		3: c = Color(0.90, 0.91, 0.93)   # fog
+		5: c = Color(0.94, 0.95, 0.96)   # mist
 		4: c = Color(0.95, 0.96, 1.0)    # snow
 		1: c = Color(0.95, 0.96, 0.97)   # overcast
 	if world.is_night():

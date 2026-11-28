@@ -339,7 +339,7 @@ void World::setup_scenario(int extra_groups, int kind) {
     scenario = kind == SC_THREE_WAY ? SC_THREE_WAY : SC_CONTRACT;
     const bool three_way = scenario == SC_THREE_WAY;
     rng_.reseed(seed * 31ull + 7);
-    // The weather's own dice and the morning it starts with: fair, cloudy or misty.
+    // The weather's own dice (the random model, outside the real 1989 reports).
     wx_rng_.reseed(seed * 131ull + 0xA11CEull);
     {
         const double u = wx_rng_.uniform();
@@ -367,6 +367,9 @@ void World::setup_scenario(int extra_groups, int kind) {
     // ---- The player's company -------------------------------------------------------
     player_home = settlement_near(0.38, 0.52, 8000, 250000);
     HexCoord home = S[player_home].pos;
+    // The weather is the real 1989 weather at the station nearest the home town, where the map
+    // has coordinates (the random model otherwise, and outside the reports' dates).
+    set_weather_station(nearest_weather_station(map, hex_center(home)));
     formations.push_back({"Company Murks", SIDE_PLAYER, player_home, false, 0, {}});
     std::vector<int> taken;
     spawn(0, SIDE_PLAYER, U_HQ, "Murks HQ", "UAZ-469, R-145 radio", home, taken);
@@ -1396,86 +1399,6 @@ bool World::is_night() const {
     return hour >= 21 || hour < 5;
 }
 
-// --- Weather ---------------------------------------------------------------------
-// All figures are first estimates for mid-April in central Europe: mostly fair or cloudy,
-// showers lasting a few hours, morning fog after a wet night, the odd snow shower before dawn.
-
-const char *weather_name(int w) {
-    static const char *names[W_COUNT] = {"clear", "overcast", "rain", "fog", "snow"};
-    return w >= 0 && w < W_COUNT ? names[w] : "clear";
-}
-
-float weather_visibility(int w) {
-    // Spotting range in daylight. Rain and snow hide vehicles at range; fog leaves a few
-    // hundred metres. Estimates.
-    static const float f[W_COUNT] = {1.0f, 0.9f, 0.6f, 0.2f, 0.45f};
-    return w >= 0 && w < W_COUNT ? f[w] : 1.0f;
-}
-
-float mud_factor(int mobility, float wet) {
-    // Off-road going on wet ground: wheels sink most, tracks less, men on foot least.
-    // Sodden ground (wet 1.0): wheeled x1.7, tracked x1.3, foot x1.2. Estimates.
-    static const float k[3] = {0.3f, 0.7f, 0.2f}; // M_TRACKED, M_WHEELED, M_FOOT
-    return 1.0f + wet * k[std::clamp(mobility, 0, 2)];
-}
-
-float World::visibility() const {
-    return weather_visibility(weather) * (is_night() ? 0.35f : 1.0f);
-}
-
-void World::set_weather(int w, float wet) {
-    weather = (uint8_t)std::clamp(w, 0, W_COUNT - 1);
-    ground_wet = std::clamp(wet, 0.0f, 1.0f);
-    weather_since = time_min;
-}
-
-void World::update_weather() {
-    const int hour = (int)((time_min / 60) % 24);
-    const double u = wx_rng_.uniform();
-    int w = weather;
-    switch (weather) {
-        case W_CLEAR:
-            // Clear nights radiate: fog forms before dawn, more likely on wet ground.
-            if (hour >= 3 && hour < 7 && u < (ground_wet > 0.2f ? 0.2 : 0.07)) w = W_FOG;
-            else if (u > 0.93) w = W_OVERCAST;
-            break;
-        case W_OVERCAST:
-            if (hour >= 3 && hour < 7 && u < 0.04) w = W_FOG;
-            else if (u > 0.92) w = W_RAIN;   // about one shower a day
-            else if (u > 0.86) w = W_CLEAR;
-            break;
-        case W_RAIN:
-        case W_SNOW:
-            if (u < 0.15) w = W_OVERCAST;    // showers last six or seven hours on average
-            break;
-        case W_FOG:
-            // Fog burns off through the morning; by noon it is nearly always gone.
-            if (hour >= 8 && u < 0.3 + 0.2 * (hour - 8)) w = wx_rng_.chance(0.5) ? W_CLEAR : W_OVERCAST;
-            break;
-    }
-    // A shower in the cold hours before dawn now and then falls as snow.
-    if (w == W_RAIN && weather != W_RAIN && (hour < 7 || hour >= 22) && wx_rng_.chance(0.25)) w = W_SNOW;
-    // The ground: rain soaks it in about twelve hours, sun and wind dry it in a day or two.
-    const bool night = is_night();
-    float dw = 0.0f;
-    switch (w) {
-        case W_RAIN: dw = 0.08f; break;
-        case W_SNOW: dw = 0.03f; break;
-        case W_CLEAR: dw = night ? -0.01f : -0.03f; break;
-        case W_OVERCAST: dw = night ? -0.005f : -0.015f; break;
-        default: break;
-    }
-    ground_wet = std::clamp(ground_wet + dw, 0.0f, 1.0f);
-    if (w != weather) {
-        weather = (uint8_t)w;
-        weather_since = time_min;
-        static const char *say[W_COUNT] = {
-            "The sky clears.", "Cloud comes over.", "It starts to rain: spotting range down to 60%, the ground will soften.",
-            "Fog: spotting range down to a few hundred metres until it lifts.", "Snow showers: spotting range down to 45%."};
-        push_event(EV_INFO, -1, false, fmt("Weather: %s", say[w]));
-    }
-}
-
 std::string World::time_string_at(int64_t minutes) {
     int64_t day = 13 + minutes / 1440; // 0-based day of April
     int month = 3;
@@ -1880,8 +1803,8 @@ bool World::remove_marking(int i) {
 
 float World::effective_spot_range(const Unit &u) const {
     float r = (float)unit_type_info(u.type).spot_range;
-    const float v = visibility(); // weather, and x0.35 at night
-    if (v < 1.0f) r = std::max(weather == W_FOG ? 1.0f : 2.0f, r * v);
+    if (is_night()) r = std::max(2.0f, r * 0.35f);
+    r = std::min(r, sight_limit_hexes()); // nobody spots beyond what the visibility allows
     if (u.pinned) r = std::max(1.0f, r * 0.5f); // heads down
     return r;
 }
@@ -4499,6 +4422,7 @@ std::vector<uint8_t> World::save_state() const {
     w.pod((uint32_t)reinforcements.size()); // v13
     for (const auto &q : reinforcements) { w.pod(q.unit); w.pod(q.count); w.pod(q.asked); w.pod(q.due); }
     w.pod(weather); w.pod(ground_wet); w.pod(weather_since); w.pod(wx_rng_.state()); // v15
+    w.pod(visibility_m); w.pod(temperature_c); w.pod(cloud_eighths); w.pod(weather_station);
     return w.b;
 }
 
@@ -4586,8 +4510,13 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     int64_t wx_since = 0;
     uint64_t wx_rs = 0;
     r.pod(wx); r.pod(wet); r.pod(wx_since); r.pod(wx_rs);
+    float vis_m = 20000, temp_c = -99;
+    int8_t cloud8 = 9;
+    int32_t station = -1;
+    r.pod(vis_m); r.pod(temp_c); r.pod(cloud8); r.pod(station);
     if (!r.ok) return fail("save is truncated or corrupt");
-    if (wx >= W_COUNT || !(wet >= 0.0f && wet <= 1.0f)) return fail("save is corrupt");
+    if (wx >= W_COUNT || !(wet >= 0.0f && wet <= 1.0f) || !(vis_m > 0.0f) || station < -1 || station >= weather_station_count())
+        return fail("save is corrupt");
     if (scn >= SC_COUNT) return fail("save is corrupt");
     for (const auto &q : reinf)
         if (q.unit < 0 || q.unit >= (int)us.size() || q.count <= 0) return fail("save is corrupt");
@@ -4666,6 +4595,10 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     ground_wet = wet;
     weather_since = wx_since;
     wx_rng_.set_state(wx_rs);
+    visibility_m = vis_m;
+    temperature_c = temp_c;
+    cloud_eighths = cloud8;
+    weather_station = station;
     used_diesel_l_ = used_l;
     used_ammo_t_ = used_t;
     formations = std::move(fs);

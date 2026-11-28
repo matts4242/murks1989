@@ -498,12 +498,37 @@ struct Formation {
 
 enum Outcome : uint8_t { OUT_ONGOING = 0, OUT_VICTORY, OUT_DEFEAT };
 
-// Weather: changes hour by hour on its own dice. It cuts spotting range (rain, snow,
-// fog) and rain and snow wet the ground, which slows movement off the roads until it dries.
-enum Weather : uint8_t { W_CLEAR = 0, W_OVERCAST, W_RAIN, W_FOG, W_SNOW, W_COUNT };
-const char *weather_name(int w);         // "clear", "overcast", ...
-float weather_visibility(int w);         // spotting range factor in daylight: 1.0 clear ... 0.2 fog
+// Weather: the real weather of spring 1989, three-hourly reports of the station nearest the
+// company's home town (NOAA ISD, baked by tools/bake_weather.py into core/src/weather_1989.inc);
+// outside those dates, or on a map with no coordinates, a random model on its own dice.
+// Visibility caps spotting range; rain and snow wet the ground, which slows movement off the
+// roads until it dries.
+enum Weather : uint8_t { W_CLEAR = 0, W_OVERCAST, W_RAIN, W_FOG, W_SNOW, W_MIST, W_COUNT };
+const char *weather_name(int w);           // "clear", "overcast", ...
+float typical_visibility_m(int w);         // the random model's visibility for a kind
 float mud_factor(int mobility, float wet); // off-road step cost factor on ground this wet (0-1)
+// One observation: minute from 14 Apr 1989 00:00 (UTC+2), kind, visibility in 10 m, cloud in
+// eighths (9 unknown), temperature in 0.1 C (-9999 unknown), rain rate in 0.1 mm/h.
+struct WeatherObs {
+    int32_t minute;
+    uint8_t kind;
+    uint16_t vis10;
+    uint8_t cloud;
+    int16_t temp10;
+    uint16_t rain10;
+};
+struct WeatherStation {
+    const char *wmo;
+    const char *name;
+    double lat, lon;
+    const WeatherObs *obs;
+    int count;
+};
+int weather_station_count();
+const WeatherStation &weather_station(int i);
+int weather_station_by_wmo(const char *wmo); // -1 if unknown
+// The station nearest a world position (metres), or -1 on a map with no coordinates.
+int nearest_weather_station(const Map &map, Vec2 world);
 
 enum EventKind : uint8_t {
     EV_INFO = 0,
@@ -688,8 +713,15 @@ public:
     uint8_t weather = W_CLEAR;
     float ground_wet = 0.0f;     // 0 dry ... 1 sodden: rain and snow wet it, sun and wind dry it
     int64_t weather_since = 0;   // minute the current weather set in
-    float visibility() const;    // spotting range factor now: weather, then x0.35 at night
-    void set_weather(int w, float wet); // for tests, harnesses and the sandbox
+    float visibility_m = 20000;  // horizontal visibility now, metres (measured, or the model's)
+    float temperature_c = -99;   // -99 unknown
+    int8_t cloud_eighths = 9;    // 9 unknown
+    int weather_station = -1;    // index into the baked stations, or -1 (the random model)
+    bool weather_real() const;   // the weather now is a real 1989 report
+    float sight_limit_hexes() const; // how far anyone can spot in this visibility (at least 1)
+    void set_weather(int w, float wet); // for tests, harnesses and the sandbox: the random model's kind
+    void set_weather_station(int station); // -1 for the random model; reads the report for now
+    void update_weather(bool announce = true); // hourly; also at setup and on a station change
     std::string time_string() const { return time_string_at(time_min); }
     static std::string time_string_at(int64_t minutes);
     std::string place_name(HexCoord h) const; // "in Korec" or "8 km E of Wolze"
@@ -950,7 +982,6 @@ private:
     // Civilians (MRK-34), in civilians.cpp.
     Rng civ_rng_;                           // their own dice: spawning never shifts the military rolls
     Rng wx_rng_;                            // the weather's own dice, for the same reason
-    void update_weather();                  // hourly
     int civ_next_id_ = 0;
     int civ_paths_this_tick_ = 0;
     std::vector<int> active_towns_;         // settlements within reach of the fighting, hourly
