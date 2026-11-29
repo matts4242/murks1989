@@ -160,6 +160,7 @@ func _ready() -> void:
 	hud.save_path = SAVE_FILE
 	hud.event_clicked.connect(func(p: Vector2) -> void: camera.position = p)
 	hud.oob_pick.connect(_on_oob_pick)
+	hud.fscc_action.connect(_on_fscc_action)
 
 	# Let the loading text draw before the heavy work starts.
 	await get_tree().process_frame
@@ -436,6 +437,7 @@ func _process(delta: float) -> void:
 		holdings = world.get_holdings()
 		routes = world.get_supply_routes()
 		fire_requests = world.get_fire_requests()
+		_refresh_fscc()
 		hud.refresh(world.get_time_string(), world.is_night(), stats, Engine.get_frames_per_second(),
 			"script %.1f ms · chunks %d" % [script_ms, map_view.chunks.size()])
 		_refresh_situation()
@@ -869,6 +871,9 @@ func _on_toggle(name: String) -> void:
 			group_companies = not group_companies
 			hud.set_toggle(name, group_companies)
 			hud.show_toast("Theater map groups each company's nearby units into one counter." if group_companies else "Company grouping off: every platoon is shown.")
+		"FSCC":
+			hud.set_fscc_visible(not hud.fscc_panel.visible)
+			_refresh_fscc()
 		"OOB":
 			show_oob = not show_oob
 			hud.set_oob_visible(show_oob)
@@ -889,7 +894,7 @@ func _on_toggle(name: String) -> void:
 		"Fire support":
 			show_fs = not show_fs
 			hud.set_toggle(name, show_fs)
-			hud.show_toast("Fire support net (its own radio band): guns ringed thick with their range, observers (HQ and recon) linked to the guns they reach, other units dashed to the observer who relays their calls (+2 min). Grey dashes: cut off, nobody can pass on their calls. Guns only fire on what someone on the net can see." if show_fs else "Fire support overlay off.", 9.0)
+			hud.show_toast("Fire support net (its own radio band): guns ringed thick with their range, observers (HQ and recon) linked to the guns they reach, other units dashed to the observer who relays their calls (+2 min). Grey dashes: cut off, nobody can pass on their calls. Red crosses: calls for fire (Shift+I lists them)." if show_fs else "Fire support overlay off.", 9.0)
 
 
 # --- Menus ------------------------------------------------------------------------------
@@ -2298,6 +2303,25 @@ func _run_uitest() -> void:
 		"Standing orders > Fire support pool > Pool 2 moves the recon section to pool 2")
 	hud.order_popup.hide()
 	world.set_fs_pool(rc, 1)
+	# The FSCC panel (Shift+I): the battery and the calls; Cancel from the panel.
+	_push_shift_key(KEY_I)
+	await _frames(4)
+	check.call(hud.fscc_panel.visible and hud.fscc_text.text.contains(String(world.get_unit_info(bty)["name"])),
+		"Shift+I opens the FSCC panel with the battery")
+	var call_id := -1
+	for q in world.get_fire_requests():
+		if q["blind"]:
+			call_id = int(q["id"])
+	check.call(call_id > 0 and hud.fscc_text.text.contains("cancel_%d" % call_id), "it lists the blind fire call with a Cancel link")
+	hud.fscc_action.emit("cancel_%d" % call_id)
+	await _frames(2)
+	var still := false
+	for q in world.get_fire_requests():
+		if int(q["id"]) == call_id: still = true
+	check.call(not still, "Cancel in the panel drops the call")
+	_push_shift_key(KEY_I)
+	await _frames(2)
+	check.call(not hud.fscc_panel.visible, "Shift+I closes it")
 	for q in world.get_fire_requests():
 		world.cancel_fire_request(int(q["id"]))
 	await _frames(2)
@@ -3685,6 +3709,31 @@ func _run_autotest() -> void:
 	show_zones = false
 	await _shot("06_battle_close", focus, 0.09)
 	await _shot_fire("06b_fire_effects", 0.07)
+	# Fire support coordination: a call made yours with Priority, the FSCC panel (Shift+I) and
+	# the fire support overlay.
+	var fs_focus := focus
+	var fs_bty := -1
+	for i in snapshot.size() / stride:
+		var o := i * stride
+		if int(snapshot[o + 1]) == 0 and int(snapshot[o + 2]) == 5 and fs_bty < 0:
+			fs_bty = int(snapshot[o])
+	# A call of yours (blind fire from the battery), cancelled after the shot so the battle the
+	# later shots show plays out as before.
+	var shot_call := -1
+	if fs_bty >= 0:
+		var far: Vector2i = Vector2i(world.get_unit_info(fs_bty)["hex"]) + Vector2i(12, 0)
+		shot_call = int(world.order_blind_fire(fs_bty, far).get("id", -1))
+		fs_focus = (world.hex_to_world(far) + display_position(fs_bty)) * 0.5
+	fire_requests = world.get_fire_requests()
+	if not show_fs:
+		_on_toggle("Fire support")
+	hud.set_fscc_visible(true)
+	_refresh_fscc()
+	await _shot("52_fscc_panel", fs_focus, 0.05)
+	world.cancel_fire_request(shot_call)
+	fire_requests = world.get_fire_requests()
+	hud.set_fscc_visible(false)
+	_on_toggle("Fire support")
 
 	# Theater map: companies grouped, whole company selected (double-click / K).
 	_select_company_of(0)
@@ -3785,6 +3834,56 @@ func _shot_fire(name: String, zoom: float) -> void:
 
 
 ## `before_capture`, if given, runs once the view has settled (e.g. to open a menu).
+## The FSCC panel's lists: every own gun unit and its state, and the company's calls for fire.
+func _refresh_fscc() -> void:
+	if not hud.fscc_panel.visible:
+		return
+	var guns := []
+	for i in snapshot.size() / stride:
+		var o := i * stride
+		if int(snapshot[o + 1]) != 0 or int(snapshot[o + 2]) != 5: # own artillery
+			continue
+		var id := int(snapshot[o])
+		var gi: Dictionary = world.get_unit_info(id)
+		if not gi.get("alive", false):
+			continue
+		var state := "ready"
+		for q in fire_requests:
+			if int(q["gun"]) == id:
+				state = "%s: %s, %s" % [String(q["state"]), String(q["target_name"]), String(q["place"])]
+		if state == "ready":
+			if float(gi.get("ammo", 100.0)) <= 0.0: state = "out of ammunition"
+			elif gi.get("moving", false): state = "on the move: takes no calls"
+			elif int(gi.get("roe", 0)) != 0: state = "ready (only your calls: not firing at will)"
+		guns.append({"id": id, "name": String(gi.get("name", "?")), "pool": int(gi.get("fs_pool", 1)),
+			"elems": int(gi.get("elements_active", 0)), "elems_max": int(gi.get("elements_max", 0)), "ammo": float(gi.get("ammo", 0.0)),
+			"range_km": float(gi.get("weapon_range_km", 0.0)), "state": state})
+	hud.set_fscc(guns, fire_requests)
+
+
+func _on_fscc_action(meta: String) -> void:
+	var parts := meta.split("_")
+	if parts.size() != 2:
+		return
+	var n := parts[1].to_int()
+	match parts[0]:
+		"unit":
+			selected = [n]
+			camera.position = display_position(n)
+		"at":
+			for q in fire_requests:
+				if int(q["id"]) == n:
+					camera.position = q["pos"]
+		"prio":
+			if world.prioritise_fire_request(n):
+				hud.show_toast("Priority: the call goes ahead of the units' own calls, like one of yours.", 4.0)
+		"cancel":
+			if world.cancel_fire_request(n):
+				hud.show_toast("Call for fire cancelled.", 3.0)
+	fire_requests = world.get_fire_requests()
+	_refresh_fscc()
+
+
 ## Calls for fire (observed: the first selected unit that has a spotter for the place) or
 ## blind fire (every selected gun unit).
 func _fire_order(blind: bool, hex: Vector2i) -> void:

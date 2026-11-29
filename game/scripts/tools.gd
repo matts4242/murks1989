@@ -136,6 +136,7 @@ func shift_key(key: Key) -> bool:
 	match key:
 		KEY_R: arm("ruler")
 		KEY_G: main._on_toggle("KmGrid")
+		KEY_I: main._on_toggle("FSCC")
 		KEY_O: arm("mark_%d" % MK_OBJECTIVE)
 		KEY_P: arm("mark_%d" % MK_PHASE)
 		KEY_T: arm("mark_%d" % MK_TRP)

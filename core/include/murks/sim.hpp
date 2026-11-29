@@ -811,6 +811,9 @@ public:
     // through the guns' command delay. Returns the request id or -1 (*why).
     int order_blind_fire(int gun, HexCoord at, std::string *why = nullptr, int cycles = FS_PLAYER_CYCLES);
     bool cancel_fire_request(int request_id);
+    // The player takes over a unit's own call: it goes ahead of the queue like the player's calls
+    // (guns on hold or return fire take it too), still while the target is seen.
+    bool prioritise_fire_request(int request_id);
     void set_fs_pool(int unit_id, int pool); // 1..FS_POOLS; takes effect at once (a net assignment)
     // A unit of the request's side and pool with eyes on its target that can reach the fire net;
     // -1 none.
