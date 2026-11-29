@@ -18,6 +18,7 @@ signal command(name: String)        # orders: panel, Orders menu, right-click me
 signal menu_action(name: String)    # game level: start, continue, new_game, title, quit, save, load, resume, ...
 signal event_clicked(pos: Vector2)
 signal end_choice(choice: String)    # end screen: continue / load / restart / quit
+signal fscc_action(meta: String)     # FSCC panel links: "unit_<id>", "at_<request>", "prio_<request>", "cancel_<request>"
 signal oob_pick(id: int, how: String) # order of battle row: "select", "add", "command" (double-click), "company"
 
 const TEXT := Color(0.92, 0.92, 0.86)
@@ -60,6 +61,7 @@ const VIEW_GROUPS := [
 		["Civilians", "Civilian traffic and services", KEY_F12]]],
 	["Command overlays", [["Direct command", "Direct command: who takes orders from whom", KEY_T],
 		["Fire support", "Fire support net and gun ranges", KEY_I],
+		["FSCC", "Fire support coordination (FSCC) panel", KEY_I | KEY_MASK_SHIFT],
 		["Supply", "Supply routes and convoys", KEY_F3],
 		["Sight", "Line of sight of the selected unit", KEY_V]]]]
 const LEVY_TIPS := ["0.1 kg a head from the town's larders (a farm collective gives 0.5). Loyalty -10.",
@@ -112,6 +114,8 @@ var oob_sel_seen: Array = []        # selection last scrolled to
 const PLAN_EYES := [[2.0, "2 m: on foot"], [3.0, "3 m: vehicle (as the rules)"], [10.0, "10 m: rooftop"], [30.0, "30 m: mast or tower"]]
 # Ruler and elevation profile panel (MRK-26)
 var ruler_panel: PanelContainer
+var fscc_panel: PanelContainer
+var fscc_text: RichTextLabel
 var ruler_title: Label
 var ruler_line: Label
 var ruler_refs: Label
@@ -238,6 +242,7 @@ func _ready() -> void:
 	_build_plan_panel()
 	_build_oob_panel()
 	_build_ruler_panel()
+	_build_fscc_panel()
 	_build_sandbox_panel()
 	_build_status()
 	_build_situation()
@@ -2048,6 +2053,81 @@ func show_plan(mode: int, names: Array, key: Array, info := "", eye_index := 1) 
 
 # --- Ruler and elevation profile (MRK-26) ----------------------------------------------
 
+## The FSCC panel (Shift+I): the company's gun units and the calls for fire in their pools.
+## Docked bottom right with the other tool panels. Links act on a call or centre the map.
+func _build_fscc_panel() -> void:
+	fscc_panel = PanelContainer.new()
+	fscc_panel.add_theme_stylebox_override("panel", _panel_style(0.9))
+	fscc_panel.visible = false
+	add_child(fscc_panel)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 4)
+	fscc_panel.add_child(col)
+	var head := HBoxContainer.new()
+	col.add_child(head)
+	var title := _label("Fire support coordination", 14, AMBER)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var close := Button.new()
+	close.text = "×"
+	close.flat = true
+	close.tooltip_text = "Close (Shift+I)"
+	close.pressed.connect(func() -> void: toggle_pressed.emit("FSCC"))
+	head.add_child(close)
+	fscc_text = RichTextLabel.new()
+	fscc_text.bbcode_enabled = true
+	fscc_text.fit_content = true
+	fscc_text.scroll_active = false
+	fscc_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	fscc_text.custom_minimum_size = Vector2(RIGHT_W - 24.0, 0)
+	fscc_text.add_theme_font_size_override("normal_font_size", 13)
+	fscc_text.add_theme_font_size_override("bold_font_size", 13)
+	fscc_text.meta_underlined = false
+	fscc_text.meta_clicked.connect(func(meta: Variant) -> void: fscc_action.emit(String(meta)))
+	col.add_child(fscc_text)
+
+
+## Fills the FSCC panel. `guns`: [{id, name, pool, elems, elems_max, ammo, range_km, state}];
+## `calls`: get_fire_requests(). Rebuilt only when the text changes, so links stay clickable.
+func set_fscc(guns: Array, calls: Array) -> void:
+	if fscc_panel == null or not fscc_panel.visible:
+		return
+	var t := "[b]Guns[/b]\n"
+	if guns.is_empty():
+		t += "[color=#9a9a90]No gun units left.[/color]\n"
+	for g in guns:
+		var st := String(g["state"])
+		var sc := "#8bd450" if st == "ready" else ("#ff9a6a" if st.begins_with("firing") or st.begins_with("laying") else "#c8c8bc")
+		t += "[url=unit_%d]%s[/url]  [color=#9a9a90]pool %d · %d/%d guns · ammo %d%% · %.0f km[/color]\n   [color=%s]%s[/color]\n" % [
+			int(g["id"]), String(g["name"]), int(g["pool"]), int(g["elems"]), int(g["elems_max"]), int(g["ammo"]), float(g["range_km"]), sc, st]
+	t += "\n[b]Calls for fire[/b]\n"
+	if calls.is_empty():
+		t += "[color=#9a9a90]No calls. Units in contact call on their own; right-click > Fire support to call yourself.[/color]\n"
+	var sorted := calls.duplicate()
+	sorted.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if int(a["pool"]) != int(b["pool"]): return int(a["pool"]) < int(b["pool"])
+		if bool(a["player"]) != bool(b["player"]): return bool(a["player"])
+		return int(a["age_min"]) > int(b["age_min"]))
+	for q in sorted:
+		var who := "blind fire" if q["blind"] else String(q["caller_name"])
+		var mark := "[color=#ffb347]●[/color] " if q["player"] else "[color=#9a9a90]○[/color] "
+		var left := int(q["cycles_left"])
+		t += "%s[color=#9a9a90]P%d[/color] [url=at_%d]%s[/url] → %s, %s\n   [color=#c8c8bc]%s%s · %d′ old[/color]  " % [
+			mark, int(q["pool"]), int(q["id"]), who, String(q["target_name"]), String(q["place"]),
+			("%s · " % String(q["gun_name"])) if int(q["gun"]) >= 0 else "", String(q["state"]) + ((" · %d left" % left) if left > 0 else ""), int(q["age_min"])]
+		if not q["player"]:
+			t += "[url=prio_%d][color=#ffcc66]Priority[/color][/url]  " % int(q["id"])
+		t += "[url=cancel_%d][color=#ff8a7a]Cancel[/color][/url]\n" % int(q["id"])
+	t += "\n[color=#9a9a90]● your calls, taken first · ○ units' own calls[/color]"
+	if fscc_text.text != t:
+		fscc_text.text = t
+
+
+func set_fscc_visible(on: bool) -> void:
+	fscc_panel.visible = on
+	set_toggle("FSCC", on)
+
+
 func _build_ruler_panel() -> void:
 	ruler_panel = PanelContainer.new()
 	ruler_panel.add_theme_stylebox_override("panel", _panel_style(0.9))
@@ -2610,6 +2690,7 @@ func _controls_body() -> Control:
 		["Time", [["Space", "Pause or resume"], ["1 – 5", "1 min, 5 min, 30 min, 2 h per second, max"],
 			[". (period)", "Step 15 minutes while paused"], ["P / U", "WeGo pulse / auto-pause on contact"]]],
 		["View", [["O  T  I", "Company grouping, direct command, fire support"],
+			["Shift+I", "Fire support coordination: guns and calls for fire"],
 			["F3", "Supply routes and convoys"],
 			["G  V  Z", "Hex grid, line of sight, fidelity zones"], ["M", "Whole map"]]],
 		["Holdings", [["Click a pennant", "Open the place's panel"],
@@ -2868,7 +2949,7 @@ func _layout() -> void:
 	var top := top_bar.size.y + 6.0
 	var rx := vs.x - DOCK_PAD - RIGHT_W
 	var bottom := vs.y - DOCK_PAD
-	for p in [ruler_panel, plan_panel, sandbox_panel]:
+	for p in [ruler_panel, plan_panel, sandbox_panel, fscc_panel]:
 		var pc := p as Control
 		if pc.visible:
 			var h := pc.get_combined_minimum_size().y

@@ -104,6 +104,7 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("call_for_fire", "id", "hex"), &MurksWorld::call_for_fire);
     ClassDB::bind_method(D_METHOD("order_blind_fire", "id", "hex"), &MurksWorld::order_blind_fire);
     ClassDB::bind_method(D_METHOD("cancel_fire_request", "request_id"), &MurksWorld::cancel_fire_request);
+    ClassDB::bind_method(D_METHOD("prioritise_fire_request", "request_id"), &MurksWorld::prioritise_fire_request);
     ClassDB::bind_method(D_METHOD("set_fs_pool", "id", "pool"), &MurksWorld::set_fs_pool);
     ClassDB::bind_method(D_METHOD("get_fire_requests"), &MurksWorld::get_fire_requests);
     ClassDB::bind_method(D_METHOD("player_in_hot_zone"), &MurksWorld::player_in_hot_zone);
@@ -686,6 +687,12 @@ bool MurksWorld::cancel_fire_request(int request_id) {
     return world_.cancel_fire_request(request_id);
 }
 
+bool MurksWorld::prioritise_fire_request(int request_id) {
+    const murks::FireRequest *r = world_.fire_request(request_id);
+    if (!r || r->side != murks::SIDE_PLAYER) return false;
+    return world_.prioritise_fire_request(request_id);
+}
+
 void MurksWorld::set_fs_pool(int id, int pool) {
     if (own_unit(world_, id)) world_.set_fs_pool(id, pool);
 }
@@ -708,6 +715,14 @@ Array MurksWorld::get_fire_requests() const {
         d["gun"] = r.gun;
         d["gun_name"] = r.gun >= 0 ? String::utf8(world_.units[r.gun].name.c_str()) : String();
         d["cycles_left"] = r.cycles_left;
+        d["place"] = String::utf8(world_.place_name(r.at).c_str());
+        d["age_min"] = (int64_t)(world_.time_min - r.posted);
+        if (r.target >= 0) {
+            const murks::Unit &t = world_.units[r.target];
+            d["target_name"] = String::utf8((std::string(world_.side_word(t.side)) + " " + murks::unit_type_info(t.type).name).c_str());
+        } else {
+            d["target_name"] = r.blind ? String("the place (unobserved)") : String("the area");
+        }
         String state = "waiting for guns";
         if (r.gun >= 0) {
             const murks::Unit &g = world_.units[r.gun];
@@ -1014,6 +1029,7 @@ Dictionary MurksWorld::get_unit_info(int id) const {
     d["mode_name"] = kModes[u.mode];
     d["roe"] = (int)u.roe;
     d["fs_pool"] = (int)u.fs_pool;
+    d["moving"] = u.moving();
     d["roe_name"] = kRoe[u.roe];
     d["break_contact"] = (int)u.brk;
     d["break_contact_name"] = kBrk[u.brk];

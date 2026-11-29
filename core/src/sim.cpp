@@ -1956,6 +1956,18 @@ bool World::cancel_fire_request(int id) {
     return false;
 }
 
+bool World::prioritise_fire_request(int id) {
+    for (auto &r : fire_requests)
+        if (r.id == id && !r.player) {
+            r.player = true;
+            if (r.side == SIDE_PLAYER)
+                push_event(EV_ORDER, r.caller, false,
+                           fmt("Priority given to %s's call for fire on %s.", units[r.caller].name.c_str(), place_name(r.at).c_str()));
+            return true;
+        }
+    return false;
+}
+
 void World::set_fs_pool(int unit_id, int pool) {
     if (unit_id < 0 || unit_id >= (int)units.size()) return;
     units[unit_id].fs_pool = (uint8_t)std::clamp(pool, 1, FS_POOLS);

@@ -170,6 +170,16 @@ int main() {
         w.units[obs].roe = ROE_HOLD;
         w.units[bty].roe = ROE_HOLD; // the guns take only the player's calls
         check(first_fire(w, bty, 15) < 0, "guns on hold fire do not take automatic calls");
+        // Priority: the player takes over a unit's own call; now the guns on hold fire take it.
+        int auto_id = -1;
+        for (const auto &r : w.fire_requests)
+            if (!r.player) auto_id = r.id;
+        check(auto_id > 0 && w.prioritise_fire_request(auto_id) && w.fire_request(auto_id)->player, "Priority makes a unit's own call one of the player's");
+        check(first_fire(w, bty, 15) > 0, "and the guns on hold fire take it");
+        w.cancel_fire_request(auto_id);
+        check(w.fire_request(auto_id) == nullptr, "Cancel drops it");
+        w.units[bty].fs_mission = -1;
+        for (int m = 0; m < 6; ++m) w.tick(); // the last cycle runs out
         std::string why;
         const int id = w.call_for_fire(obs, w.units[b].pos, &why);
         check(id > 0, "the player has the recon section call fire on the second platoon");
