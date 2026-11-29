@@ -1850,6 +1850,47 @@ const FireRequest *World::fire_request(int id) const {
     return nullptr;
 }
 
+bool World::in_no_fire_area(int side, HexCoord h) const {
+    if (side != SIDE_PLAYER) return false;
+    for (const auto &m : markings) {
+        if (m.kind != MK_NFA || m.xy.size() < 2) continue;
+        if (hex_distance(world_to_hex((double)m.xy[0], (double)m.xy[1]), h) <= NFA_RADIUS_HEX) return true;
+    }
+    return false;
+}
+
+int World::own_troops_within(int side, HexCoord h, int radius) const {
+    int best = -1;
+    for_units_near(h, radius, [&](const Unit &o) {
+        if (!o.alive || o.removed || o.side != side || o.embarked) return;
+        const int d = hex_distance(o.pos, h);
+        if (d <= radius && (best < 0 || d < best)) best = d;
+    });
+    return best;
+}
+
+void World::danger_close_rounds(const Unit &gun, const FireRequest &r) {
+    std::vector<int> near;
+    for_units_near(r.at, DANGER_CLOSE_HEX, [&](const Unit &o) {
+        if (o.alive && !o.removed && !o.embarked && o.side == gun.side && hex_distance(o.pos, r.at) <= DANGER_CLOSE_HEX)
+            near.push_back(o.id);
+    });
+    for (int id : near) {
+        Unit &o = units[id];
+        suppress(o, suppression_weight(gun) * gun.elements * 0.5f, time_min + 4);
+        // Never the last element: friendly fire wounds a unit but does not wipe it out (a
+        // simplification: a unit is destroyed only by the enemy).
+        if (o.elements > 1 && rng_.chance(FS_FRIENDLY_FIRE_CHANCE)) {
+            o.elements -= 1;
+            o.strength = 100.0f * o.elements / o.elements_max;
+            if (o.side == SIDE_PLAYER)
+                push_event(EV_DESTROYED, o.id, true,
+                           fmt("Friendly fire: %s loses one of its %s to %s's danger-close fire.", o.name.c_str(),
+                               unit_type_info(o.type).armored ? "vehicles" : "squads", gun.name.c_str()));
+        }
+    }
+}
+
 bool World::pool_guns_reach(int side, int pool, HexCoord at) const {
     for (const auto &g : units)
         if (g.alive && g.side == side && g.fs_pool == pool && unit_type_info(g.type).indirect &&
@@ -1888,7 +1929,11 @@ int World::call_for_fire(int caller, HexCoord at, std::string *why, int cycles) 
     if (unit_type_info(c.type).indirect) return fail("guns cannot spot for themselves: order blind fire, or call from a unit that sees the place");
     if (!fs_reaches_net(*this, c)) return fail("cannot reach the fire net (no guns, or nobody on the net within radio range)");
     if (!pool_guns_reach(c.side, c.fs_pool, at)) return fail("no guns in its fire support pool reach that far");
+    if (in_no_fire_area(c.side, at)) return fail("that place is inside a no-fire area");
+    const int own_d = own_troops_within(c.side, at, DANGER_CLOSE_HEX);
+    if (own_d == 0) return fail("own troops are in that hex");
     FireRequest r;
+    r.danger_close = own_d > 0;
     r.id = next_fire_request++;
     r.side = c.side;
     r.caller = caller;
@@ -1907,7 +1952,8 @@ int World::call_for_fire(int caller, HexCoord at, std::string *why, int cycles) 
     fire_requests.push_back(r);
     if (c.side == SIDE_PLAYER)
         push_event(EV_ORDER, caller, false,
-                   fmt("%s calls for fire (pool %d) on %s, %s.", c.name.c_str(), (int)r.pool,
+                   fmt("%s calls for fire (pool %d)%s on %s, %s.", c.name.c_str(), (int)r.pool,
+                       r.danger_close ? ", DANGER CLOSE: own troops within 500 m," : "",
                        r.target >= 0 ? (std::string("a ") + side_word(units[r.target].side) + " " + unit_type_info(units[r.target].type).name).c_str() : "the area",
                        place_name(at).c_str()));
     return r.id;
@@ -1922,6 +1968,9 @@ int World::order_blind_fire(int gun, HexCoord at, std::string *why, int cycles) 
     Unit &g = units[gun];
     if (!g.alive || g.removed || !unit_type_info(g.type).indirect) return fail("only guns fire blind");
     if (hex_distance(g.pos, at) > weapon_range(g)) return fail("out of the guns' range");
+    if (in_no_fire_area(g.side, at)) return fail("that place is inside a no-fire area");
+    const int own_d = own_troops_within(g.side, at, DANGER_CLOSE_HEX);
+    if (own_d == 0) return fail("own troops are in that hex");
     // A direct order to the guns replaces whatever they were doing.
     for (auto &r : fire_requests)
         if (r.gun == gun) r.gun = -1;
@@ -1937,12 +1986,14 @@ int World::order_blind_fire(int gun, HexCoord at, std::string *why, int cycles) 
     r.not_before = time_min + command_delay(g);
     r.gun = gun;
     r.cycles_left = std::max(1, cycles);
+    r.danger_close = own_d > 0;
     fire_requests.push_back(r);
     g.fs_mission = -1;
     if (g.side == SIDE_PLAYER)
         push_event(EV_ORDER, gun, false,
-                   fmt("%s ordered to fire blind on %s (no observer: fire unadjusted). Order arrives in %d min.",
-                       g.name.c_str(), place_name(at).c_str(), (int)(r.not_before - time_min)));
+                   fmt("%s ordered to fire blind on %s (no observer: fire unadjusted)%s. Order arrives in %d min.",
+                       g.name.c_str(), place_name(at).c_str(), r.danger_close ? ", DANGER CLOSE: own troops within 500 m" : "",
+                       (int)(r.not_before - time_min)));
     return r.id;
 }
 
@@ -1991,6 +2042,20 @@ void World::update_fire_requests() {
         if (!done && r.cycles_left == 0) {
             done = true;
             why = "rounds complete";
+        }
+        if (!done && in_no_fire_area(r.side, r.at)) {
+            done = true;
+            why = "the target is inside a no-fire area";
+        }
+        if (!done && !r.player && own_troops_within(r.side, r.at, DANGER_CLOSE_HEX) >= 0) {
+            done = true; // units do not keep fire coming down this close to their own
+            why = "own troops too close";
+        }
+        if (!done && r.player && !r.danger_close && own_troops_within(r.side, r.at, DANGER_CLOSE_HEX) >= 0) {
+            r.danger_close = true; // own troops have come close to a mission of the player's
+            if (r.side == SIDE_PLAYER)
+                push_event(EV_ORDER, r.gun >= 0 ? r.gun : r.caller, true,
+                           fmt("Danger close: own troops within 500 m of the fire on %s.", place_name(r.at).c_str()));
         }
         if (!done && !r.player && !pool_guns_reach(r.side, r.pool, r.at)) {
             done = true; // out of reach of every gun in the pool: the caller looks for another target
@@ -2053,6 +2118,7 @@ void World::update_fire_requests() {
             for (const auto &r : fire_requests)
                 if (r.side == u.side && r.target == t.id) return;
             if (!pool_guns_reach(u.side, u.fs_pool, t.pos)) return;
+            if (in_no_fire_area(u.side, t.pos) || own_troops_within(u.side, t.pos, DANGER_CLOSE_HEX) >= 0) return;
             best = t.id;
             best_d = d;
         });
@@ -3630,6 +3696,7 @@ void World::update_combat() {
                     u.displace_after = rng_.range_int(15, 20);
                 }
                 if (req->cycles_left > 0) --req->cycles_left;
+                if (req->danger_close) danger_close_rounds(u, *req);
                 note_danger(req->at, true);
                 continue;
             }
@@ -3696,6 +3763,7 @@ void World::update_combat() {
         u.last_target = t.id;
         u.readiness = std::max(20.0f, u.readiness - 0.1f);
         if (req && req->cycles_left > 0) --req->cycles_left;
+        if (req && req->danger_close) danger_close_rounds(u, *req);
         if (ti.indirect && u.fire_pos_since < 0) {
             u.fire_pos_since = time_min;
             u.displace_after = rng_.range_int(15, 20);
@@ -4568,7 +4636,7 @@ bool World::set_start_time(int day, int hour) {
 // ------------------------------------------------------------------------------------
 
 namespace {
-constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'G'}; // v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
+constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'H'}; // v17: no-fire areas, danger close; v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
 
 struct SaveWriter {
     std::vector<uint8_t> b;
@@ -4771,6 +4839,7 @@ std::vector<uint8_t> World::save_state() const {
     for (const auto &q : fire_requests) {
         w.pod(q.id); w.pod(q.side); w.pod(q.caller); w.pod(q.pool); w.pod(q.at); w.pod(q.target); w.pod(q.player);
         w.pod(q.blind); w.pod(q.posted); w.pod(q.not_before); w.pod(q.gun); w.pod(q.cycles_left); w.pod(q.spotted);
+        w.pod(q.danger_close); // v17
     }
     return w.b;
 }
@@ -4871,6 +4940,7 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     for (auto &q : frs) {
         r.pod(q.id); r.pod(q.side); r.pod(q.caller); r.pod(q.pool); r.pod(q.at); r.pod(q.target); r.pod(q.player);
         r.pod(q.blind); r.pod(q.posted); r.pod(q.not_before); r.pod(q.gun); r.pod(q.cycles_left); r.pod(q.spotted);
+        r.pod(q.danger_close);
     }
     if (!r.ok) return fail("save is truncated or corrupt");
     for (const auto &q : frs)

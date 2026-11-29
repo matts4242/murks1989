@@ -715,6 +715,7 @@ Array MurksWorld::get_fire_requests() const {
         d["gun"] = r.gun;
         d["gun_name"] = r.gun >= 0 ? String::utf8(world_.units[r.gun].name.c_str()) : String();
         d["cycles_left"] = r.cycles_left;
+        d["danger_close"] = r.danger_close;
         d["place"] = String::utf8(world_.place_name(r.at).c_str());
         d["age_min"] = (int64_t)(world_.time_min - r.posted);
         if (r.target >= 0) {

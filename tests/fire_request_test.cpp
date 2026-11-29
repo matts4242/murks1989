@@ -199,6 +199,51 @@ int main() {
         (void)a;
     }
 
+    std::printf("No-fire areas:\n");
+    {
+        World w = flat_world();
+        int bty = add(w, 0, U_ARTILLERY, "6x 2S1", {30, 60});
+        int obs = add(w, 0, U_RECON, "2x BRDM-2", {40, 60});
+        int red = add(w, 1, U_INFANTRY, "33 men", {46, 60});
+        w.units[obs].roe = ROE_HOLD;
+        Marking nfa;
+        nfa.kind = MK_NFA;
+        nfa.name = "NFA church";
+        const Vec2 c = hex_center({47, 60}); // 500 m from the enemy: inside the 1 km circle
+        nfa.xy = {(int)c.x, (int)c.y};
+        check(w.add_marking(nfa) >= 0, "a no-fire area is a marking");
+        check(w.in_no_fire_area(SIDE_PLAYER, {46, 60}) && !w.in_no_fire_area(SIDE_PLAYER, {42, 60}), "it covers 1 km around its point");
+        check(first_fire(w, bty, 20) < 0, "the units do not call fire into it, and the guns stay silent");
+        std::string why;
+        check(w.call_for_fire(obs, {46, 60}, &why) < 0 && why.find("no-fire") != std::string::npos, "a call into it is refused");
+        check(w.order_blind_fire(bty, {46, 60}, &why) < 0, "so is blind fire");
+        w.remove_marking(0);
+        check(first_fire(w, bty, 20) > 0 && w.units[bty].last_target == red, "with the area gone, the guns fire");
+    }
+
+    std::printf("Danger close:\n");
+    {
+        World w = flat_world();
+        int bty = add(w, 0, U_ARTILLERY, "6x 2S1", {30, 60});
+        int obs = add(w, 0, U_RECON, "2x BRDM-2", {40, 60});
+        int tank = add(w, 0, U_TANK, "4x T-55A", {45, 60}); // next to the enemy
+        int red = add(w, 1, U_INFANTRY, "33 men", {46, 60});
+        w.units[obs].roe = w.units[tank].roe = ROE_HOLD;
+        check(first_fire(w, bty, 20) < 0, "the units do not call fire on an enemy next to their own tanks");
+        std::string why;
+        check(w.call_for_fire(obs, {45, 60}, &why) < 0 && why.find("own troops") != std::string::npos, "a call on the tanks' own hex is refused");
+        const int id = w.call_for_fire(obs, {46, 60}, &why);
+        check(id > 0 && w.fire_request(id)->danger_close, "the player may call it, marked danger close");
+        float supp = 0.0f;
+        for (int m = 0; m < 20; ++m) {
+            w.tick();
+            supp = std::max(supp, w.units[tank].suppression);
+        }
+        std::printf("     own tanks suppressed up to %.0f, %d of 4 left\n", supp, w.units[tank].elements);
+        check(supp > 10.0f && w.units[tank].elements >= 1, "the rounds suppress the own tanks next to the target (never the last vehicle lost)");
+        (void)red;
+    }
+
     std::printf("Save and load mid-mission:\n");
     {
         World w = flat_world();
@@ -221,8 +266,8 @@ int main() {
         for (int i = 0; i < 60; ++i) v.tick();
         check(ok && v.save_state() == a, "loading and playing on replays the fire exactly");
         std::vector<uint8_t> old = mid;
-        old[7] = 'F';
-        check(!v.load_state(old.data(), old.size(), &err), "a v15 save (no fire requests) is refused");
+        old[7] = 'G';
+        check(!v.load_state(old.data(), old.size(), &err), "a v16 save (no danger close) is refused");
     }
 
     if (failures) std::printf("%d check(s) failed\n", failures);
