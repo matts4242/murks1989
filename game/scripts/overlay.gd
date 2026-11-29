@@ -1554,7 +1554,7 @@ func _draw_fire_requests(xf: Transform2D) -> void:
 		if player:
 			var state := String(q.get("state", ""))
 			var left := int(q.get("cycles_left", -1))
-			var t := "%s%s · %s · %s%s" % ["Blind fire" if q.get("blind", false) else "Fire",
+			var t := "%s%s%s · %s · %s%s" % ["DANGER CLOSE · " if q.get("danger_close", false) else "", "Blind fire" if q.get("blind", false) else "Fire",
 				"" if q.get("blind", false) else " (" + String(q.get("caller_name", "")) + ")",
 				String(q.get("gun_name", "")) if gun >= 0 else "pool %d" % int(q.get("pool", 1)), state,
 				(" · %d left" % left) if left > 0 else ""]

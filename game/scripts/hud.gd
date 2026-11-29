@@ -577,9 +577,10 @@ func _fill_tools(pm: PopupMenu) -> void:
 	pm.add_separator("Map")
 	_add(pm, "1 km grid and grid references", "toggle", "KmGrid", KEY_G | KEY_MASK_SHIFT, true, 1 if toggle_state.get("KmGrid", false) else 0)
 	pm.add_separator("Markings")
-	var keys := [KEY_O, KEY_P, KEY_T, KEY_N]
+	var keys := [KEY_O, KEY_P, KEY_T, KEY_N, KEY_F]
 	var tips := ["A named objective at a point.", "A named line: click its points, right-click or Enter to finish.",
-		"A numbered target reference point (TRP 01, 02, ...).", "A short note on the map."]
+		"A numbered target reference point (TRP 01, 02, ...).", "A short note on the map.",
+		"1 km round a point: the company's guns fire on nothing inside it, whoever calls."]
 	for k in MapTools.MARK_NAMES.size():
 		_add(pm, String(MapTools.MARK_NAMES[k]), "menu", "mark_%d" % k, keys[k] | KEY_MASK_SHIFT, true, -1, tips[k])
 	_add(pm, "Clear all markings", "menu", "marks_clear", 0, not (t.marks as Array).is_empty(), -1,
@@ -2110,7 +2111,7 @@ func set_fscc(guns: Array, calls: Array) -> void:
 		return int(a["age_min"]) > int(b["age_min"]))
 	for q in sorted:
 		var who := "blind fire" if q["blind"] else String(q["caller_name"])
-		var mark := "[color=#ffb347]●[/color] " if q["player"] else "[color=#9a9a90]○[/color] "
+		var mark := ("[color=#ffb347]●[/color] " if q["player"] else "[color=#9a9a90]○[/color] ") + ("[color=#ff6b4a][b]DANGER CLOSE[/b][/color] " if q.get("danger_close", false) else "")
 		var left := int(q["cycles_left"])
 		t += "%s[color=#9a9a90]P%d[/color] [url=at_%d]%s[/url] → %s, %s\n   [color=#c8c8bc]%s%s · %d′ old[/color]  " % [
 			mark, int(q["pool"]), int(q["id"]), who, String(q["target_name"]), String(q["place"]),
@@ -2697,7 +2698,7 @@ func _controls_body() -> Control:
 			["Right-click a town", "Raise militia, requisition, supply route"]]],
 		["Planning tools", [["Ctrl+drag, Shift+R", "Ruler: distance, bearing, travel time, profile"],
 			["Shift+G", "1 km grid and grid references"],
-			["Shift+O  P  T  N", "Mark an objective, phase line, TRP, note"],
+			["Shift+O  P  T  N  F", "Mark an objective, phase line, TRP, note, no-fire area"],
 			["Right-click a marking", "Rename or delete it"]]],
 		["Game", [["F5 / F9", "Quick save / quick load"], ["F1 / F2", "Controls / map data credits"],
 			["F4 / F6", "Map legend / painted terrain textures on or off"],

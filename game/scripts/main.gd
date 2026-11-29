@@ -2303,6 +2303,36 @@ func _run_uitest() -> void:
 		"Standing orders > Fire support pool > Pool 2 moves the recon section to pool 2")
 	hud.order_popup.hide()
 	world.set_fs_pool(rc, 1)
+	# No-fire areas: offered under Mark here, armed with Shift+F; a call into one is refused.
+	selected = [rc]
+	_refresh_selection_panel()
+	_push_click(MOUSE_BUTTON_RIGHT, xf * world.hex_to_world(aim))
+	await _frames(3)
+	var here_sub := _submenu_of(hud.order_popup, "Map here")
+	var nfa_menu := _submenu_of(here_sub, "Mark here") if here_sub != null else null
+	var has_nfa := false
+	if nfa_menu != null:
+		for k in nfa_menu.item_count:
+			if nfa_menu.get_item_text(k) == "No-fire area": has_nfa = true
+	check.call(has_nfa, "Mark here offers No-fire area")
+	hud.order_popup.hide()
+	_push_shift_key(KEY_F)
+	await _frames(2)
+	check.call(tools.tool == "mark_4", "Shift+F arms a no-fire area")
+	tools.cancel()
+	var nfa_i: int = world.add_marking(4, "NFA test", PackedVector2Array([world.hex_to_world(aim)]))
+	tools.refresh_marks()
+	await _frames(2)
+	_push_click(MOUSE_BUTTON_RIGHT, xf * world.hex_to_world(aim))
+	await _frames(3)
+	fs_sub = _submenu_of(hud.order_popup, "Fire support")
+	if fs_sub != null:
+		_menu_pick(fs_sub, "Call for fire here")
+	hud.order_popup.hide()
+	await _frames(2)
+	check.call(hud.toast.text.contains("no-fire area"), "a call into the no-fire area is refused (%s)" % hud.toast.text)
+	world.remove_marking(nfa_i)
+	tools.refresh_marks()
 	# The FSCC panel (Shift+I): the battery and the calls; Cancel from the panel.
 	_push_shift_key(KEY_I)
 	await _frames(4)

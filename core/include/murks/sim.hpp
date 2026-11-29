@@ -327,7 +327,10 @@ struct SupplyRoute {
 
 // Player map markings (work board MRK-26): objectives, phase lines, target reference points and
 // notes, drawn on the map and saved with the game. The simulation never reads them.
-enum MarkKind : uint8_t { MK_OBJECTIVE = 0, MK_PHASE_LINE, MK_TRP, MK_NOTE, MK_COUNT };
+enum MarkKind : uint8_t { MK_OBJECTIVE = 0, MK_PHASE_LINE, MK_TRP, MK_NOTE, MK_NFA, MK_COUNT };
+// A no-fire area (fire support coordination): the company's guns fire on nothing within this
+// many hexes of its point (1 km), whoever calls.
+constexpr int NFA_RADIUS_HEX = 2;
 const char *mark_kind_name(int kind);
 struct Marking {
     uint8_t kind = MK_NOTE;
@@ -451,6 +454,11 @@ constexpr int FS_POOLS = 3;              // pools 1..3; every unit starts in poo
 constexpr int FS_PLAYER_CYCLES = 3;      // fire cycles in a mission the player calls (about 12 minutes)
 constexpr int FS_LOST_SIGHT_MIN = 2;     // minutes without a spotter before an observed mission ends
 constexpr float FS_BLIND_ACCURACY = 0.4f; // hit chance of unobserved fire against observed (estimate)
+// Danger close: own troops within this many hexes of the target (about 500 m). Units do not
+// call fire that close to their own; the player may, and the rounds then suppress those troops
+// and, each fire cycle, knock out one of their elements with FS_FRIENDLY_FIRE_CHANCE (estimate).
+constexpr int DANGER_CLOSE_HEX = 1;
+constexpr float FS_FRIENDLY_FIRE_CHANCE = 0.05f;
 struct FireRequest {
     int id = 0;
     int8_t side = 0;
@@ -465,6 +473,7 @@ struct FireRequest {
     int gun = -1;             // the gun unit that took it, -1 waiting
     int cycles_left = -1;     // fire cycles still to fire, -1 while the target is seen (automatic calls)
     int64_t spotted = 0;      // last minute a spotter had eyes on the target
+    bool danger_close = false; // own troops within DANGER_CLOSE_HEX of the target (player calls only)
 };
 
 // Suppression. One fire cycle at a unit adds (100 - s) x (1 - e^(-S / SUPP_S0)), where S sums
@@ -821,6 +830,13 @@ public:
     const FireRequest *fire_request(int id) const;
     // Can any gun of this pool reach the hex?
     bool pool_guns_reach(int side, int pool, HexCoord at) const;
+    // Inside one of the side's no-fire areas (only the player marks them)?
+    bool in_no_fire_area(int side, HexCoord h) const;
+    // Distance in hexes to the nearest unit of `side` within `radius` of h, or -1.
+    int own_troops_within(int side, HexCoord h, int radius) const;
+    // A danger-close fire cycle: the rounds suppress the gun's own side's troops near the target
+    // and may knock out one of their elements (FS_FRIENDLY_FIRE_CHANCE each).
+    void danger_close_rounds(const Unit &gun, const FireRequest &r);
     bool observes(const Unit &o, const Unit &t) const; // o has eyes on t now (range and sight line)
     // Suppression one element of this shooter puts on a soft target in the open per fire cycle.
     static float suppression_weight(const Unit &shooter);
