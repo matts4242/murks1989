@@ -135,6 +135,12 @@ var speed_index := 0
 var top_bar: PanelContainer
 var objective_panel: PanelContainer
 var status_panel: PanelContainer
+var situation_panel: PanelContainer   # top left: time, place, weather
+var sit_time: Label
+var sit_date: Label
+var sit_place: Label
+var sit_weather: Label
+var sit_ground: Label
 var log_panel: PanelContainer
 var log_fold: Button
 var log_filter_buttons: Array[Button] = []
@@ -181,7 +187,8 @@ var orders_hint: Label
 # roe / brk / shape / spacing / standoff: -1 mixed across the selection.
 var ord := {"has_own": false, "mode": -1, "roe": 0, "brk": 0, "pending": false, "delay": "",
 	"in_team": false, "can_form": false, "shape": -1, "spacing": -1, "team": "",
-	"standoff": 255, "default_standoff": 0, "can_dismount": false, "can_mount": false, "detached": false, "can_reinforce": false, "can_build": false}
+	"standoff": 255, "default_standoff": 0, "can_dismount": false, "can_mount": false, "detached": false, "can_reinforce": false, "can_build": false,
+	"fs_pool": 1, "has_guns": false, "has_callers": false}
 
 # Holding panel (a town, farm collective or depot selected by its pennant)
 var holding_panel: PanelContainer
@@ -233,6 +240,7 @@ func _ready() -> void:
 	_build_ruler_panel()
 	_build_sandbox_panel()
 	_build_status()
+	_build_situation()
 	_build_banners()
 	_build_end_screen()
 	_build_pause_menu()
@@ -617,6 +625,14 @@ func fill_orders(pm: PopupMenu, at_hex: bool, ctx: Dictionary) -> void:
 		var can_move: bool = ctx.get("can_move", true)
 		for i in MOVES.size():
 			_add(pm, String(MOVES[i][0]) + " here", "cmd", "move_here_%d" % i, int(MOVES[i][1]), can_move, -1, String(MOVES[i][2]))
+		if ord["has_callers"] or ord["has_guns"]:
+			var fsm := _submenu(pm, "Fire support")
+			if ord["has_callers"]:
+				_add(fsm, "Call for fire here", "cmd", "call_fire", 0, true, -1,
+					"The selected unit calls for fire on this place (3 fire cycles). Any guns in its fire support pool may take the call; yours go before the units' own calls. Someone in the pool must see the place.")
+			if ord["has_guns"]:
+				_add(fsm, "Fire here blind (guns)", "cmd", "blind_fire", 0, true, -1,
+					"The selected guns fire on this place with no observer: a direct order, through their command delay, fire unadjusted (less accurate).")
 		pm.add_separator()
 	else:
 		pm.add_separator("Next right-click sends")
@@ -653,6 +669,11 @@ func fill_orders(pm: PopupMenu, at_hex: bool, ctx: Dictionary) -> void:
 	for s2 in STANDOFFS:
 		var v: int = s2[1]
 		_add(so, String(s2[0]), "cmd", "standoff_%d" % v, 0, true, 3 if int(ord["standoff"]) == v else 2, _standoff_tip(v))
+	var fsp := int(ord["fs_pool"])
+	var pool := _submenu(st, "Fire support pool: " + ("mixed" if fsp < 1 else str(fsp)))
+	for i in range(1, 4):
+		_add(pool, "Pool %d" % i, "cmd", "fs_pool_%d" % i, 0, true, 3 if fsp == i else 2,
+			"Its calls for fire go to pool %d, and guns in pool %d take only calls made there. Applies at once." % [i, i])
 	var dso := _submenu(st, "Company default stand-off: " + _standoff_label(int(ord["default_standoff"])))
 	for i in range(1, STANDOFFS.size()):
 		var v: int = STANDOFFS[i][1]
@@ -1193,7 +1214,9 @@ func _update_fold_summaries() -> void:
 	var brk_t := (_choice_name(BREAKS, brk).to_lower() if brk >= 0 else "mixed")
 	var so := int(ord["standoff"])
 	var so_t := "S/O " + ((_standoff_label(int(ord["default_standoff"])) + " (co.)") if so == 255 else _standoff_label(so))
-	_set_fold_summary(standing_toggle, "%s · %s · %s" % [fire, brk_t, so_t])
+	var fsp := int(ord.get("fs_pool", 1))
+	var pool_t := "" if fsp == 1 else (" · FS pool %d" % fsp if fsp > 1 else " · mixed pools")
+	_set_fold_summary(standing_toggle, "%s · %s · %s%s" % [fire, brk_t, so_t, pool_t])
 	if ord["in_team"]:
 		var sh := int(ord["shape"])
 		var spc := SPREADS.find(int(ord["spacing"]))
@@ -1277,6 +1300,14 @@ func set_build_state(can: bool) -> void:
 
 func set_reinforce_state(can: bool) -> void:
 	ord["can_reinforce"] = can
+
+
+## Fire support: the selection's pool (-1 mixed), and whether it holds guns and units that can call.
+func set_fs_state(pool: int, has_guns: bool, has_callers: bool) -> void:
+	ord["fs_pool"] = pool
+	ord["has_guns"] = has_guns
+	ord["has_callers"] = has_callers
+	_update_fold_summaries()
 
 
 func set_rejoin_state(detached: bool) -> void:
@@ -2276,6 +2307,89 @@ func _build_status() -> void:
 	sp.visible = false
 
 
+## The situation window, top left under the contract line: the time, the major town nearest
+## the middle of the view, the weather and visibility, and how wet the ground is.
+func _build_situation() -> void:
+	var sp := PanelContainer.new()
+	sp.add_theme_stylebox_override("panel", _panel_style(0.82))
+	sp.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	sp.mouse_filter = Control.MOUSE_FILTER_PASS
+	sp.tooltip_text = "Time, the major town nearest the middle of the view, weather and visibility.\nVisibility is the share of a unit's clear-day spotting range; wet ground slows driving off the roads."
+	add_child(sp)
+	situation_panel = sp
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 0)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sp.add_child(col)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(row)
+	sit_time = _label("--:--", 22, Color(1, 0.95, 0.8))
+	row.add_child(sit_time)
+	sit_date = _label("", 13, Color(0.8, 0.8, 0.74))
+	sit_date.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(sit_date)
+	sit_place = _label("", 15, Color(0.92, 0.92, 0.86))
+	col.add_child(sit_place)
+	sit_weather = _label("", 14)
+	col.add_child(sit_weather)
+	sit_ground = _label("", 12, Color(0.75, 0.75, 0.7))
+	col.add_child(sit_ground)
+	for l in [sit_time, sit_date, sit_place, sit_weather, sit_ground]:
+		(l as Label).mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+const WEEKDAYS := ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+const MONTHS := ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const MONTH_DAYS := [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+const WEATHER_COL := [Color("#ffe9a8"), Color("#c9ced4"), Color("#8fb8ff"), Color("#d8dde2"), Color("#ffffff"), Color("#d3d8dc")] # clear, overcast, rain, fog, snow, mist
+
+## Fills the situation window. `minutes` counts from 14 April 1989, 00:00 (a Friday).
+func set_situation(minutes: int, place: String, wx: Dictionary) -> void:
+	if situation_panel == null:
+		return
+	var day := 13 + minutes / 1440   # 0-based day of April
+	var month := 3
+	var year := 1989
+	while day >= int(MONTH_DAYS[month]):
+		day -= int(MONTH_DAYS[month])
+		month += 1
+		if month == 12:
+			month = 0
+			year += 1
+	var m := minutes % 1440
+	sit_time.text = "%02d:%02d" % [m / 60, m % 60]
+	sit_date.text = "%s %d %s %d" % [WEEKDAYS[(4 + minutes / 1440) % 7], day + 1, MONTHS[month], year]
+	sit_place.text = place
+	if wx.is_empty():
+		sit_weather.text = ""
+		sit_ground.text = ""
+		return
+	var night: bool = wx.get("night", false)
+	var kind := int(wx.get("kind", 0))
+	var vis := float(wx.get("vis_km", 20.0))
+	var word := "good" if vis >= 10.0 else ("fair" if vis >= 4.0 else ("poor" if vis >= 1.0 else "very poor"))
+	var vis_txt := ("%.0f km" % vis) if vis >= 10.0 else ("%.1f km" % vis)
+	sit_weather.text = "%s%s · visibility %s (%s)" % [String(wx.get("name", "clear")).capitalize(), ", night" if night else "", vis_txt, word]
+	sit_weather.add_theme_color_override("font_color", (WEATHER_COL[clampi(kind, 0, WEATHER_COL.size() - 1)] as Color).darkened(0.25 if night else 0.0))
+	var wet := float(wx.get("wet", 0.0))
+	var ground := "Ground dry"
+	if wet >= 0.05:
+		ground = "Ground %s: off-road wheels +%d%%, tracks +%d%%" % [
+			"damp" if wet < 0.35 else ("wet" if wet < 0.7 else "sodden"),
+			roundi((float(wx["mud_wheeled"]) - 1.0) * 100.0), roundi((float(wx["mud_tracked"]) - 1.0) * 100.0)]
+	var src := ""
+	if wx.get("real", false):
+		var t := float(wx.get("temp_c", -99.0))
+		src = "\n%s, 1989 report%s" % [String(wx.get("station", "")), (", %d °C" % roundi(t)) if t > -90.0 else ""]
+	sit_ground.text = ground + src
+	situation_panel.tooltip_text = "Time, the major town nearest the middle of the view, weather and visibility.\n" + \
+		("The weather is the real weather of 1989: the three-hourly reports of the nearest weather station (%s), from NOAA's Integrated Surface Database." % String(wx.get("station", "")) if wx.get("real", false)
+		else "No 1989 report for this date or place: the weather follows a model of the season.") + \
+		"\nNobody can spot further than about half the visibility (%.1f km now). Wet ground slows driving off the roads." % float(wx.get("sight_km", 0.0))
+
+
 func _build_banners() -> void:
 	banner = _label("", 17, Color(1, 0.85, 0.5))
 	banner.set_anchors_preset(Control.PRESET_CENTER_TOP)
@@ -2546,6 +2660,7 @@ func _credits_body() -> Control:
 		"  processed by ESA WorldCover consortium. CC BY 4.0.\n" +
 		"Rivers, roads, railways: Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com.\n" +
 		"Place names and populations: GeoNames (geonames.org), CC BY 4.0. Some names changed to 1989 usage.\n" +
+		"Weather: the 1989 station reports of NOAA's Integrated Surface Database (NCEI), public domain.\n" +
 		"Local roads are generated; borders, roads and rail are not yet corrected to 1989.", 13, Color(0.9, 0.9, 0.85))
 
 
@@ -2774,11 +2889,15 @@ func _layout() -> void:
 	if oob_panel.visible:
 		_dock(oob_panel, DOCK_PAD, below, LEFT_W, maxf(120.0, vs.y - DOCK_PAD - lh - 6.0 - below))
 		left_r = DOCK_PAD + LEFT_W + 6.0
+	var banner_y := below # banners stay centred over the map at the same height
+	if situation_panel != null:
+		_dock(situation_panel, left_r, below, 0.0, 0.0)
+		below += situation_panel.get_combined_minimum_size().y + 6.0
 	_dock(status_panel, left_r, below, 0.0, 0.0)
 	var cx := (left_r + map_r) * 0.5
 	var half := minf(390.0, (map_r - left_r) * 0.5 - 10.0)
-	_dock(banner, cx - half, below + 46.0, half * 2.0, 30.0)
-	_dock(toast, cx - half, below + 132.0, half * 2.0, 26.0)
+	_dock(banner, cx - half, banner_y + 46.0, half * 2.0, 30.0)
+	_dock(toast, cx - half, banner_y + 132.0, half * 2.0, 26.0)
 
 
 func _dock(c: Control, x: float, y: float, w: float, h: float) -> void:

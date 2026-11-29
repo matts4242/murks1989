@@ -131,6 +131,15 @@ public:
     int get_time_minutes() const;
     String get_time_string() const;
     bool is_night() const;
+    Dictionary get_weather() const;          // kind, name, visibility, wet, night, since
+    void set_weather(int kind, double wet);  // sandbox and tests
+    void set_weather_station(int station);   // -1: the random model
+    // Fire support requests and pools.
+    Dictionary call_for_fire(int id, Vector2i hex);      // {id, why}
+    Dictionary order_blind_fire(int id, Vector2i hex);   // {id, why}
+    bool cancel_fire_request(int request_id);
+    void set_fs_pool(int id, int pool);
+    Array get_fire_requests() const;                     // the company's calls for fire
     bool player_in_hot_zone() const;
     bool player_in_contact() const;
     Dictionary get_objectives() const;

@@ -85,6 +85,7 @@ var groups_cache: Array = []       # own teams: {id, name, color, leader, units,
 var show_supply := false           # supply overlay (F3): routes and convoys
 var holdings: Array = []           # world.get_holdings(), refreshed with the HUD
 var routes: Array = []             # world.get_supply_routes(), refreshed with the HUD
+var fire_requests: Array = []      # world.get_fire_requests(): the company's calls for fire, refreshed with the HUD
 var selected_holding := -1         # holding shown in the panel (clears the unit selection)
 var show_cmd := false              # direct command overlay: every unit linked to its commander, zones, outlines
 var show_fs := false               # fire support overlay: the fire net, range rings, fire missions, outlines
@@ -423,7 +424,7 @@ func _process(delta: float) -> void:
 	_prune_selection()
 	_update_oob_under()
 	_update_los()
-	night_tint.color = Color(0.62, 0.66, 0.82) if world.is_night() else Color.WHITE
+	night_tint.color = _sky_tint()
 	map_view.update_view(camera.get_screen_center_position(), camera.zoom.x, get_viewport_rect().size)
 	overlay.queue_redraw()
 	tools.queue_redraw()
@@ -434,8 +435,10 @@ func _process(delta: float) -> void:
 		var stats: Dictionary = world.get_stats()
 		holdings = world.get_holdings()
 		routes = world.get_supply_routes()
+		fire_requests = world.get_fire_requests()
 		hud.refresh(world.get_time_string(), world.is_night(), stats, Engine.get_frames_per_second(),
 			"script %.1f ms · chunks %d" % [script_ms, map_view.chunks.size()])
+		_refresh_situation()
 		hud.set_speed(speed_index, eff != speed_index)
 		_refresh_selection_panel()
 		_refresh_oob()
@@ -546,6 +549,18 @@ func _update_orders_state() -> void:
 		can_reinforce = can_reinforce or int(mi.get("vehicles_short", 0)) > 0
 		can_build = can_build or (mi.get("engineer", false) and not mi.has("build_kind"))
 	hud.set_reinforce_state(can_reinforce)
+	var fs_pool := 0
+	var has_guns := false
+	var has_callers := false
+	for id in _own_selected():
+		var fi: Dictionary = world.get_unit_info(id)
+		var pl := int(fi.get("fs_pool", 1))
+		fs_pool = pl if fs_pool == 0 else (fs_pool if fs_pool == pl else -1)
+		if int(fi.get("type", -1)) == 5: # U_ARTILLERY
+			has_guns = true
+		else:
+			has_callers = true
+	hud.set_fs_state(fs_pool, has_guns, has_callers)
 	hud.set_build_state(can_build)
 	hud.set_mount_state(can_dis, can_mnt)
 	hud.set_rejoin_state(detached)
@@ -1504,6 +1519,13 @@ func _on_command(name: String) -> void:
 			_select_company_of(selected[0])
 	elif name == "hold":
 		_order_hold()
+	elif name == "call_fire" or name == "blind_fire":
+		_fire_order(name == "blind_fire", world.world_to_hex(menu_world_pos))
+	elif name.begins_with("fs_pool_"):
+		var pool := name.substr(8).to_int()
+		for id in _own_selected():
+			world.set_fs_pool(id, pool)
+		hud.show_toast("Fire support pool %d: calls for fire go there, and guns in it take only calls made there." % pool, 5.0)
 	elif name == "reinforce":
 		var asked := 0
 		var shortest := 1 << 30
@@ -2193,6 +2215,92 @@ func _run_uitest() -> void:
 	hud.menu_action.emit("start")
 	await _frames(2)
 	check.call(not hud.title_screen.visible and not hud.is_modal(), "New campaign leaves the title screen")
+
+	# The situation window: time, nearest major town, weather and visibility.
+	await _frames(8)
+	var wx0: Dictionary = world.get_weather()
+	check.call(hud.situation_panel.visible and hud.sit_time.text == "06:00" and hud.sit_date.text == "Friday 14 April 1989",
+		"the situation window shows the time and date (%s, %s)" % [hud.sit_time.text, hud.sit_date.text])
+	check.call(hud.sit_place.text.contains("Sulechów"), "it names the major town nearest the view (%s)" % hud.sit_place.text)
+	check.call(hud.sit_weather.text.begins_with(String(wx0["name"]).capitalize()) and hud.sit_weather.text.contains("visibility"),
+		"it gives the weather and visibility (%s)" % hud.sit_weather.text)
+	var wx_was := int(wx0["kind"])
+	var wet_was := float(wx0["wet"])
+	check.call(bool(wx0.get("real", false)) and String(wx0.get("station", "")) == "Zielona Góra" and hud.sit_ground.text.contains("Zielona Góra, 1989 report"),
+		"the weather is the real 1989 report from Zielona Góra (%s)" % hud.sit_ground.text.replace("\n", " / "))
+	check.call(int(wx0["kind"]) == 0 and float(wx0["vis_km"]) >= 15.0, "14 April 1989, 06:00: clear, %.0f km" % float(wx0["vis_km"]))
+	world.set_weather(3, 0.8) # fog on sodden ground
+	await _frames(8)
+	check.call(hud.sit_weather.text.begins_with("Fog") and hud.sit_weather.text.contains("very poor"), "fog: visibility very poor (%s)" % hud.sit_weather.text)
+	check.call(hud.sit_ground.text.begins_with("Ground sodden") and hud.sit_ground.text.contains("wheels +"), "sodden ground and what it costs off-road (%s)" % hud.sit_ground.text)
+	check.call(night_tint.color != Color.WHITE, "the map is greyed under fog")
+	var spot_fog := float(world.get_unit_info(_own_selected_or_first()).get("spot_range_km", 0.0))
+	world.set_weather(0, 0.0)
+	await _frames(4)
+	var spot_clear := float(world.get_unit_info(_own_selected_or_first()).get("spot_range_km", 0.0))
+	check.call(spot_fog > 0.0 and spot_fog < spot_clear * 0.3, "the unit panel's spotting range falls in fog (%.1f km vs %.1f km)" % [spot_fog, spot_clear])
+	world.set_weather(wx_was, wet_was)
+	world.set_weather_station(int(wx0.get("station_index", -1)))
+	await _frames(2)
+
+	# Fire support: a call for fire from the recon section, blind fire from the battery, pools.
+	var rc := -1
+	var bty := -1
+	for i in snapshot.size() / stride:
+		if int(snapshot[i * stride + 1]) != 0:
+			continue
+		var tp := int(snapshot[i * stride + 2])
+		if tp == 4 and rc < 0: rc = int(snapshot[i * stride])
+		if tp == 5 and bty < 0: bty = int(snapshot[i * stride])
+	var xf := get_viewport().get_canvas_transform()
+	var rc_hex: Vector2i = world.get_unit_info(rc)["hex"]
+	var aim := rc_hex + Vector2i(2, 0)
+	selected = [rc]
+	_refresh_selection_panel()
+	await _frames(2)
+	_push_click(MOUSE_BUTTON_RIGHT, xf * world.hex_to_world(aim))
+	await _frames(3)
+	var fs_sub := _submenu_of(hud.order_popup, "Fire support")
+	check.call(fs_sub != null and _menu_pick(fs_sub, "Call for fire here"), "the order menu has Fire support > Call for fire here")
+	hud.order_popup.hide()
+	await _frames(2)
+	var call_ok := false
+	for q in world.get_fire_requests():
+		if int(q["caller"]) == rc and q["player"] and Vector2i(q["hex"]) == aim:
+			call_ok = true
+	check.call(call_ok, "the recon section's call for fire is in the pool")
+	selected = [bty]
+	_refresh_selection_panel()
+	await _frames(2)
+	var far := Vector2i(world.get_unit_info(bty)["hex"]) + Vector2i(8, 0)
+	_push_click(MOUSE_BUTTON_RIGHT, xf * world.hex_to_world(far))
+	await _frames(3)
+	fs_sub = _submenu_of(hud.order_popup, "Fire support")
+	check.call(fs_sub != null and _menu_pick(fs_sub, "Fire here blind (guns)"), "with the battery selected: Fire here blind (guns)")
+	hud.order_popup.hide()
+	await _frames(2)
+	var blind_ok := false
+	for q in world.get_fire_requests():
+		if int(q["gun"]) == bty and q["blind"]:
+			blind_ok = true
+	check.call(blind_ok, "blind fire goes straight to the battery")
+	fire_requests = world.get_fire_requests()
+	await _frames(2)
+	check.call(not fire_requests.is_empty(), "the calls are drawn on the map (%d)" % fire_requests.size())
+	selected = [rc]
+	_refresh_selection_panel()
+	await _frames(2)
+	_push_click(MOUSE_BUTTON_RIGHT, xf * world.hex_to_world(aim))
+	await _frames(3)
+	var st_sub := _submenu_of(hud.order_popup, "Standing orders")
+	var pool_sub := _submenu_of(st_sub, "Fire support pool") if st_sub != null else null
+	check.call(pool_sub != null and _menu_pick(pool_sub, "Pool 2") and int(world.get_unit_info(rc).get("fs_pool", 0)) == 2,
+		"Standing orders > Fire support pool > Pool 2 moves the recon section to pool 2")
+	hud.order_popup.hide()
+	world.set_fs_pool(rc, 1)
+	for q in world.get_fire_requests():
+		world.cancel_fire_request(int(q["id"]))
+	await _frames(2)
 
 	# Right-click a hex with the whole company selected: the order menu opens; pick Road march here.
 	_select_company_of(0)
@@ -3677,6 +3785,80 @@ func _shot_fire(name: String, zoom: float) -> void:
 
 
 ## `before_capture`, if given, runs once the view has settled (e.g. to open a menu).
+## Calls for fire (observed: the first selected unit that has a spotter for the place) or
+## blind fire (every selected gun unit).
+func _fire_order(blind: bool, hex: Vector2i) -> void:
+	var why := ""
+	var done := 0
+	for id in _own_selected():
+		var is_gun := int(world.get_unit_info(id).get("type", -1)) == 5 # U_ARTILLERY
+		if is_gun != blind:
+			continue
+		var res: Dictionary = world.order_blind_fire(id, hex) if blind else world.call_for_fire(id, hex)
+		if int(res.get("id", -1)) > 0:
+			done += 1
+			if not blind:
+				break # one call is enough: any guns in the pool may take it
+		else:
+			why = String(res.get("why", ""))
+	if done > 0:
+		hud.show_toast(("Blind fire ordered: the guns fire when the order reaches them, unadjusted." if blind
+			else "Call for fire made: the first free guns in the pool take it before the units' own calls."), 5.0)
+	else:
+		hud.show_toast(("No blind fire: " if blind else "No call for fire: ") + (why if why != "" else "select a unit"), 6.0)
+
+
+## Some own unit to read figures from in the UI test.
+func _own_selected_or_first() -> int:
+	for i in snapshot.size() / stride:
+		if int(snapshot[i * stride + 1]) == 0:
+			return int(snapshot[i * stride])
+	return 0
+
+
+## The map's colour under the sky: bluer and darker at night, greyer in rain and snow,
+## paler in fog. Multiplies everything drawn on the map, not the panels.
+func _sky_tint() -> Color:
+	var c := Color.WHITE
+	match int(world.get_weather().get("kind", 0)):
+		2: c = Color(0.86, 0.89, 0.94)   # rain
+		3: c = Color(0.90, 0.91, 0.93)   # fog
+		5: c = Color(0.94, 0.95, 0.96)   # mist
+		4: c = Color(0.95, 0.96, 1.0)    # snow
+		1: c = Color(0.95, 0.96, 0.97)   # overcast
+	if world.is_night():
+		c *= Color(0.62, 0.66, 0.82)
+	return c
+
+
+const MAJOR_TOWN := 10000   # the situation window names the nearest place at least this big
+
+## The situation window: time, the major town nearest the middle of the view, the weather.
+func _refresh_situation() -> void:
+	var centre := camera.get_screen_center_position()
+	var best := -1
+	var best_d := INF
+	for i in overlay.town_pos.size():
+		if int(overlay.town_pop[i]) < MAJOR_TOWN:
+			continue
+		var d: float = (overlay.town_pos[i] as Vector2).distance_squared_to(centre)
+		if d < best_d:
+			best_d = d
+			best = i
+	var place := ""
+	if best >= 0:
+		var tname: String = overlay.town_names[best]
+		var off: Vector2 = centre - (overlay.town_pos[best] as Vector2)
+		var km := off.length() / 1000.0
+		if km < 1.5:
+			place = tname
+		else:
+			var dirs := ["E", "NE", "N", "NW", "W", "SW", "S", "SE"]
+			var ang := rad_to_deg(atan2(-off.y, off.x))
+			place = "%d km %s of %s" % [roundi(km), dirs[int(floor((ang + 360.0 + 22.5) / 45.0)) % 8], tname]
+	hud.set_situation(int(world.get_time_minutes()), place, world.get_weather())
+
+
 func _shot(name: String, pos: Vector2, zoom: float, before_capture := Callable()) -> void:
 	camera.position = pos
 	camera.zoom = Vector2.ONE * zoom
@@ -3685,6 +3867,7 @@ func _shot(name: String, pos: Vector2, zoom: float, before_capture := Callable()
 		map_view.update_view(camera.get_screen_center_position(), camera.zoom.x, get_viewport_rect().size)
 		overlay.queue_redraw()
 		hud.refresh(world.get_time_string(), world.is_night(), world.get_stats(), Engine.get_frames_per_second(), "chunks %d" % map_view.chunks.size())
+		_refresh_situation()
 		_refresh_selection_panel()
 		_refresh_oob()
 		await get_tree().process_frame

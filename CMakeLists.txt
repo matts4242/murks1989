@@ -19,6 +19,7 @@ add_library(murks_core STATIC
     core/src/render_data.cpp
     core/src/sim.cpp
     core/src/civilians.cpp
+    core/src/weather.cpp
 )
 target_include_directories(murks_core PUBLIC core/include)
 
@@ -104,6 +105,14 @@ target_link_libraries(mixed_terrain_test PRIVATE murks_core)
 # Engineers: trained from militia, garages and depots, wrecking, save/load. build/engineers_test
 add_executable(engineers_test tests/engineers_test.cpp)
 target_link_libraries(engineers_test PRIVATE murks_core)
+
+# Weather: visibility, wet ground, ten days of weather, save/load. build/weather_test
+add_executable(weather_test tests/weather_test.cpp)
+target_link_libraries(weather_test PRIVATE murks_core)
+
+# Fire support requests and pools: calls, spotters, blind fire, the player's calls first, save/load. build/fire_request_test
+add_executable(fire_request_test tests/fire_request_test.cpp)
+target_link_libraries(fire_request_test PRIVATE murks_core)
 
 # Real-map 4-day scripted runs over several seeds (needs zlib). build/playtest game/data/poland_1989.murkz 4 active 1989 8
 find_package(ZLIB)

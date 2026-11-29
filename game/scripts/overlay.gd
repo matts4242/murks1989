@@ -58,6 +58,7 @@ func _draw() -> void:
 	_draw_command_links(xf)
 	_draw_mount_links(xf)
 	_draw_fire_links(xf)
+	_draw_fire_requests(xf)
 	_draw_orders(xf)
 	_draw_civilians(xf, view)
 	_draw_units(xf, view)
@@ -175,11 +176,17 @@ func _draw_towns(xf: Transform2D, zoom: float, view: Rect2) -> void:
 		var spots := [Vector2(6, -6), Vector2(-tsz.x * 0.5, -px * 0.6 - 4.0), Vector2(-tsz.x * 0.5, px * 0.6 + tsz.y),
 			Vector2(-tsz.x - 6, -6), Vector2(6, tsz.y + 2)]
 		var p: Vector2 = s + spots[0]
+		var free := false
 		for off in spots:
 			var q: Vector2 = s + off
 			if not _covered(Rect2(q + Vector2(-2, -tsz.y * 0.8), Vector2(tsz.x + 4, tsz.y))):
 				p = q
+				free = true
 				break
+		# A small place whose name would land on a counter goes unnamed: the situation window
+		# names the major town nearest the view. Towns of 10,000 and more are always named.
+		if not free and pop < 10000:
+			continue
 		draw_string_outline(font, p, tname, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 4, Color(1, 1, 0.94, 0.85))
 		draw_string(font, p, tname, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.12, 0.10, 0.08))
 
@@ -1522,6 +1529,40 @@ func _draw_mount_links(xf: Transform2D) -> void:
 ## Fire support overlay (I): each battery's range ring, observers on the fire net linked to the
 ## guns they reach, relayed callers linked to the observer who passes their calls on, and each
 ## battery's current fire mission. A selected battery shows its range ring even without it.
+## Calls for fire: the player's always, the units' own with the fire support overlay (I).
+## A target ring with a cross, a dashed line from the guns that took it, and what it is doing.
+func _draw_fire_requests(xf: Transform2D) -> void:
+	var reqs: Array = main.fire_requests
+	if reqs.is_empty():
+		return
+	var r := clampf(hex_px() * 0.75, 7.0, 26.0)
+	for q in reqs:
+		var player: bool = q.get("player", false)
+		if not player and not main.show_fs:
+			continue
+		var p: Vector2 = xf * (q["pos"] as Vector2)
+		var col := FS_COL if player else Color(FS_COL, 0.6)
+		var w := 2.5 if player else 1.5
+		var gun := int(q.get("gun", -1))
+		if gun >= 0:
+			_dashed_poly(PackedVector2Array([xf * main.display_position(gun), p]), Color(col, 0.8), w * 0.7, 8.0)
+		draw_arc(p, r, 0, TAU, 32, Color(0, 0, 0, 0.5), w + 2.0)
+		draw_arc(p, r, 0, TAU, 32, col, w)
+		for d in [Vector2(1, 0), Vector2(0, 1)]:
+			draw_line(p - d * r * 1.35, p - d * r * 0.45, col, w)
+			draw_line(p + d * r * 0.45, p + d * r * 1.35, col, w)
+		if player:
+			var state := String(q.get("state", ""))
+			var left := int(q.get("cycles_left", -1))
+			var t := "%s%s · %s · %s%s" % ["Blind fire" if q.get("blind", false) else "Fire",
+				"" if q.get("blind", false) else " (" + String(q.get("caller_name", "")) + ")",
+				String(q.get("gun_name", "")) if gun >= 0 else "pool %d" % int(q.get("pool", 1)), state,
+				(" · %d left" % left) if left > 0 else ""]
+			var tp := p + Vector2(r + 6.0, -r * 0.5)
+			draw_string_outline(font, tp, t, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, 4, Color(0, 0, 0, 0.85))
+			draw_string(font, tp, t, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1.0, 0.82, 0.7))
+
+
 func _draw_fire_links(xf: Transform2D) -> void:
 	var snap: PackedFloat32Array = main.snapshot
 	var stride: int = main.stride

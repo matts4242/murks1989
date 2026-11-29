@@ -201,6 +201,8 @@ struct Unit {
     // or knocked out; strength is 100 x elements / elements_max, kept for the existing rules.
     int elements_max = 1, elements = 1;
     int acquired = -1; // target this unit has acquired and is laid on (-1 none)
+    uint8_t fs_pool = 1; // fire support pool (1..FS_POOLS): its calls for fire go there; guns take calls from it
+    int fs_mission = -1; // guns: the fire request they are laid on (-1 none)
     uint8_t standoff = STANDOFF_DEFAULT; // see STANDOFF_*
     int64_t standoff_next = 0;   // next stand-off check (every few minutes)
     int group = -1;              // team (Group index), -1 none
@@ -440,6 +442,31 @@ struct FireNetLink {
 };
 constexpr int FIRE_RELAY_MIN = 2; // minutes a relayed call for fire adds (estimate)
 
+// Fire support requests. Any unit may call for fire; a call goes into its fire support pool,
+// and any gun unit assigned to that pool may take it (calls the player ordered first, then
+// the oldest). Observed fire needs a spotter: some unit of the pool with eyes on the target that
+// can reach the fire net; with none for FS_LOST_SIGHT_MIN the mission ends. Blind fire, on a
+// place nobody sees, only on the player's direct order to the guns, at FS_BLIND_ACCURACY.
+constexpr int FS_POOLS = 3;              // pools 1..3; every unit starts in pool 1
+constexpr int FS_PLAYER_CYCLES = 3;      // fire cycles in a mission the player calls (about 12 minutes)
+constexpr int FS_LOST_SIGHT_MIN = 2;     // minutes without a spotter before an observed mission ends
+constexpr float FS_BLIND_ACCURACY = 0.4f; // hit chance of unobserved fire against observed (estimate)
+struct FireRequest {
+    int id = 0;
+    int8_t side = 0;
+    int caller = -1;          // the unit that called; for blind fire, the guns themselves
+    uint8_t pool = 1;
+    HexCoord at;              // the target hex (the target unit's, updated while it is seen)
+    int target = -1;          // an enemy unit, or -1: fire on the hex (area fire)
+    bool player = false;      // called on the player's order
+    bool blind = false;       // no spotter: the player's direct order to `gun`
+    int64_t posted = 0;
+    int64_t not_before = 0;   // blind fire: when the order reaches the guns
+    int gun = -1;             // the gun unit that took it, -1 waiting
+    int cycles_left = -1;     // fire cycles still to fire, -1 while the target is seen (automatic calls)
+    int64_t spotted = 0;      // last minute a spotter had eyes on the target
+};
+
 // Suppression. One fire cycle at a unit adds (100 - s) x (1 - e^(-S / SUPP_S0)), where S sums
 // the shooters' elements x their weight per element and cycle: about 1 for one 155 mm round
 // (relative suppression per round, CDEC/DTIC: 155 mm 1, 105 mm tank round 0.8, 81 mm 0.7,
@@ -497,6 +524,38 @@ struct Formation {
 };
 
 enum Outcome : uint8_t { OUT_ONGOING = 0, OUT_VICTORY, OUT_DEFEAT };
+
+// Weather: the real weather of spring 1989, three-hourly reports of the station nearest the
+// company's home town (NOAA ISD, baked by tools/bake_weather.py into core/src/weather_1989.inc);
+// outside those dates, or on a map with no coordinates, a random model on its own dice.
+// Visibility caps spotting range; rain and snow wet the ground, which slows movement off the
+// roads until it dries.
+enum Weather : uint8_t { W_CLEAR = 0, W_OVERCAST, W_RAIN, W_FOG, W_SNOW, W_MIST, W_COUNT };
+const char *weather_name(int w);           // "clear", "overcast", ...
+float typical_visibility_m(int w);         // the random model's visibility for a kind
+float mud_factor(int mobility, float wet); // off-road step cost factor on ground this wet (0-1)
+// One observation: minute from 14 Apr 1989 00:00 (UTC+2), kind, visibility in 10 m, cloud in
+// eighths (9 unknown), temperature in 0.1 C (-9999 unknown), rain rate in 0.1 mm/h.
+struct WeatherObs {
+    int32_t minute;
+    uint8_t kind;
+    uint16_t vis10;
+    uint8_t cloud;
+    int16_t temp10;
+    uint16_t rain10;
+};
+struct WeatherStation {
+    const char *wmo;
+    const char *name;
+    double lat, lon;
+    const WeatherObs *obs;
+    int count;
+};
+int weather_station_count();
+const WeatherStation &weather_station(int i);
+int weather_station_by_wmo(const char *wmo); // -1 if unknown
+// The station nearest a world position (metres), or -1 on a map with no coordinates.
+int nearest_weather_station(const Map &map, Vec2 world);
 
 enum EventKind : uint8_t {
     EV_INFO = 0,
@@ -677,6 +736,19 @@ public:
     std::vector<uint8_t> save_state() const;
     bool load_state(const uint8_t *data, size_t size, std::string *error = nullptr);
     bool is_night() const;
+    // Weather.
+    uint8_t weather = W_CLEAR;
+    float ground_wet = 0.0f;     // 0 dry ... 1 sodden: rain and snow wet it, sun and wind dry it
+    int64_t weather_since = 0;   // minute the current weather set in
+    float visibility_m = 20000;  // horizontal visibility now, metres (measured, or the model's)
+    float temperature_c = -99;   // -99 unknown
+    int8_t cloud_eighths = 9;    // 9 unknown
+    int weather_station = -1;    // index into the baked stations, or -1 (the random model)
+    bool weather_real() const;   // the weather now is a real 1989 report
+    float sight_limit_hexes() const; // how far anyone can spot in this visibility (at least 1)
+    void set_weather(int w, float wet); // for tests, harnesses and the sandbox: the random model's kind
+    void set_weather_station(int station); // -1 for the random model; reads the report for now
+    void update_weather(bool announce = true); // hourly; also at setup and on a station change
     std::string time_string() const { return time_string_at(time_min); }
     static std::string time_string_at(int64_t minutes);
     std::string place_name(HexCoord h) const; // "in Korec" or "8 km E of Wolze"
@@ -729,6 +801,23 @@ public:
     // can reach the guns; 0 an observer on the net (or the guns themselves) sees it; 1 it is
     // seen by someone whose call is relayed (FIRE_RELAY_MIN more). *observer: who sees it.
     int fire_call(const Unit &battery, const Unit &target, int *observer = nullptr) const;
+    // Fire support requests (see FireRequest).
+    std::vector<FireRequest> fire_requests;
+    int next_fire_request = 1;
+    // The player orders a unit to call for fire on a hex it (or another unit of its pool) can
+    // see. Returns the request id, or -1 with *why saying what stops it.
+    int call_for_fire(int caller, HexCoord at, std::string *why = nullptr, int cycles = FS_PLAYER_CYCLES);
+    // The player orders gun unit `gun` to fire on a hex nobody need see (blind fire). It goes
+    // through the guns' command delay. Returns the request id or -1 (*why).
+    int order_blind_fire(int gun, HexCoord at, std::string *why = nullptr, int cycles = FS_PLAYER_CYCLES);
+    bool cancel_fire_request(int request_id);
+    void set_fs_pool(int unit_id, int pool); // 1..FS_POOLS; takes effect at once (a net assignment)
+    // A unit of the request's side and pool with eyes on its target that can reach the fire net;
+    // -1 none.
+    int fire_spotter(const FireRequest &r) const;
+    const FireRequest *fire_request(int id) const;
+    // Can any gun of this pool reach the hex?
+    bool pool_guns_reach(int side, int pool, HexCoord at) const;
     bool observes(const Unit &o, const Unit &t) const; // o has eyes on t now (range and sight line)
     // Suppression one element of this shooter puts on a soft target in the open per fire cycle.
     static float suppression_weight(const Unit &shooter);
@@ -749,7 +838,7 @@ public:
     static constexpr float DIRECT_FIRE_WEIGHT = MURKS_DIRECT_FIRE_WEIGHT;
     bool reachable(HexCoord a, HexCoord b) const; // same connected piece of land
     const SimStats &stats() const { return stats_; }
-    void reseed_rng(uint64_t s) { rng_.reseed(s * 31ull + 7); } // for tests and harnesses
+    void reseed_rng(uint64_t s) { rng_.reseed(s * 31ull + 7); wx_rng_.reseed(s * 131ull + 0xA11CEull); } // for tests and harnesses
 
     // Holdings. holding_at: the holding whose footprint holds the hex, -1 none. in_place: the
     // unit stands inside the holding's footprint.
@@ -874,6 +963,7 @@ private:
     HexCoord slot_for(const Group &g, int k, HexCoord center, float heading) const;
     void deploy_if_off_road(Unit &u);
     void update_combat();
+    void update_fire_requests(); // calls for fire: expire, automatic calls, guns take them
     void update_suppression();
     void dismount_now(Unit &carrier);
     void start_mount(Unit &ordered);
@@ -936,6 +1026,7 @@ private:
     bool clock_started_ = false; // the clock has moved since setup (locks the sandbox start time)
     // Civilians (MRK-34), in civilians.cpp.
     Rng civ_rng_;                           // their own dice: spawning never shifts the military rolls
+    Rng wx_rng_;                            // the weather's own dice, for the same reason
     int civ_next_id_ = 0;
     int civ_paths_this_tick_ = 0;
     std::vector<int> active_towns_;         // settlements within reach of the fighting, hourly
