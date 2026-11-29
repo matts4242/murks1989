@@ -577,9 +577,10 @@ func _fill_tools(pm: PopupMenu) -> void:
 	pm.add_separator("Map")
 	_add(pm, "1 km grid and grid references", "toggle", "KmGrid", KEY_G | KEY_MASK_SHIFT, true, 1 if toggle_state.get("KmGrid", false) else 0)
 	pm.add_separator("Markings")
-	var keys := [KEY_O, KEY_P, KEY_T, KEY_N]
+	var keys := [KEY_O, KEY_P, KEY_T, KEY_N, KEY_F]
 	var tips := ["A named objective at a point.", "A named line: click its points, right-click or Enter to finish.",
-		"A numbered target reference point (TRP 01, 02, ...).", "A short note on the map."]
+		"A numbered target reference point (TRP 01, 02, ...).", "A short note on the map.",
+		"1 km round a point: the company's guns fire on nothing inside it, whoever calls."]
 	for k in MapTools.MARK_NAMES.size():
 		_add(pm, String(MapTools.MARK_NAMES[k]), "menu", "mark_%d" % k, keys[k] | KEY_MASK_SHIFT, true, -1, tips[k])
 	_add(pm, "Clear all markings", "menu", "marks_clear", 0, not (t.marks as Array).is_empty(), -1,
