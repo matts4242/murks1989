@@ -220,7 +220,8 @@ func _start_world() -> void:
 	if obj.get("test", false):
 		briefing_text = ("Test scenario. Company Murks is at %s with its HQ, a tank platoon, a mech platoon and an engineer platoon. " +
 			"Build a sphere of influence: every hour you score a point for each km² your units have been on in the last day, " +
-			"or had in sight in the last 12 hours (recon sees farthest; Tools > Planning map > Sphere of influence shows it). " +
+			"or had in sight in the last 12 hours (recon sees farthest), and round the places you hold: towns by their loyalty, " +
+			"depots and garages your engineers build (Tools > Planning map > Sphere of influence shows it). " +
 			"There is no enemy on the map and no victory or defeat: place hostiles, or anything else, with the sandbox tools.") % obj.get("home", _home_name())
 	elif obj.get("three_way", false):
 		briefing_text = ("Three-way. Company Murks is billeted at %s. The %s is coming from the east and %s from %s, " +

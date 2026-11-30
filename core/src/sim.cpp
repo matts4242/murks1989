@@ -403,8 +403,9 @@ void World::setup_scenario(int extra_groups, int kind) {
                    fmt("Test scenario: Company Murks at %s with its HQ, a tank platoon, a mech platoon and an "
                        "engineer platoon. Build a sphere of influence: every hour you score a point for each km\u00b2 "
                        "your units have been on in the last day or had in sight in the last 12 hours (recon sees "
-                       "farthest). There is no enemy on the map and no victory or defeat: place hostiles (or "
-                       "anything else) with the sandbox tools.",
+                       "farthest), and round the places you hold: towns and villages by their loyalty, depots and "
+                       "garages your engineers build. There is no enemy on the map and no victory or defeat: place "
+                       "hostiles (or anything else) with the sandbox tools.",
                        S[player_home].name.c_str()));
         rebuild_buckets();
         update_zones();
@@ -769,6 +770,10 @@ void World::capture(Holding &h, int side) {
                    fmt("Company Murks takes %s (%s, pop. %d).%s Loyalty %.0f: taken, not won over.", h.name.c_str(),
                        holding_kind_name(h.kind), h.population,
                        stores.empty() ? "" : (" Stores found:" + stores + ".").c_str(), h.loyalty));
+        if (influence_on())
+            push_event(EV_HOLDING, -1, false,
+                       fmt("%s adds to the sphere of influence: the place itself now, up to %d km beyond it as the "
+                           "people warm to the company.", h.name.c_str(), INFLUENCE_LOYALTY_REACH / 2));
     } else if (was == SIDE_PLAYER) {
         h.known_owner = (int8_t)side;
         push_event(EV_HOLDING, -1, true,
@@ -929,6 +934,10 @@ void World::update_building() {
         push_event(EV_HOLDING, u.id, true,
                    fmt("%s has finished a %s %s.", u.name.c_str(), h.kind == HK_GARAGE ? "field garage" : "supply depot",
                        place_name(u.pos).c_str()));
+        if (influence_on())
+            push_event(EV_HOLDING, u.id, false,
+                       fmt("The company's influence now reaches %d km round the new %s while it stands.", INFLUENCE_BUILT_REACH / 2,
+                           h.kind == HK_GARAGE ? "garage" : "depot"));
         u.build_kind = 0;
         u.build_done = -1;
     }
@@ -5304,10 +5313,37 @@ std::vector<int> World::influence_contested() const {
     return out;
 }
 
+int World::influence_place_reach(const Holding &h) const {
+    if (h.wrecked || h.owner != SIDE_PLAYER) return -1;
+    if (holding_is_built(h.kind)) return INFLUENCE_BUILT_REACH;
+    const float l = std::max(0.0f, std::min(100.0f, h.loyalty));
+    return h.radius + (int)std::lround(INFLUENCE_LOYALTY_REACH * l / 100.0f);
+}
+
+std::vector<int> World::influence_places() const {
+    std::vector<int> out;
+    if (!influence_on()) return out;
+    for (const auto &h : holdings) {
+        const int r = influence_place_reach(h);
+        if (r < 0) continue;
+        for (int dr = -r; dr <= r; ++dr)
+            for (int dc = -r - 1; dc <= r + 1; ++dc) {
+                const HexCoord x{h.pos.col + dc, h.pos.row + dr};
+                if (!map.in_bounds(x) || hex_distance(x, h.pos) > r || map.at(x).terrain == T_WATER) continue;
+                out.push_back(map.index(x));
+            }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
 int World::influence_at(int idx) const {
     if (!influence_on()) return INF_NONE;
     auto b = infl_been_.find(idx);
-    const bool held = b != infl_been_.end() && time_min - b->second < INFLUENCE_BEEN_MIN;
+    const std::vector<int> pl = influence_places();
+    const bool held = (b != infl_been_.end() && time_min - b->second < INFLUENCE_BEEN_MIN) ||
+                      std::binary_search(pl.begin(), pl.end(), idx);
     auto s = infl_seen_.find(idx);
     const bool watched = s != infl_seen_.end() && time_min - s->second < INFLUENCE_SEEN_MIN;
     if (!held && !watched) return INF_NONE;
@@ -5321,15 +5357,25 @@ InfluenceCount World::influence_count() const {
     if (!influence_on()) return n;
     const std::vector<int> c = influence_contested();
     auto contested = [&](int idx) { return std::binary_search(c.begin(), c.end(), idx); };
+    const std::vector<int> pl = influence_places();
+    auto by_place = [&](int idx) { return std::binary_search(pl.begin(), pl.end(), idx); };
+    auto been = [&](int idx) {
+        auto b = infl_been_.find(idx);
+        return b != infl_been_.end() && time_min - b->second < INFLUENCE_BEEN_MIN;
+    };
+    for (int idx : pl) { // held by the company's places
+        if (contested(idx)) ++n.contested;
+        else ++n.held;
+        ++n.by_places;
+    }
     for (const auto &kv : infl_been_) {
-        if (time_min - kv.second >= INFLUENCE_BEEN_MIN) continue;
+        if (time_min - kv.second >= INFLUENCE_BEEN_MIN || by_place(kv.first)) continue;
         if (contested(kv.first)) ++n.contested;
         else ++n.held;
     }
     for (const auto &kv : infl_seen_) {
         if (time_min - kv.second >= INFLUENCE_SEEN_MIN) continue;
-        auto b = infl_been_.find(kv.first);
-        if (b != infl_been_.end() && time_min - b->second < INFLUENCE_BEEN_MIN) continue; // held already
+        if (been(kv.first) || by_place(kv.first)) continue; // held already
         if (contested(kv.first)) ++n.contested;
         else ++n.watched;
     }
@@ -5351,11 +5397,13 @@ void World::update_influence() {
     influence_points += influence_km2;
     if (time_min % 1440 == 6 * 60) {
         const double change = influence_km2 - influence_km2_day;
+        int places = 0;
+        for (const auto &h : holdings) places += influence_place_reach(h) >= 0;
         push_event(EV_INFO, -1, false,
-                   fmt("Sphere of influence at 06:00: %.0f km\u00b2 (%.0f held, %.0f watched%s), %s%.0f km\u00b2 since yesterday; "
-                       "%.0f points so far.",
-                       influence_km2, n.held * HEX_KM2, n.watched * HEX_KM2,
-                       n.contested ? fmt(", %.0f contested", n.contested * HEX_KM2).c_str() : "",
+                   fmt("Sphere of influence at 06:00: %.0f km\u00b2 (%.0f held, %.0f of it by %d place%s; %.0f watched%s), "
+                       "%s%.0f km\u00b2 since yesterday; %.0f points so far.",
+                       influence_km2, n.held * HEX_KM2, n.by_places * HEX_KM2, places, places == 1 ? "" : "s",
+                       n.watched * HEX_KM2, n.contested ? fmt(", %.0f contested", n.contested * HEX_KM2).c_str() : "",
                        change >= 0 ? "+" : "", change, influence_points));
         influence_km2_day = influence_km2;
     }

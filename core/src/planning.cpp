@@ -201,8 +201,10 @@ void plan_key(int mode, std::vector<PlanKey> &out) {
         out.push_back({0, "Right-click the map > Look from here", "Sight is checked as the rules do: ground and cover height."});
     }
     if (mode == PLAN_INFLUENCE) {
-        char b[200];
-        std::snprintf(b, sizeof b, "A unit of yours was on it or next to it in the last %d hours.", INFLUENCE_BEEN_MIN / 60);
+        char b[320];
+        std::snprintf(b, sizeof b, "A unit of yours was on it or next to it in the last %d hours, or a place you hold "
+                      "covers it: a town or village up to %d km past its edge at full loyalty (less when lower), a depot or garage %d km round.",
+                      INFLUENCE_BEEN_MIN / 60, INFLUENCE_LOYALTY_REACH / 2, INFLUENCE_BUILT_REACH / 2);
         out.push_back({influence_tint(INF_HELD), "Held", b});
         std::snprintf(b, sizeof b, "In sight of your units in the last %d hours, by the spotting rules: recon sees %d km by day, "
                       "most others %d km; woods, towns and ridges block it, night cuts it.", INFLUENCE_SEEN_MIN / 60,
@@ -245,6 +247,12 @@ void influence_view(const World &w, Viewshed &out) {
     };
     grow(w.influence_been(), INFLUENCE_BEEN_MIN);
     grow(w.influence_seen(), INFLUENCE_SEEN_MIN);
+    const std::vector<int> places = w.influence_places();
+    for (int idx : places) {
+        const HexCoord h = m.coord_of(idx);
+        c0 = std::min(c0, h.col); c1 = std::max(c1, h.col);
+        r0 = std::min(r0, h.row); r1 = std::max(r1, h.row);
+    }
     if (c1 < 0) return;
     out.origin = {c0, r0};
     out.w = c1 - c0 + 1;
@@ -259,7 +267,8 @@ void influence_view(const World &w, Viewshed &out) {
         for (int i = 0; i < out.w; ++i) {
             const HexCoord h{c0 + i, r0 + j};
             const int idx = m.index(h);
-            const bool held = fresh(w.influence_been(), idx, INFLUENCE_BEEN_MIN);
+            const bool held = fresh(w.influence_been(), idx, INFLUENCE_BEEN_MIN) ||
+                              std::binary_search(places.begin(), places.end(), idx);
             const bool watched = !held && fresh(w.influence_seen(), idx, INFLUENCE_SEEN_MIN);
             if (!held && !watched) continue;
             ++out.total;

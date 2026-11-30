@@ -375,15 +375,22 @@ constexpr int MILITIA_MAX_SQUADS = 6;
 // ("watched": each unit's spotting range and line of sight, so recon sees farthest; taken every
 // INFLUENCE_LOOK_MIN). A hex next to an enemy unit the company can see counts for nobody
 // ("contested"). Every hour the company scores a point for each km2 under its influence.
-// Windows are first estimates.
+// The places the company holds hold ground too, for as long as they are its own: a town,
+// village, farm or depot it owns its footprint and INFLUENCE_LOYALTY_REACH hexes beyond it at
+// full loyalty (in proportion below that: what the locals will report and do for it), a garage
+// or supply depot its engineers built INFLUENCE_BUILT_REACH hexes round it (the party there,
+// trucks coming and going). Windows and reaches are first estimates.
 constexpr int INFLUENCE_BEEN_MIN = 24 * 60;
 constexpr int INFLUENCE_SEEN_MIN = 12 * 60;
 constexpr int INFLUENCE_REACH = 1;   // hexes: its own hex and the six around, about 500 m
 constexpr int INFLUENCE_LOOK_MIN = 15;
+constexpr int INFLUENCE_LOYALTY_REACH = 4; // hexes beyond an owned place's edge at loyalty 100 (2 km)
+constexpr int INFLUENCE_BUILT_REACH = 2;   // hexes round a garage or depot (1 km)
 constexpr double HEX_KM2 = 0.21650635; // a 500 m hex: sqrt(3)/2 x 0.5 km x 0.5 km
 enum InfluenceKind { INF_NONE = 0, INF_HELD, INF_WATCHED, INF_CONTESTED };
 struct InfluenceCount {
     int held = 0, watched = 0, contested = 0; // land hexes
+    int by_places = 0;                          // of all these, the hexes the company's places hold
     double km2() const { return (held + watched) * HEX_KM2; }
 };
 constexpr int ENGINEER_MILITIA_SQUADS = 2;
@@ -981,6 +988,8 @@ public:
     InfluenceCount influence_count() const;  // now
     int influence_at(int idx) const;         // InfluenceKind of a hex now
     std::vector<int> influence_contested() const; // sorted hex indices next to an enemy the company sees
+    int influence_place_reach(const Holding &h) const; // hexes from its centre a place of the company's holds; -1 none
+    std::vector<int> influence_places() const;    // sorted land hex indices the company's places hold
     // Every hex of the record, fresh or not (index -> minute); pruned hourly.
     const std::unordered_map<int, int64_t> &influence_been() const { return infl_been_; }
     const std::unordered_map<int, int64_t> &influence_seen() const { return infl_seen_; }

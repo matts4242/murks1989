@@ -174,6 +174,66 @@ int main() {
               "a day after, it is no longer under influence and has been dropped from the record");
         check(count_events(f2, "Sphere of influence at 06:00") == 1, "the 06:00 report gives the sphere of influence and the points");
 
+        // The places the company holds hold ground of their own, with nobody standing on it.
+        {
+            World p = w;
+            const Holding home = p.holdings[0];
+            check(p.influence_place_reach(home) == home.radius + (int)std::lround(INFLUENCE_LOYALTY_REACH * home.loyalty / 100.0f),
+                  "the home town holds its footprint and more beyond it by its loyalty");
+            for (auto &u : p.units)
+                if (u.side == SIDE_PLAYER && u.carrier < 0) p.sandbox_remove(u.id);
+            ticks(p, INFLUENCE_BEEN_MIN + 60);
+            const InfluenceCount pc = p.influence_count();
+            check(p.influence_at(p.map.index(home.pos)) == INF_HELD && pc.by_places > 0 && pc.held == pc.by_places && pc.watched == 0,
+                  "with every unit gone for a day, the home town still holds its ground (and only that)");
+            const int at50 = pc.by_places;
+            p.holdings[0].loyalty = 100;
+            const int at100 = p.influence_count().by_places;
+            p.holdings[0].loyalty = 0;
+            const int at0 = p.influence_count().by_places;
+            std::printf("    (home town holds %d hexes at loyalty 0, %d at %.0f, %d at 100)\n", at0, at50, home.loyalty, at100);
+            check(at0 < at50 && at50 < at100, "a more loyal town holds more ground");
+            // An independent town holds nothing for the company; once it is the company's, it does.
+            int town = -1;
+            for (int i = 1; i < (int)p.holdings.size() && town < 0; ++i)
+                if (p.holdings[i].owner < 0 && p.holdings[i].kind == HK_TOWN && !p.holdings[i].wrecked) town = i;
+            const int town_idx = town >= 0 ? p.map.index(p.holdings[town].pos) : -1;
+            check(town >= 0 && p.influence_at(town_idx) == INF_NONE, "an independent town holds nothing for the company");
+            if (town >= 0) {
+                p.holdings[town].owner = SIDE_PLAYER;
+                p.holdings[town].loyalty = 20;
+                check(p.influence_at(town_idx) == INF_HELD, "taken, it does (a little beyond its edge at loyalty 20)");
+            }
+        }
+        {
+            // A depot built out in the country holds 1 km round it while it stands, long after the engineers left.
+            World d = noon;
+            int eng = -1;
+            for (const auto &u : d.units)
+                if (u.type == U_ENGINEER) eng = u.id;
+            const HexCoord site = open_ground(d, d.units[0].pos, 24);
+            d.order_move(eng, site);
+            for (int m = 0; m < 600 && !(d.units[eng].pos == site && !d.units[eng].moving() && !d.units[eng].pending.active); ++m) d.tick();
+            check(d.units[eng].pos == site && d.build(eng, HK_DEPOT).empty(), "the engineers drive 12 km out and start a depot");
+            ticks(d, ENGINEER_BUILD_MIN + 60);
+            const int depot = (int)d.holdings.size() - 1;
+            check(d.holdings[depot].kind == HK_DEPOT && count_events(d, "influence now reaches 1 km round the new depot") == 1,
+                  "it stands, and the report says the company's influence reaches round it");
+            d.sandbox_remove(eng);
+            ticks(d, INFLUENCE_BEEN_MIN + 60);
+            HexCoord ring = site;
+            for (int dir = 0; dir < 6; ++dir) {
+                const HexCoord n2 = neighbor(neighbor(site, dir), dir);
+                if (d.map.in_bounds(n2) && d.map.at(n2).terrain != T_WATER) { ring = n2; break; }
+            }
+            check(ring != site && hex_distance(ring, site) == INFLUENCE_BUILT_REACH && d.influence_at(d.map.index(ring)) == INF_HELD,
+                  "a day after the engineers left, the ground 1 km from the depot is still held");
+            d.sandbox_place(SIDE_HOSTILE, World::SB_RECON, site); // nobody of ours there: it wrecks the depot
+            ticks(d, 60);
+            check(d.holdings[depot].wrecked && d.influence_at(d.map.index(ring)) == INF_NONE && d.influence_at(d.map.index(site)) == INF_NONE,
+                  "wrecked, the depot holds nothing");
+        }
+
         // An enemy in sight next to held ground: contested, counts for nobody.
         World e = w;
         const HexCoord tank = e.units[1].pos;
