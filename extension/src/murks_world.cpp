@@ -1050,6 +1050,9 @@ Dictionary MurksWorld::get_unit_info(int id) const {
             d["build_kind"] = (int)u.build_kind;
             d["build_name"] = murks::holding_kind_name(u.build_kind);
             d["build_left"] = (int)std::max<int64_t>(0, u.build_done - world_.time_min);
+        } else {
+            // Why they cannot start a garage or a depot where they stand ("" when they can).
+            d["build_why"] = to_gd(world_.build_check(u, murks::HK_DEPOT));
         }
     }
     d["morale"] = u.morale;

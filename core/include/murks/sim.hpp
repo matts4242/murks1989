@@ -360,7 +360,9 @@ constexpr int MILITIA_MAX_SQUADS = 6;
 // Engineers: an own town with ENGINEER_MILITIA_SQUADS militia squads gives them up to a course
 // that turns out an engineer platoon (2 squads on 2 trucks) ENGINEER_TRAIN_MIN later, if the
 // town is still held. Engineers halted in a hex build a garage or a depot there in
-// ENGINEER_BUILD_MIN; moving off stops the work. An enemy unit in the hex of a garage or depot
+// ENGINEER_BUILD_MIN; moving off stops the work. They may build inside a town or village (a
+// depot in a town is the natural place for one), but not on the hex a place's pennant stands on
+// (its centre), so every place keeps a hex of its own. An enemy unit in the hex of a garage or depot
 // wrecks it. At a garage (within GARAGE_REACH, halted, out of the fight) requested
 // reinforcements join as at the trains; at a depot units resupply from the depot's stores as
 // at the trains, and supply routes can carry to it. Times are estimates.
@@ -911,9 +913,11 @@ public:
     bool set_training(int hid, bool on);
     // Engineers (see ENGINEER_*). train_engineers: starts a course at an own town ("" or why not).
     // build: the engineer unit starts a garage or depot where it stands ("" or why not).
+    // build_check: why it could not start one there now ("" when it could); build() uses it.
     // at_garage / depot_at: a unit halted at an own garage, or the own depot it stands at (-1).
     std::string train_engineers(int hid);
     std::string build(int unit_id, int kind);
+    std::string build_check(const Unit &u, int kind) const;
     bool at_garage(const Unit &u) const;
     int depot_at(const Unit &u) const;
     // Requisition at an own town with an own unit present: moves goods into the holding's stock

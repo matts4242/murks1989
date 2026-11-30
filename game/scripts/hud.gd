@@ -667,8 +667,13 @@ func fill_orders(pm: PopupMenu, at_hex: bool, ctx: Dictionary) -> void:
 	if ord["can_mount"]:
 		_add(more, "Mount up", "cmd", "mount", KEY_COMMA, true, -1, "The squads walk back to their vehicles and climb aboard (2 min once together).")
 	if ord["can_build"]:
-		_add(more, "Build a field garage here", "cmd", "build_4", 0, true, -1, "The engineers build a garage where they stand, in 24 hours if they stay. Requested reinforcements also join units halted there. An enemy in its hex wrecks it.")
-		_add(more, "Build a supply depot here", "cmd", "build_5", 0, true, -1, "The engineers build a depot where they stand, in 24 hours if they stay. Supply routes can carry to it and units halted there resupply from it. An enemy in its hex wrecks it.")
+		# Built where the engineers stand, not at the clicked hex: move them there first.
+		var why := String(ord.get("build_why", ""))
+		var not_here := "" if why == "" else "\n\nNot here: %s." % why
+		_add(more, "Build a field garage where they stand", "cmd", "build_4", 0, why == "", -1, "The engineers build a garage on the hex they stand on (not the one you clicked), in 24 hours if they stay. Towns and villages are fine, but not a place's centre hex. Requested reinforcements also join units halted there. An enemy in its hex wrecks it." + not_here)
+		_add(more, "Build a supply depot where they stand", "cmd", "build_5", 0, why == "", -1, "The engineers build a depot on the hex they stand on (not the one you clicked), in 24 hours if they stay. Towns and villages are fine, but not a place's centre hex. Supply routes can carry to it and units halted there resupply from it. An enemy in its hex wrecks it." + not_here)
+		if why != "":
+			_note(more, "Can't build here: " + why)
 	if ord["can_reinforce"]:
 		_add(more, "Request reinforcements", "cmd", "reinforce", 0, true, -1, "Ask the rear for the vehicles, guns or trucks the unit has lost. They reach the trains in two to three days and join once the unit is there. There is no price, only the wait.")
 	if ord["detached"]:
@@ -1309,8 +1314,9 @@ func set_standoff_state(setting: int, default_value: int) -> void:
 
 
 ## Teams: whether the selection holds a detached member (shows Rejoin team).
-func set_build_state(can: bool) -> void:
+func set_build_state(can: bool, why := "") -> void:
 	ord["can_build"] = can
+	ord["build_why"] = why
 
 
 func set_reinforce_state(can: bool) -> void:

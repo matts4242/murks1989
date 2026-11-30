@@ -820,17 +820,29 @@ std::string World::train_engineers(int hid) {
     return "";
 }
 
-std::string World::build(int unit_id, int kind) {
-    if (unit_id < 0 || unit_id >= (int)units.size()) return "no such unit";
-    Unit &u = units[unit_id];
+std::string World::build_check(const Unit &u, int kind) const {
     if (!u.alive || u.side != SIDE_PLAYER || u.type != U_ENGINEER) return "only engineers build";
     if (!holding_is_built(kind)) return "engineers build a garage or a depot";
     if (u.moving() || u.pending.active) return u.name + " must be halted where it is to build";
     if (u.build_kind) return u.name + " is already building";
     if (map.at(u.pos).terrain == T_WATER) return "nothing can be built on water";
-    if (holding_at(u.pos) >= 0) return "there is already a place here";
+    // Inside a town or village is fine; only the place's own hex (where its pennant stands) is
+    // taken, so the two never share a hex.
+    for (const auto &h : holdings)
+        if (!h.wrecked && h.pos == u.pos)
+            return holding_is_built(h.kind)
+                       ? fmt("%s already stands on this hex; move the engineers one hex (500 m) off it", h.name.c_str())
+                       : fmt("this is the centre of %s; move the engineers one hex (500 m) off it", h.name.c_str());
     for (const auto &o : units)
-        if (o.alive && o.build_kind && o.build_pos == u.pos) return "other engineers are building here";
+        if (o.alive && o.id != u.id && o.build_kind && o.build_pos == u.pos) return "other engineers are building here";
+    return "";
+}
+
+std::string World::build(int unit_id, int kind) {
+    if (unit_id < 0 || unit_id >= (int)units.size()) return "no such unit";
+    Unit &u = units[unit_id];
+    const std::string why = build_check(u, kind);
+    if (!why.empty()) return why;
     u.build_kind = (uint8_t)kind;
     u.build_done = time_min + ENGINEER_BUILD_MIN;
     u.build_pos = u.pos;

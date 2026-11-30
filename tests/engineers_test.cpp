@@ -125,8 +125,28 @@ int main() {
         check(!w.build(TANK, HK_GARAGE).empty(), "only engineers build");
         check(!w.build(ENG, HK_TOWN).empty(), "they build garages and depots, not towns");
         World intown = w;
-        place(intown, ENG, intown.holdings[HOME].pos);
-        check(!intown.build(ENG, HK_GARAGE).empty(), "not inside an existing place");
+        const Holding home = intown.holdings[HOME]; // a copy: the vector grows below
+        place(intown, ENG, home.pos);
+        const std::string why = intown.build(ENG, HK_DEPOT);
+        check(!why.empty() && why.find(home.name) != std::string::npos && why.find("one hex") != std::string::npos,
+              "not on a place's own (centre) hex, and the refusal names the place and says to move one hex");
+        check(intown.build_check(intown.units[ENG], HK_DEPOT) == why, "build_check gives the same reason without starting anything");
+        // One hex off the centre, still inside the town: the engineers trained there can build at once.
+        HexCoord ring = home.pos;
+        for (int dir = 0; dir < 6; ++dir) {
+            const HexCoord n = neighbor(home.pos, dir);
+            if (intown.map.in_bounds(n) && intown.map.at(n).terrain != T_WATER) { ring = n; break; }
+        }
+        place(intown, ENG, ring);
+        check(ring != home.pos && intown.holding_at(ring) == HOME, "one hex off the centre is still inside the town");
+        check(intown.build_check(intown.units[ENG], HK_DEPOT).empty() && intown.build(ENG, HK_DEPOT).empty(),
+              "a depot can be built inside the town, one hex off its centre");
+        ticks(intown, ENGINEER_BUILD_MIN + 60);
+        const Holding &d = intown.holdings.back();
+        check(d.kind == HK_DEPOT && d.pos == ring && intown.holding_at(ring) == (int)intown.holdings.size() - 1 &&
+                  intown.holding_at(home.pos) == HOME,
+              "the depot stands in the town; the town keeps its centre hex");
+        check(!intown.build(ENG, HK_GARAGE).empty(), "and nothing more on the depot's own hex");
         check(w.build(ENG, HK_GARAGE).empty(), "a garage is started");
         check(!w.build(ENG, HK_DEPOT).empty(), "one thing at a time");
         const size_t places = w.holdings.size();

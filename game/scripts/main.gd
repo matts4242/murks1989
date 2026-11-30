@@ -544,13 +544,21 @@ func _update_orders_state() -> void:
 	var detached := false
 	var can_reinforce := false
 	var can_build := false
+	var build_here := false
+	var build_why := ""
 	for id in _own_selected():
 		var mi: Dictionary = world.get_unit_info(id)
 		can_dis = can_dis or bool(mi.get("can_dismount", false))
 		can_mnt = can_mnt or bool(mi.get("can_mount", false))
 		detached = detached or String(mi.get("group_role", "")) == "detached"
 		can_reinforce = can_reinforce or int(mi.get("vehicles_short", 0)) > 0
-		can_build = can_build or (mi.get("engineer", false) and not mi.has("build_kind"))
+		if mi.get("engineer", false) and not mi.has("build_kind"):
+			can_build = true
+			var why := String(mi.get("build_why", ""))
+			if why == "":
+				build_here = true
+			elif build_why == "":
+				build_why = why
 	hud.set_reinforce_state(can_reinforce)
 	var fs_pool := 0
 	var has_guns := false
@@ -564,7 +572,7 @@ func _update_orders_state() -> void:
 		else:
 			has_callers = true
 	hud.set_fs_state(fs_pool, has_guns, has_callers)
-	hud.set_build_state(can_build)
+	hud.set_build_state(can_build, "" if build_here else build_why)
 	hud.set_mount_state(can_dis, can_mnt)
 	hud.set_rejoin_state(detached)
 	var so := -2
@@ -3294,6 +3302,84 @@ func _run_uitest() -> void:
 			garage = hd
 	check.call(world.get_holdings().size() == places_before + 1 and not garage.is_empty() and garage.get("own", false),
 		"a day later the company has a field garage (%s)" % String(garage.get("name", "none")))
+	# Supply depots: engineers on the town's centre hex are told why not (they used to be refused
+	# anywhere in a town with only "there is already a place here"); one hex off the centre, still
+	# inside the town, the order menu's "Build a supply depot where they stand" starts one.
+	var home_hex: Vector2i = world.get_holding(home_id)["hex"]
+	# The earlier sandbox fight left hostiles about that would drive into the town: clear them, so
+	# a day's building there is not cut short by a fight.
+	var uid := 0
+	while true:
+		var ui: Dictionary = world.get_unit_info(uid)
+		if ui.is_empty():
+			break
+		if int(ui["side"]) != 0 and ui["alive"]:
+			world.sandbox_remove(uid)
+		uid += 1
+	var eng_c: int = world.sandbox_place(0, 7, home_hex)
+	selected = [eng_c]
+	selected_holding = -1
+	await _frames(3)
+	var why_c := String(hud.ord.get("build_why", ""))
+	check.call(eng_c >= 0 and Vector2i(world.get_unit_info(eng_c)["hex"]) == home_hex and hud.ord.get("can_build", false) and why_c.contains("centre of"),
+		"engineers on the town's centre hex: the reason is known (\"%s\")" % why_c)
+	menu_world_pos = world.hex_to_world(home_hex)
+	_open_order_menu(get_viewport_rect().size * 0.5)
+	await _frames(2)
+	var more_c := _submenu_of(hud.order_popup, "More orders")
+	var greyed := false
+	var said := false
+	if more_c != null:
+		for i in more_c.item_count:
+			if more_c.get_item_text(i) == "Build a supply depot where they stand":
+				greyed = more_c.is_item_disabled(i) and more_c.get_item_tooltip(i).contains("Not here: this is the centre of")
+			said = said or more_c.get_item_text(i).begins_with("Can't build here: this is the centre of")
+	check.call(greyed and said, "the order menu greys \"Build a supply depot where they stand\" and says why")
+	hud.order_popup.hide()
+	_on_command("build_5")
+	check.call(hud.toast.text.begins_with("Nothing built: this is the centre of"), "the command refused says the same: \"%s\"" % hud.toast.text)
+	world.sandbox_remove(eng_c)
+	var ring_hex := home_hex + Vector2i(1, 0)
+	var eng_r: int = world.sandbox_place(0, 7, ring_hex)
+	var at_r: Vector2i = world.get_unit_info(eng_r).get("hex", Vector2i(-1, -1)) if eng_r >= 0 else Vector2i(-1, -1)
+	selected = [eng_r]
+	await _frames(3)
+	check.call(eng_r >= 0 and at_r != home_hex and world.holding_at(at_r) == home_id and String(hud.ord.get("build_why", "")) == "",
+		"engineers one hex off the centre, inside the town, may build (\"%s\")" % String(hud.ord.get("build_why", "")))
+	menu_world_pos = world.hex_to_world(at_r)
+	_open_order_menu(get_viewport_rect().size * 0.5)
+	await _frames(2)
+	var more_r := _submenu_of(hud.order_popup, "More orders")
+	check.call(more_r != null and _menu_pick(more_r, "Build a supply depot where they stand"), "right-click > More orders > Build a supply depot where they stand")
+	hud.order_popup.hide()
+	await _frames(2)
+	var er: Dictionary = world.get_unit_info(eng_r)
+	check.call(hud.toast.text.begins_with("Building a supply depot") and int(er.get("build_kind", 0)) == 5,
+		"it starts a depot in the town: \"%s\"" % hud.toast.text)
+	var depots_before := 0
+	for hd in world.get_holdings():
+		if int(hd["kind"]) == 5:
+			depots_before += 1
+	var until_d := int(world.get_time_minutes()) + 24 * 60 + 61
+	for i in 400:
+		if int(world.get_time_minutes()) >= until_d:
+			break
+		world.advance(mini(60, until_d - int(world.get_time_minutes())), 5000.0)
+	var depot := {}
+	for hd in world.get_holdings():
+		if int(hd["kind"]) == 5 and Vector2i(hd["hex"]) == at_r:
+			depot = hd
+	var diag := ""
+	if depot.is_empty():
+		var er2: Dictionary = world.get_unit_info(eng_r)
+		diag = " [eng alive %s hex %s build_kind %s t=%d until=%d;" % [str(er2.get("alive", "?")), str(er2.get("hex", "?")), str(er2.get("build_kind", 0)), int(world.get_time_minutes()), until_d]
+		for ev in world.poll_events():
+			var tx := String(ev["text"])
+			if int(ev["unit"]) == eng_r or tx.contains("epot") or tx.contains("Engineers"):
+				diag += " %s: %s;" % [String(ev["time_string"]), tx]
+		diag += "]"
+	check.call(not depot.is_empty() and depot.get("own", false) and world.holding_at(home_hex) == home_id,
+		"a day later the depot stands in the town (%s) and the town keeps its centre%s" % [String(depot.get("name", "none")), diag])
 	selected.clear()
 	selected_holding = home_id
 	await _frames(3)
