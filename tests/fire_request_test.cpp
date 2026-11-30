@@ -244,6 +244,62 @@ int main() {
         (void)red;
     }
 
+    std::printf("Fire plans on target reference points:\n");
+    {
+        World w = flat_world();
+        int bty = add(w, 0, U_ARTILLERY, "6x 2S1", {46, 60}); // both targets within its 15 km
+        add(w, 0, U_HQ, "UAZ-469, R-145 radio", {48, 60});
+        int red = add(w, 1, U_INFANTRY, "33 men", {66, 60}); // behind the ridge: nobody sees it
+        Marking trp;
+        trp.kind = MK_TRP;
+        trp.name = "TRP 01";
+        const Vec2 c = hex_center({66, 60});
+        trp.xy = {(int)c.x, (int)c.y};
+        w.add_marking(trp);
+        check(w.at_trp(SIDE_PLAYER, {66, 60}) && !w.at_trp(SIDE_PLAYER, {65, 60}), "the TRP marks its hex as a registered target");
+        std::string why;
+        const int plan = w.create_fire_plan("Plan A", 1, {{66, 60}, {70, 64}}, 2, -1, &why);
+        check(plan > 0 && w.fire_plans.size() == 1, "a fire plan on call, two targets");
+        for (int m = 0; m < 5; ++m) w.tick();
+        check(w.units[bty].last_fired < 0, "on call: nothing happens until it is fired");
+        check(w.fire_fire_plan(plan) == 2, "fired: two planned calls go into pool 1");
+        bool planned = true;
+        for (const auto &r : w.fire_requests) planned = planned && r.planned && r.player && r.caller < 0;
+        check(planned, "they are the player's, from the plan, with no calling unit");
+        const int t = first_fire(w, bty, 15);
+        std::printf("     first rounds %d min after the plan is fired (registered: about 2 min to lay on)\n", t);
+        check(t > 0 && t <= 4 && w.units[bty].last_target == red, "no spotter needed: the guns fire on the TRP, quickly, and hit what is there");
+        int cycles = 1;
+        for (int m = 0; m < 60; ++m) {
+            w.tick();
+            if (w.units[bty].last_fired == w.time_min) ++cycles;
+        }
+        check(w.fire_requests.empty() && cycles == 4, "two cycles on each target, then the plan's calls are done");
+        // Timed: fires by itself at the minute set.
+        const int timed = w.create_fire_plan("Plan B", 1, {{66, 60}}, 1, w.time_min + 20, &why);
+        for (int m = 0; m < 19; ++m) w.tick();
+        check(w.fire_requests.empty(), "a timed plan waits for its time");
+        w.tick();
+        w.tick();
+        check(!w.fire_requests.empty(), "and calls its fire when the time comes");
+        // A no-fire area over a target: that target is skipped.
+        Marking nfa;
+        nfa.kind = MK_NFA;
+        nfa.name = "NFA";
+        const Vec2 n = hex_center({70, 64});
+        nfa.xy = {(int)n.x, (int)n.y};
+        w.add_marking(nfa);
+        w.fire_requests.clear();
+        check(w.fire_fire_plan(plan) == 1, "a target inside a no-fire area is left out");
+        check(w.delete_fire_plan(timed) && w.fire_plans.size() == 1, "a plan can be deleted");
+        const std::vector<uint8_t> blob = w.save_state();
+        World v = flat_world();
+        std::string err;
+        check(v.load_state(blob.data(), blob.size(), &err) && v.fire_plans.size() == 1 && v.fire_plans[0].name == "Plan A" &&
+                  v.fire_plans[0].targets.size() == 2,
+              "fire plans are saved");
+    }
+
     std::printf("Save and load mid-mission:\n");
     {
         World w = flat_world();
@@ -266,8 +322,8 @@ int main() {
         for (int i = 0; i < 60; ++i) v.tick();
         check(ok && v.save_state() == a, "loading and playing on replays the fire exactly");
         std::vector<uint8_t> old = mid;
-        old[7] = 'G';
-        check(!v.load_state(old.data(), old.size(), &err), "a v16 save (no danger close) is refused");
+        old[7] = 'H';
+        check(!v.load_state(old.data(), old.size(), &err), "a v17 save (no fire plans) is refused");
     }
 
     if (failures) std::printf("%d check(s) failed\n", failures);

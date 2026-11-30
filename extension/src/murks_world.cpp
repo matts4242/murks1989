@@ -107,6 +107,10 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("prioritise_fire_request", "request_id"), &MurksWorld::prioritise_fire_request);
     ClassDB::bind_method(D_METHOD("set_fs_pool", "id", "pool"), &MurksWorld::set_fs_pool);
     ClassDB::bind_method(D_METHOD("get_fire_requests"), &MurksWorld::get_fire_requests);
+    ClassDB::bind_method(D_METHOD("create_fire_plan", "name", "pool", "targets", "cycles", "at_min"), &MurksWorld::create_fire_plan);
+    ClassDB::bind_method(D_METHOD("fire_fire_plan", "plan_id"), &MurksWorld::fire_fire_plan);
+    ClassDB::bind_method(D_METHOD("delete_fire_plan", "plan_id"), &MurksWorld::delete_fire_plan);
+    ClassDB::bind_method(D_METHOD("get_fire_plans"), &MurksWorld::get_fire_plans);
     ClassDB::bind_method(D_METHOD("player_in_hot_zone"), &MurksWorld::player_in_hot_zone);
     ClassDB::bind_method(D_METHOD("player_in_contact"), &MurksWorld::player_in_contact);
     ClassDB::bind_method(D_METHOD("get_objectives"), &MurksWorld::get_objectives);
@@ -697,6 +701,48 @@ void MurksWorld::set_fs_pool(int id, int pool) {
     if (own_unit(world_, id)) world_.set_fs_pool(id, pool);
 }
 
+Dictionary MurksWorld::create_fire_plan(String name, int pool, Array targets, int cycles, int at_min) {
+    std::vector<murks::HexCoord> hs;
+    for (int i = 0; i < targets.size(); ++i) {
+        const Vector2i h = targets[i];
+        hs.push_back({h.x, h.y});
+    }
+    std::string why;
+    Dictionary d;
+    d["id"] = world_.create_fire_plan(name.utf8().get_data(), pool, hs, cycles, at_min, &why);
+    d["why"] = String::utf8(why.c_str());
+    return d;
+}
+
+int MurksWorld::fire_fire_plan(int plan_id) { return world_.fire_fire_plan(plan_id); }
+bool MurksWorld::delete_fire_plan(int plan_id) { return world_.delete_fire_plan(plan_id); }
+
+Array MurksWorld::get_fire_plans() const {
+    Array out;
+    for (const auto &fp : world_.fire_plans) {
+        Dictionary d;
+        d["id"] = fp.id;
+        d["name"] = String::utf8(fp.name.c_str());
+        d["pool"] = (int)fp.pool;
+        d["cycles"] = fp.cycles;
+        d["at"] = (int64_t)fp.at;
+        d["fired_at"] = (int64_t)fp.fired_at;
+        Array hexes, names;
+        for (const auto &h : fp.targets) {
+            hexes.append(Vector2i(h.col, h.row));
+            String nm = String::utf8(world_.place_name(h).c_str());
+            for (const auto &m : world_.markings)
+                if (m.kind == murks::MK_TRP && m.xy.size() >= 2 && murks::world_to_hex((double)m.xy[0], (double)m.xy[1]) == h)
+                    nm = String::utf8(m.name.c_str());
+            names.append(nm);
+        }
+        d["targets"] = hexes;
+        d["target_names"] = names;
+        out.append(d);
+    }
+    return out;
+}
+
 Array MurksWorld::get_fire_requests() const {
     Array out;
     for (const auto &r : world_.fire_requests) {
@@ -704,7 +750,8 @@ Array MurksWorld::get_fire_requests() const {
         Dictionary d;
         d["id"] = r.id;
         d["caller"] = r.caller;
-        d["caller_name"] = String::utf8(world_.units[r.caller].name.c_str());
+        d["caller_name"] = r.caller >= 0 ? String::utf8(world_.units[r.caller].name.c_str()) : String("fire plan");
+        d["planned"] = r.planned;
         d["pool"] = (int)r.pool;
         d["hex"] = Vector2i(r.at.col, r.at.row);
         const murks::Vec2 c = murks::hex_center(r.at);

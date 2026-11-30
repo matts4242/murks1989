@@ -232,6 +232,8 @@ void World::attach_map() {
     holdings.clear();
     routes.clear();
     fire_requests.clear();
+    fire_plans.clear();
+    next_fire_plan = 1;
     next_fire_request = 1;
     label_land_regions();
 }
@@ -319,6 +321,8 @@ void World::setup_scenario(int extra_groups, int kind) {
     holdings.clear();
     routes.clear();
     fire_requests.clear();
+    fire_plans.clear();
+    next_fire_plan = 1;
     next_fire_request = 1;
     events_.clear();
     stock = CompanyStock{};
@@ -513,6 +517,8 @@ void World::setup_holdings() {
     holdings.clear();
     routes.clear();
     fire_requests.clear();
+    fire_plans.clear();
+    next_fire_plan = 1;
     next_fire_request = 1;
     const auto &S = map.settlements;
     if (S.empty() || player_home < 0) return;
@@ -1850,6 +1856,77 @@ const FireRequest *World::fire_request(int id) const {
     return nullptr;
 }
 
+bool World::at_trp(int side, HexCoord h) const {
+    if (side != SIDE_PLAYER) return false;
+    for (const auto &m : markings)
+        if (m.kind == MK_TRP && m.xy.size() >= 2 && world_to_hex((double)m.xy[0], (double)m.xy[1]) == h) return true;
+    return false;
+}
+
+int World::create_fire_plan(const std::string &name, int pool, const std::vector<HexCoord> &targets, int cycles, int64_t at,
+                            std::string *why) {
+    auto fail = [&](const char *w) {
+        if (why) *why = w;
+        return -1;
+    };
+    if ((int)fire_plans.size() >= MAX_FIRE_PLANS) return fail("too many fire plans");
+    if (targets.empty() || (int)targets.size() > MAX_PLAN_TARGETS) return fail("a plan needs 1 to 12 targets");
+    for (const auto &h : targets)
+        if (!map.in_bounds(h)) return fail("a target is off the map");
+    if (name.empty() || name.size() > (size_t)MAX_MARK_NAME) return fail("a plan needs a name");
+    FirePlan fp;
+    fp.id = next_fire_plan++;
+    fp.name = name;
+    fp.pool = (uint8_t)std::clamp(pool, 1, FS_POOLS);
+    fp.targets = targets;
+    fp.cycles = std::clamp(cycles, 1, 12);
+    fp.at = at >= 0 && at <= time_min ? time_min + 1 : at;
+    fire_plans.push_back(fp);
+    return fp.id;
+}
+
+bool World::delete_fire_plan(int id) {
+    for (size_t i = 0; i < fire_plans.size(); ++i)
+        if (fire_plans[i].id == id) {
+            fire_plans.erase(fire_plans.begin() + (long)i);
+            return true;
+        }
+    return false;
+}
+
+int World::fire_fire_plan(int id) {
+    FirePlan *fp = nullptr;
+    for (auto &p : fire_plans)
+        if (p.id == id) fp = &p;
+    if (!fp) return -1;
+    int made = 0, skipped = 0;
+    for (const auto &h : fp->targets) {
+        if (in_no_fire_area(SIDE_PLAYER, h) || own_troops_within(SIDE_PLAYER, h, 0) == 0 || !pool_guns_reach(SIDE_PLAYER, fp->pool, h)) {
+            ++skipped;
+            continue;
+        }
+        FireRequest r;
+        r.id = next_fire_request++;
+        r.side = SIDE_PLAYER;
+        r.caller = -1;
+        r.pool = fp->pool;
+        r.at = h;
+        r.player = true;
+        r.planned = true;
+        r.posted = r.spotted = time_min;
+        r.cycles_left = fp->cycles;
+        r.danger_close = own_troops_within(SIDE_PLAYER, h, DANGER_CLOSE_HEX) > 0;
+        r.caller = -1; // the plan is the player's own word: no unit called it
+        fire_requests.push_back(r);
+        ++made;
+    }
+    fp->fired_at = time_min;
+    push_event(EV_ORDER, -1, false,
+               fmt("Fire plan %s: %d target%s called (pool %d, %d cycles each)%s.", fp->name.c_str(), made, made == 1 ? "" : "s",
+                   (int)fp->pool, fp->cycles, skipped ? fmt(", %d skipped (no-fire area, own troops there, or out of the pool's range)", skipped).c_str() : ""));
+    return made;
+}
+
 bool World::in_no_fire_area(int side, HexCoord h) const {
     if (side != SIDE_PLAYER) return false;
     for (const auto &m : markings) {
@@ -2025,6 +2102,9 @@ void World::set_fs_pool(int unit_id, int pool) {
 }
 
 void World::update_fire_requests() {
+    // Fire plans whose time has come.
+    for (auto &fp : fire_plans)
+        if (fp.at >= 0 && fp.fired_at < 0 && time_min >= fp.at) fire_fire_plan(fp.id);
     // 1. Missions that are over: target gone, nobody to spot it, the cycles fired.
     for (size_t i = 0; i < fire_requests.size();) {
         FireRequest &r = fire_requests[i];
@@ -2057,11 +2137,11 @@ void World::update_fire_requests() {
                 push_event(EV_ORDER, r.gun >= 0 ? r.gun : r.caller, true,
                            fmt("Danger close: own troops within 500 m of the fire on %s.", place_name(r.at).c_str()));
         }
-        if (!done && !r.player && !pool_guns_reach(r.side, r.pool, r.at)) {
+        if (!done && !r.blind && !pool_guns_reach(r.side, r.pool, r.at)) {
             done = true; // out of reach of every gun in the pool: the caller looks for another target
             why = "out of range";
         }
-        if (!done && !r.blind) {
+        if (!done && !r.blind && !r.planned) {
             if (fire_spotter(r) >= 0) r.spotted = time_min;
             else if (time_min - r.spotted > FS_LOST_SIGHT_MIN) {
                 done = true;
@@ -2171,8 +2251,8 @@ void World::update_fire_requests() {
             g.zone = Z_HOT;
             if (pick->player && g.side == SIDE_PLAYER)
                 push_event(EV_ORDER, g.id, false,
-                           fmt("%s takes the call for fire from %s on %s.", g.name.c_str(), units[pick->caller].name.c_str(),
-                               place_name(pick->at).c_str()));
+                           fmt("%s takes the call for fire from %s on %s.", g.name.c_str(),
+                               pick->caller >= 0 ? units[pick->caller].name.c_str() : "the fire plan", place_name(pick->at).c_str()));
         }
     }
 }
@@ -3678,6 +3758,7 @@ void World::update_combat() {
                 if (u.last_target >= 0 && time_min - u.last_fired <= 10 && hex_distance(units[u.last_target].pos, req->at) <= 2)
                     acquire = std::min(acquire, 2.0f * et0.factor);
                 if (best_call > 0) acquire += FIRE_RELAY_MIN;
+                if (at_trp(u.side, req->at)) acquire = std::min(acquire, 2.0f * et0.factor); // registered
                 u.fs_mission = req->id;
                 u.acquired = best;
                 int m = (int)acquire;
@@ -3741,7 +3822,8 @@ void World::update_combat() {
         float p;
         if (ti.indirect) {
             p = 0.35f * (soft ? cover_mod(th, true) * 1.4f : 0.8f);
-            if (req && req->blind) p *= FS_BLIND_ACCURACY; // nobody to adjust the fall of shot
+            if (req && (req->blind || (req->planned && fire_spotter(*req) < 0)))
+                p *= at_trp(u.side, req->at) ? FS_REGISTERED_ACCURACY : FS_BLIND_ACCURACY; // nobody adjusts the fall of shot
         } else {
             p = 0.42f * (1.0f - 0.5f * best_d / (ti.weapon_range + 1.0f)) * cover_mod(th, soft) *
                 (t.moving() ? 0.8f : 1.0f);
@@ -4636,7 +4718,7 @@ bool World::set_start_time(int day, int hour) {
 // ------------------------------------------------------------------------------------
 
 namespace {
-constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'H'}; // v17: no-fire areas, danger close; v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
+constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'I'}; // v18: fire plans; v17: no-fire areas, danger close; v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
 
 struct SaveWriter {
     std::vector<uint8_t> b;
@@ -4840,6 +4922,13 @@ std::vector<uint8_t> World::save_state() const {
         w.pod(q.id); w.pod(q.side); w.pod(q.caller); w.pod(q.pool); w.pod(q.at); w.pod(q.target); w.pod(q.player);
         w.pod(q.blind); w.pod(q.posted); w.pod(q.not_before); w.pod(q.gun); w.pod(q.cycles_left); w.pod(q.spotted);
         w.pod(q.danger_close); // v17
+        w.pod(q.planned);      // v18
+    }
+    w.pod(next_fire_plan); w.pod((uint32_t)fire_plans.size()); // v18
+    for (const auto &fp : fire_plans) {
+        w.pod(fp.id); w.str(fp.name); w.pod(fp.pool); w.pod((uint32_t)fp.targets.size());
+        for (const auto &h : fp.targets) w.pod(h);
+        w.pod(fp.cycles); w.pod(fp.at); w.pod(fp.fired_at);
     }
     return w.b;
 }
@@ -4941,10 +5030,29 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
         r.pod(q.id); r.pod(q.side); r.pod(q.caller); r.pod(q.pool); r.pod(q.at); r.pod(q.target); r.pod(q.player);
         r.pod(q.blind); r.pod(q.posted); r.pod(q.not_before); r.pod(q.gun); r.pod(q.cycles_left); r.pod(q.spotted);
         r.pod(q.danger_close);
+        r.pod(q.planned);
+    }
+    int32_t next_fp = 1;
+    uint32_t n_fp = 0;
+    r.pod(next_fp); r.pod(n_fp);
+    if (!r.ok || n_fp > (uint32_t)MAX_FIRE_PLANS) return fail("save is truncated or corrupt");
+    std::vector<FirePlan> fps(n_fp);
+    for (auto &fp : fps) {
+        uint32_t nt = 0;
+        r.pod(fp.id); r.str(fp.name); r.pod(fp.pool); r.pod(nt);
+        if (!r.ok || nt > (uint32_t)MAX_PLAN_TARGETS) return fail("save is truncated or corrupt");
+        fp.targets.resize(nt);
+        for (auto &h : fp.targets) r.pod(h);
+        r.pod(fp.cycles); r.pod(fp.at); r.pod(fp.fired_at);
+    }
+    for (const auto &fp : fps) {
+        if (fp.pool < 1 || fp.pool > FS_POOLS) return fail("save is corrupt");
+        for (const auto &h : fp.targets)
+            if (!map.in_bounds(h)) return fail("save is corrupt");
     }
     if (!r.ok) return fail("save is truncated or corrupt");
     for (const auto &q : frs)
-        if (q.caller < 0 || q.caller >= (int)us.size() || q.target >= (int)us.size() || q.gun >= (int)us.size() ||
+        if ((q.caller < 0 && !q.planned) || q.caller >= (int)us.size() || q.target >= (int)us.size() || q.gun >= (int)us.size() ||
             q.pool < 1 || q.pool > FS_POOLS || !map.in_bounds(q.at))
             return fail("save is corrupt");
     if (wx >= W_COUNT || !(wet >= 0.0f && wet <= 1.0f) || !(vis_m > 0.0f) || station < -1 || station >= weather_station_count())
@@ -5034,6 +5142,8 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     weather_station = station;
     next_fire_request = next_fr;
     fire_requests = std::move(frs);
+    next_fire_plan = next_fp;
+    fire_plans = std::move(fps);
     used_diesel_l_ = used_l;
     used_ammo_t_ = used_t;
     formations = std::move(fs);

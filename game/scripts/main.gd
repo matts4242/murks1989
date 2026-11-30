@@ -161,6 +161,7 @@ func _ready() -> void:
 	hud.event_clicked.connect(func(p: Vector2) -> void: camera.position = p)
 	hud.oob_pick.connect(_on_oob_pick)
 	hud.fscc_action.connect(_on_fscc_action)
+	hud.plan_create.connect(_on_plan_create)
 
 	# Let the loading text draw before the heavy work starts.
 	await get_tree().process_frame
@@ -2349,6 +2350,33 @@ func _run_uitest() -> void:
 	for q in world.get_fire_requests():
 		if int(q["id"]) == call_id: still = true
 	check.call(not still, "Cancel in the panel drops the call")
+	# Fire plans: a TRP, New fire plan from the panel, create, fire, delete.
+	var trp_i: int = world.add_marking(2, "TRP 01", PackedVector2Array([world.hex_to_world(Vector2i(world.get_unit_info(bty)["hex"]) + Vector2i(10, 2))]))
+	tools.refresh_marks()
+	hud.fscc_action.emit("newplan")
+	await _frames(3)
+	check.call(hud.plan_dialog.visible and hud.plan_trps.get_child_count() >= 1 and hud.is_modal(), "New fire plan opens the dialog with the TRPs ticked")
+	hud.plan_name.text = "Plan Test"
+	hud._on_plan_create()
+	await _frames(3)
+	var plans: Array = world.get_fire_plans()
+	check.call(not hud.plan_dialog.visible and plans.size() == 1 and String(plans[0]["name"]) == "Plan Test" and (plans[0]["targets"] as Array).size() >= 1,
+		"Create plan makes it, on call, on the TRP")
+	_refresh_fscc()
+	await _frames(2)
+	var pid := int(plans[0]["id"]) if plans.size() > 0 else -1
+	check.call(hud.fscc_text.text.contains("planfire_%d" % pid), "the panel lists the plan with Fire now")
+	hud.fscc_action.emit("planfire_%d" % pid)
+	await _frames(2)
+	var planned := false
+	for q in world.get_fire_requests():
+		if q.get("planned", false): planned = true
+	check.call(planned, "Fire now calls the plan's fire into the pool")
+	hud.fscc_action.emit("plandel_%d" % pid)
+	await _frames(2)
+	check.call(world.get_fire_plans().is_empty(), "Delete removes the plan")
+	world.remove_marking(trp_i)
+	tools.refresh_marks()
 	_push_shift_key(KEY_I)
 	await _frames(2)
 	check.call(not hud.fscc_panel.visible, "Shift+I closes it")
@@ -3754,6 +3782,13 @@ func _run_autotest() -> void:
 		var far: Vector2i = Vector2i(world.get_unit_info(fs_bty)["hex"]) + Vector2i(12, 0)
 		shot_call = int(world.order_blind_fire(fs_bty, far).get("id", -1))
 		fs_focus = (world.hex_to_world(far) + display_position(fs_bty)) * 0.5
+	var shot_trp := -1
+	var shot_plan := -1
+	if fs_bty >= 0:
+		var trp_at: Vector2i = Vector2i(world.get_unit_info(fs_bty)["hex"]) + Vector2i(14, -4)
+		shot_trp = world.add_marking(2, "TRP 07", PackedVector2Array([world.hex_to_world(trp_at)]))
+		tools.refresh_marks()
+		shot_plan = int(world.create_fire_plan("Plan A", 1, [trp_at], 2, -1).get("id", -1))
 	fire_requests = world.get_fire_requests()
 	if not show_fs:
 		_on_toggle("Fire support")
@@ -3761,6 +3796,10 @@ func _run_autotest() -> void:
 	_refresh_fscc()
 	await _shot("52_fscc_panel", fs_focus, 0.05)
 	world.cancel_fire_request(shot_call)
+	world.delete_fire_plan(shot_plan)
+	if shot_trp >= 0:
+		world.remove_marking(shot_trp)
+		tools.refresh_marks()
 	fire_requests = world.get_fire_requests()
 	hud.set_fscc_visible(false)
 	_on_toggle("Fire support")
@@ -3888,15 +3927,29 @@ func _refresh_fscc() -> void:
 		guns.append({"id": id, "name": String(gi.get("name", "?")), "pool": int(gi.get("fs_pool", 1)),
 			"elems": int(gi.get("elements_active", 0)), "elems_max": int(gi.get("elements_max", 0)), "ammo": float(gi.get("ammo", 0.0)),
 			"range_km": float(gi.get("weapon_range_km", 0.0)), "state": state})
-	hud.set_fscc(guns, fire_requests)
+	hud.set_fscc(guns, fire_requests, world.get_fire_plans(), int(world.get_time_minutes()))
 
 
 func _on_fscc_action(meta: String) -> void:
+	if meta == "newplan":
+		var trps := []
+		for i in tools.marks.size():
+			if int(tools.marks[i]["kind"]) == MapTools.MK_TRP:
+				trps.append({"i": i, "name": String(tools.marks[i]["name"])})
+		hud.open_plan_dialog(trps, "Plan %s" % char(65 + world.get_fire_plans().size() % 26))
+		return
 	var parts := meta.split("_")
 	if parts.size() != 2:
 		return
 	var n := parts[1].to_int()
 	match parts[0]:
+		"planfire":
+			var made: int = world.fire_fire_plan(n)
+			hud.show_toast(("Fire plan fired: %d target%s called; the pool's guns take them first." % [made, "" if made == 1 else "s"]) if made > 0
+				else "The plan called nothing: its targets are in no-fire areas, under own troops or out of range.", 5.0)
+		"plandel":
+			if world.delete_fire_plan(n):
+				hud.show_toast("Fire plan deleted.", 3.0)
 		"unit":
 			selected = [n]
 			camera.position = display_position(n)
@@ -3912,6 +3965,34 @@ func _on_fscc_action(meta: String) -> void:
 				hud.show_toast("Call for fire cancelled.", 3.0)
 	fire_requests = world.get_fire_requests()
 	_refresh_fscc()
+
+
+## New fire plan dialog: the chosen TRPs' hexes, and the next time of day given (or on call).
+func _on_plan_create(spec: Dictionary) -> void:
+	var hexes := []
+	for i in spec["trps"]:
+		if int(i) < tools.marks.size():
+			var pts: PackedVector2Array = tools.marks[int(i)]["points"]
+			hexes.append(world.world_to_hex(pts[0]))
+	var at := -1
+	var t := String(spec["at"])
+	if t != "":
+		var hm := t.split(":")
+		if hm.size() != 2 or not hm[0].is_valid_int() or not hm[1].is_valid_int() or hm[0].to_int() > 23 or hm[1].to_int() > 59:
+			hud.show_toast("No plan: give the time as HH:MM.", 4.0)
+			return
+		var now := int(world.get_time_minutes())
+		at = now - now % 1440 + hm[0].to_int() * 60 + hm[1].to_int()
+		if at <= now:
+			at += 1440 # the next time that clock time comes round
+	var res: Dictionary = world.create_fire_plan(String(spec["name"]), int(spec["pool"]), hexes, int(spec["cycles"]), at)
+	if int(res.get("id", -1)) > 0:
+		hud.plan_dialog.visible = false
+		hud.show_toast("Fire plan %s made: %d target%s, %s." % [spec["name"], hexes.size(), "" if hexes.size() == 1 else "s",
+			"fire it from the FSCC panel" if at < 0 else "it fires at %s" % t], 5.0)
+		_refresh_fscc()
+	else:
+		hud.show_toast("No plan: %s." % String(res.get("why", "")), 5.0)
 
 
 ## Calls for fire (observed: the first selected unit that has a spotter for the place) or
