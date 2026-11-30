@@ -61,7 +61,8 @@ std::string kmh(float minutes) {
 
 const char *plan_mode_name(int mode) {
     static const char *names[PLAN_COUNT] = {"Off", "Going: tracked", "Going: wheeled", "Going: on foot",
-                                            "Cover and concealment", "Slope", "Line of sight from a point"};
+                                            "Cover and concealment", "Slope", "Line of sight from a point",
+                                            "Sphere of influence"};
     return names[mode < 0 || mode >= PLAN_COUNT ? 0 : mode];
 }
 
@@ -199,6 +200,17 @@ void plan_key(int mode, std::vector<PlanKey> &out) {
         out.push_back({sight_tint(2), b, "Not worked out."});
         out.push_back({0, "Right-click the map > Look from here", "Sight is checked as the rules do: ground and cover height."});
     }
+    if (mode == PLAN_INFLUENCE) {
+        char b[200];
+        std::snprintf(b, sizeof b, "A unit of yours was on it or next to it in the last %d hours.", INFLUENCE_BEEN_MIN / 60);
+        out.push_back({influence_tint(INF_HELD), "Held", b});
+        std::snprintf(b, sizeof b, "In sight of your units in the last %d hours, by the spotting rules: recon sees %d km by day, "
+                      "most others %d km; woods, towns and ridges block it, night cuts it.", INFLUENCE_SEEN_MIN / 60,
+                      unit_type_info(U_RECON).spot_range / 2, unit_type_info(U_TANK).spot_range / 2);
+        out.push_back({influence_tint(INF_WATCHED), "Watched", b});
+        out.push_back({influence_tint(INF_CONTESTED), "Contested", "Next to an enemy you can see: it counts for nobody."});
+        out.push_back({0, "Score: a point an hour for each km\u00b2 held or watched", "Kept in the test scenario. Water does not count."});
+    }
 }
 
 uint32_t sight_tint(int kind) {
@@ -207,6 +219,60 @@ uint32_t sight_tint(int kind) {
         case 1: return tint8(18, 26, 60, 150);
         default: return tint8(55, 55, 60, 110);
     }
+}
+
+uint32_t influence_tint(int kind) {
+    switch (kind) {
+        case INF_HELD: return tint8(40, 120, 255, 140);
+        case INF_WATCHED: return tint8(120, 205, 255, 85);
+        case INF_CONTESTED: return tint8(255, 80, 50, 120);
+        default: return 0;
+    }
+}
+
+void influence_view(const World &w, Viewshed &out) {
+    out = Viewshed{};
+    if (!w.influence_on()) return;
+    const Map &m = w.map;
+    int c0 = 1 << 30, r0 = 1 << 30, c1 = -1, r1 = -1;
+    auto grow = [&](const std::unordered_map<int, int64_t> &rec, int window) {
+        for (const auto &kv : rec) {
+            if (w.time_min - kv.second >= window) continue;
+            const HexCoord h = m.coord_of(kv.first);
+            c0 = std::min(c0, h.col); c1 = std::max(c1, h.col);
+            r0 = std::min(r0, h.row); r1 = std::max(r1, h.row);
+        }
+    };
+    grow(w.influence_been(), INFLUENCE_BEEN_MIN);
+    grow(w.influence_seen(), INFLUENCE_SEEN_MIN);
+    if (c1 < 0) return;
+    out.origin = {c0, r0};
+    out.w = c1 - c0 + 1;
+    out.h = r1 - r0 + 1;
+    out.rgba.assign((size_t)out.w * out.h * 4, 0);
+    const std::vector<int> contested = w.influence_contested();
+    auto fresh = [&](const std::unordered_map<int, int64_t> &rec, int idx, int window) {
+        auto it = rec.find(idx);
+        return it != rec.end() && w.time_min - it->second < window;
+    };
+    for (int j = 0; j < out.h; ++j)
+        for (int i = 0; i < out.w; ++i) {
+            const HexCoord h{c0 + i, r0 + j};
+            const int idx = m.index(h);
+            const bool held = fresh(w.influence_been(), idx, INFLUENCE_BEEN_MIN);
+            const bool watched = !held && fresh(w.influence_seen(), idx, INFLUENCE_SEEN_MIN);
+            if (!held && !watched) continue;
+            ++out.total;
+            int kind = held ? INF_HELD : INF_WATCHED;
+            if (std::binary_search(contested.begin(), contested.end(), idx)) kind = INF_CONTESTED;
+            else ++out.seen;
+            const uint32_t t = influence_tint(kind);
+            uint8_t *o = &out.rgba[((size_t)j * out.w + i) * 4];
+            o[0] = t & 255;
+            o[1] = (t >> 8) & 255;
+            o[2] = (t >> 16) & 255;
+            o[3] = (t >> 24) & 255;
+        }
 }
 
 void viewshed(const World &w, HexCoord from, float eye_m, float target_m, int radius, Viewshed &out) {

@@ -66,6 +66,8 @@ var plan_mode := 0
 var sight_from := Vector2i(-1, -1)
 var sight_eye_index := 1           # into hud.PLAN_EYES: 3 m, as the rules
 var sight_view := {}               # MurksWorld.get_viewshed
+var influence_view := {}           # MurksWorld.get_influence_view (test scenario)
+var influence_built_at := -1       # game minute it was built
 var los_for := -1
 var los_time := -1
 var pings: Array = []
@@ -217,6 +219,8 @@ func _start_world() -> void:
 	var obj: Dictionary = world.get_objectives()
 	if obj.get("test", false):
 		briefing_text = ("Test scenario. Company Murks is at %s with its HQ, a tank platoon, a mech platoon and an engineer platoon. " +
+			"Build a sphere of influence: every hour you score a point for each km² your units have been on in the last day, " +
+			"or had in sight in the last 12 hours (recon sees farthest; Tools > Planning map > Sphere of influence shows it). " +
 			"There is no enemy on the map and no victory or defeat: place hostiles, or anything else, with the sandbox tools.") % obj.get("home", _home_name())
 	elif obj.get("three_way", false):
 		briefing_text = ("Three-way. Company Murks is billeted at %s. The %s is coming from the east and %s from %s, " +
@@ -431,6 +435,8 @@ func _process(delta: float) -> void:
 	_poll_events()
 
 	_refresh_snapshot()
+	if plan_mode == MapView.PLAN_INFLUENCE and int(world.get_time_minutes()) / 15 != influence_built_at / 15:
+		_update_influence_view()
 	groups_cache = world.get_groups()
 	_detect_fire_effects()
 	_prune_selection()
@@ -822,7 +828,7 @@ func _on_key(key: Key) -> void:
 		KEY_F7: _on_toggle("Vehicles")
 		KEY_F12: _on_toggle("Civilians")
 		KEY_F8: _on_toggle("Topo")
-		KEY_F10: set_plan_mode((plan_mode + 1) % MapView.PLAN_COUNT)
+		KEY_F10: set_plan_mode((plan_mode + 1) % _plan_count())
 		KEY_F11: _on_toggle("OOB")
 		KEY_F5: quick_save()
 		KEY_F9: quick_load()
@@ -1022,7 +1028,7 @@ func _on_menu_action(name: String) -> void:
 		"help": hud.toggle_help()
 		"credits": hud.toggle_credits()
 		"legend": hud.toggle_legend()
-		"plan_next": set_plan_mode((plan_mode + 1) % MapView.PLAN_COUNT)
+		"plan_next": set_plan_mode((plan_mode + 1) % _plan_count())
 		"briefing": hud.show_banner(briefing_text, 10.0)
 		"centre":
 			if not selected.is_empty():
@@ -1828,8 +1834,13 @@ func _slope_text(info: Dictionary) -> String:
 
 ## Shows a planning mode (MapView.PLAN_*; 0 = off). Line of sight looks from the point set
 ## with "Look from here", else from the selected unit, else from the HQ.
+## The planning modes on offer: the sphere of influence only in the test scenario.
+func _plan_count() -> int:
+	return MapView.PLAN_COUNT if world != null and world.get_scenario() == 2 else MapView.PLAN_INFLUENCE
+
+
 func set_plan_mode(mode: int) -> void:
-	plan_mode = clampi(mode, 0, MapView.PLAN_COUNT - 1)
+	plan_mode = clampi(mode, 0, _plan_count() - 1)
 	if plan_mode == MapView.PLAN_SIGHT and world.get_hex_info(sight_from).is_empty():
 		var id: int = selected[0] if not selected.is_empty() else 0   # unit 0: the company HQ
 		sight_from = world.get_unit_info(id).get("hex", world.world_to_hex(camera.position))
@@ -1838,8 +1849,24 @@ func set_plan_mode(mode: int) -> void:
 	map_view.set_plan_mode(plan_mode)
 	if plan_mode == MapView.PLAN_SIGHT:
 		_update_sight()
+	elif plan_mode == MapView.PLAN_INFLUENCE:
+		_update_influence_view()
 	else:
 		_show_plan_panel()
+
+
+## The sphere of influence tint, rebuilt every quarter hour of game time while it is shown.
+func _update_influence_view() -> void:
+	if plan_mode != MapView.PLAN_INFLUENCE:
+		return
+	influence_view = world.get_influence_view()
+	influence_built_at = int(world.get_time_minutes())
+	if influence_view.has("image"):
+		map_view.set_sight(influence_view)
+	else:   # nothing under influence: an empty box
+		var img := Image.create(1, 1, false, Image.FORMAT_RGBA8)
+		map_view.set_sight({"image": img, "origin": Vector2i(-10, -10), "size": Vector2i.ONE, "outside": Color(0, 0, 0, 0)})
+	_show_plan_panel()
 
 
 ## Line of sight from `hex` (right-click > Look from here).
@@ -1858,7 +1885,7 @@ func _update_sight() -> void:
 
 func _show_plan_panel() -> void:
 	var names: Array = []
-	for i in MapView.PLAN_COUNT:
+	for i in _plan_count():
 		names.append(world.get_plan_mode_name(i))
 	var info := ""
 	if plan_mode == MapView.PLAN_SIGHT and not sight_view.is_empty():
@@ -1868,6 +1895,12 @@ func _show_plan_panel() -> void:
 		var total := maxi(1, int(sight_view["total"]))
 		info = "From hex %d,%d (%s, %d m), eye %d m: %d of %d hexes within 12 km seen (%d%%)." % [sight_from.x, sight_from.y,
 			where, int(hi.get("elevation", 0)), int(hud.PLAN_EYES[sight_eye_index][0]), seen, total, roundi(100.0 * seen / total)]
+	elif plan_mode == MapView.PLAN_INFLUENCE:
+		var ob: Dictionary = world.get_objectives()
+		info = "Sphere of influence: %.0f km² (%.0f held, %.0f watched%s) · %s points." % [float(ob.get("influence_km2", 0.0)),
+			float(ob.get("influence_held_km2", 0.0)), float(ob.get("influence_watched_km2", 0.0)),
+			(", %.0f contested" % float(ob["influence_contested_km2"])) if float(ob.get("influence_contested_km2", 0.0)) >= 0.5 else "",
+			hud._thousands(int(float(ob.get("influence_points", 0.0))))]
 	hud.show_plan(plan_mode, names, world.get_plan_key(plan_mode) if plan_mode != 0 else [], info, sight_eye_index)
 
 
@@ -1896,6 +1929,17 @@ func _plan_text(info: Dictionary, hex: Vector2i) -> String:
 				return "beyond 12 km of the point"
 			var v: int = (sight_view["mask"] as PackedByteArray)[l.y * sz.x + l.x]
 			return ["beyond 12 km of the point", "dead ground from the point", "seen from the point"][v]
+		MapView.PLAN_INFLUENCE:
+			if not influence_view.has("mask"):
+				return "outside your sphere of influence"
+			var o2: Vector2i = influence_view["origin"]
+			var sz2: Vector2i = influence_view["size"]
+			var l2 := hex - o2
+			if l2.x < 0 or l2.y < 0 or l2.x >= sz2.x or l2.y >= sz2.y:
+				return "outside your sphere of influence"
+			var k: int = (influence_view["mask"] as PackedByteArray)[l2.y * sz2.x + l2.x]
+			return ["outside your sphere of influence", "influence: held (a unit of yours was here in the last day)",
+				"influence: watched (in sight of your units in the last 12 hours)", "contested: an enemy you can see is next to it"][k]
 	return ""
 
 
@@ -3694,6 +3738,20 @@ func _run_test_scenario_shots() -> void:
 		if more != null:
 			more.popup(Rect2i(hud.order_popup.position + Vector2i(hud.order_popup.size.x - 4, hud.order_popup.size.y - 150), Vector2i.ZERO)))
 	hud.order_popup.hide()
+	# The sphere of influence half a day on, with a recon section pushed out 6 km east.
+	var hq_hex: Vector2i = world.get_unit_info(0)["hex"]
+	world.sandbox_place(0, 3, hq_hex + Vector2i(12, -2))
+	selected = []
+	var until := int(world.get_time_minutes()) + 6 * 60
+	while int(world.get_time_minutes()) < until:
+		world.advance(mini(30, until - int(world.get_time_minutes())), 5000.0)
+	_poll_events()
+	set_plan_mode(MapView.PLAN_INFLUENCE)
+	var ob: Dictionary = world.get_objectives()
+	print("Autotest (test scenario): at %s influence %.1f km2 (%.1f held, %.1f watched), %.0f points; status: %s" % [world.get_time_string(),
+		float(ob.get("influence_km2", 0.0)), float(ob.get("influence_held_km2", 0.0)), float(ob.get("influence_watched_km2", 0.0)),
+		float(ob.get("influence_points", 0.0)), hud.objective_label.text.substr(0, 90)])
+	await _shot("62_test_scenario_influence", hq + Vector2(2500, -300), 0.03)
 	print("Autotest (test scenario): done")
 	get_tree().quit()
 

@@ -1,6 +1,7 @@
 #include "murks/sim.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <cctype>
 #include <cstdarg>
 #include <chrono>
@@ -338,6 +339,9 @@ void World::setup_scenario(int extra_groups, int kind) {
     clock_started_ = false;
     civilians.clear();
     civ_next_id_ = 0;
+    infl_been_.clear();
+    infl_seen_.clear();
+    influence_points = influence_km2 = influence_km2_day = 0;
     active_towns_.clear();
     danger_.clear();
     incidents_.clear();
@@ -397,11 +401,17 @@ void World::setup_scenario(int extra_groups, int kind) {
         sandbox = true; // no victory or defeat: the company is too small for the contract's rule
         push_event(EV_INFO, -1, false,
                    fmt("Test scenario: Company Murks at %s with its HQ, a tank platoon, a mech platoon and an "
-                       "engineer platoon. There is no enemy on the map and no victory or defeat: place hostiles "
-                       "(or anything else) with the sandbox tools.",
+                       "engineer platoon. Build a sphere of influence: every hour you score a point for each km\u00b2 "
+                       "your units have been on in the last day or had in sight in the last 12 hours (recon sees "
+                       "farthest). There is no enemy on the map and no victory or defeat: place hostiles (or "
+                       "anything else) with the sandbox tools.",
                        S[player_home].name.c_str()));
         rebuild_buckets();
         update_zones();
+        // The ground the company stands on and watches at the start (nothing scored yet).
+        influence_mark_been();
+        influence_mark_seen();
+        influence_km2 = influence_km2_day = influence_count().km2();
         return;
     }
     spawn(0, SIDE_PLAYER, U_HQ, "Murks HQ", "UAZ-469, R-145 radio", home, taken);
@@ -3181,6 +3191,7 @@ void World::tick() {
     update_standoff();
     if (hostile_ai) update_ai();
     if (time_min % 60 == 0) update_logistics();
+    update_influence();
     if (time_min % 5 == 0 && !sandbox) check_outcome();
 
     double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
@@ -4754,7 +4765,7 @@ bool World::set_start_time(int day, int hour) {
 // ------------------------------------------------------------------------------------
 
 namespace {
-constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'I'}; // v18: fire plans; v17: no-fire areas, danger close; v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
+constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'K'}; // v20: sphere of influence (test scenario; v19, officers, is on its own branch); v18: fire plans; v17: no-fire areas, danger close; v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
 
 struct SaveWriter {
     std::vector<uint8_t> b;
@@ -4966,6 +4977,14 @@ std::vector<uint8_t> World::save_state() const {
         for (const auto &h : fp.targets) w.pod(h);
         w.pod(fp.cycles); w.pod(fp.at); w.pod(fp.fired_at);
     }
+    // v20: the sphere of influence, in hex order so equal states save to equal bytes.
+    w.pod(influence_points); w.pod(influence_km2); w.pod(influence_km2_day);
+    for (const auto *m : {&infl_been_, &infl_seen_}) {
+        std::vector<std::pair<int, int64_t>> v(m->begin(), m->end());
+        std::sort(v.begin(), v.end());
+        w.pod((uint32_t)v.size());
+        for (const auto &kv : v) { w.pod((int32_t)kv.first); w.pod(kv.second); }
+    }
     return w.b;
 }
 
@@ -5081,6 +5100,23 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
         for (auto &h : fp.targets) r.pod(h);
         r.pod(fp.cycles); r.pod(fp.at); r.pod(fp.fired_at);
     }
+    double infl_pts = 0, infl_km2 = 0, infl_km2_day = 0;
+    r.pod(infl_pts); r.pod(infl_km2); r.pod(infl_km2_day);
+    std::unordered_map<int, int64_t> infl[2];
+    const int64_t n_hexes = (int64_t)map.cols() * map.rows();
+    for (auto &m : infl) {
+        uint32_t n = 0;
+        r.pod(n);
+        if (!r.ok || n > (uint32_t)n_hexes) return fail("save is truncated or corrupt");
+        m.reserve(n);
+        for (uint32_t k = 0; k < n; ++k) {
+            int32_t idx = -1;
+            int64_t t = 0;
+            r.pod(idx); r.pod(t);
+            if (!r.ok || idx < 0 || idx >= n_hexes) return fail("save is truncated or corrupt");
+            m[idx] = t;
+        }
+    }
     for (const auto &fp : fps) {
         if (fp.pool < 1 || fp.pool > FS_POOLS) return fail("save is corrupt");
         for (const auto &h : fp.targets)
@@ -5180,6 +5216,11 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     fire_requests = std::move(frs);
     next_fire_plan = next_fp;
     fire_plans = std::move(fps);
+    influence_points = infl_pts;
+    influence_km2 = infl_km2;
+    influence_km2_day = infl_km2_day;
+    infl_been_ = std::move(infl[0]);
+    infl_seen_ = std::move(infl[1]);
     used_diesel_l_ = used_l;
     used_ammo_t_ = used_t;
     formations = std::move(fs);
@@ -5215,6 +5256,108 @@ void World::visible_hexes(int unit_id, std::vector<HexCoord> &out) const {
             if (!map.in_bounds(h) || hex_distance(h, u.pos) > r) continue;
             if (line_of_sight(u.pos, h, 3.0f, 2.5f)) out.push_back(h);
         }
+    }
+}
+
+// ------------------------------------------------------------------------------------
+// Sphere of influence (the test scenario)
+// ------------------------------------------------------------------------------------
+
+static bool influences(const Unit &u) { return u.alive && u.side == SIDE_PLAYER && !u.embarked && !u.removed; }
+
+// Every minute: each unit of the company holds its hex and the six around it.
+void World::influence_mark_been() {
+    for (const auto &u : units) {
+        if (!influences(u)) continue;
+        for (int dr = -INFLUENCE_REACH; dr <= INFLUENCE_REACH; ++dr)
+            for (int dc = -INFLUENCE_REACH - 1; dc <= INFLUENCE_REACH + 1; ++dc) {
+                const HexCoord h{u.pos.col + dc, u.pos.row + dr};
+                if (!map.in_bounds(h) || hex_distance(h, u.pos) > INFLUENCE_REACH || map.at(h).terrain == T_WATER) continue;
+                infl_been_[map.index(h)] = time_min;
+            }
+    }
+}
+
+// Every INFLUENCE_LOOK_MIN: what the company's units have in sight, by the spotting model.
+void World::influence_mark_seen() {
+    std::vector<HexCoord> seen;
+    for (const auto &u : units) {
+        if (!influences(u)) continue;
+        visible_hexes(u.id, seen);
+        for (const HexCoord &h : seen)
+            if (map.at(h).terrain != T_WATER) infl_seen_[map.index(h)] = time_min;
+    }
+}
+
+std::vector<int> World::influence_contested() const {
+    std::vector<int> out;
+    for (const auto &e : units) {
+        if (!e.alive || e.side == SIDE_PLAYER || e.embarked || !seen_by(e, SIDE_PLAYER)) continue;
+        for (int dr = -1; dr <= 1; ++dr)
+            for (int dc = -2; dc <= 2; ++dc) {
+                const HexCoord h{e.pos.col + dc, e.pos.row + dr};
+                if (map.in_bounds(h) && hex_distance(h, e.pos) <= 1) out.push_back(map.index(h));
+            }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+int World::influence_at(int idx) const {
+    if (!influence_on()) return INF_NONE;
+    auto b = infl_been_.find(idx);
+    const bool held = b != infl_been_.end() && time_min - b->second < INFLUENCE_BEEN_MIN;
+    auto s = infl_seen_.find(idx);
+    const bool watched = s != infl_seen_.end() && time_min - s->second < INFLUENCE_SEEN_MIN;
+    if (!held && !watched) return INF_NONE;
+    const std::vector<int> c = influence_contested();
+    if (std::binary_search(c.begin(), c.end(), idx)) return INF_CONTESTED;
+    return held ? INF_HELD : INF_WATCHED;
+}
+
+InfluenceCount World::influence_count() const {
+    InfluenceCount n;
+    if (!influence_on()) return n;
+    const std::vector<int> c = influence_contested();
+    auto contested = [&](int idx) { return std::binary_search(c.begin(), c.end(), idx); };
+    for (const auto &kv : infl_been_) {
+        if (time_min - kv.second >= INFLUENCE_BEEN_MIN) continue;
+        if (contested(kv.first)) ++n.contested;
+        else ++n.held;
+    }
+    for (const auto &kv : infl_seen_) {
+        if (time_min - kv.second >= INFLUENCE_SEEN_MIN) continue;
+        auto b = infl_been_.find(kv.first);
+        if (b != infl_been_.end() && time_min - b->second < INFLUENCE_BEEN_MIN) continue; // held already
+        if (contested(kv.first)) ++n.contested;
+        else ++n.watched;
+    }
+    return n;
+}
+
+void World::update_influence() {
+    if (!influence_on()) return;
+    influence_mark_been();
+    if (time_min % INFLUENCE_LOOK_MIN == 0) influence_mark_seen();
+    if (time_min % 60 != 0) return;
+    // On the hour: drop what has gone stale, count, score.
+    for (auto it = infl_been_.begin(); it != infl_been_.end();)
+        it = time_min - it->second >= INFLUENCE_BEEN_MIN ? infl_been_.erase(it) : std::next(it);
+    for (auto it = infl_seen_.begin(); it != infl_seen_.end();)
+        it = time_min - it->second >= INFLUENCE_SEEN_MIN ? infl_seen_.erase(it) : std::next(it);
+    const InfluenceCount n = influence_count();
+    influence_km2 = n.km2();
+    influence_points += influence_km2;
+    if (time_min % 1440 == 6 * 60) {
+        const double change = influence_km2 - influence_km2_day;
+        push_event(EV_INFO, -1, false,
+                   fmt("Sphere of influence at 06:00: %.0f km\u00b2 (%.0f held, %.0f watched%s), %s%.0f km\u00b2 since yesterday; "
+                       "%.0f points so far.",
+                       influence_km2, n.held * HEX_KM2, n.watched * HEX_KM2,
+                       n.contested ? fmt(", %.0f contested", n.contested * HEX_KM2).c_str() : "",
+                       change >= 0 ? "+" : "", change, influence_points));
+        influence_km2_day = influence_km2;
     }
 }
 

@@ -82,6 +82,7 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("build_plan_image", "mode"), &MurksWorld::build_plan_image);
     ClassDB::bind_method(D_METHOD("get_plan_key", "mode"), &MurksWorld::get_plan_key);
     ClassDB::bind_method(D_METHOD("get_plan_mode_name", "mode"), &MurksWorld::get_plan_mode_name);
+    ClassDB::bind_method(D_METHOD("get_influence_view"), &MurksWorld::get_influence_view);
     ClassDB::bind_method(D_METHOD("get_viewshed", "hex", "eye_m"), &MurksWorld::get_viewshed);
     ClassDB::bind_method(D_METHOD("get_route_estimate", "from", "to", "mobility", "mode"), &MurksWorld::get_route_estimate);
     ClassDB::bind_method(D_METHOD("get_profile", "points", "eye_m"), &MurksWorld::get_profile);
@@ -404,6 +405,37 @@ String MurksWorld::get_plan_mode_name(int mode) const {
 
 // Line of sight from a hex at an eye height to 12 km, as the rules check it (target 2.5 m).
 // {origin: Vector2i, size: Vector2i, image: Image (RGBA8 tint per hex), seen: int, total: int}
+// The sphere of influence: a box of hexes round it with one tint each (as get_viewshed, but
+// nothing outside the box), and a mask per hex (InfluenceKind) for the status bar.
+Dictionary MurksWorld::get_influence_view() const {
+    Dictionary d;
+    if (!generated_) return d;
+    murks::Viewshed vs;
+    murks::influence_view(world_, vs);
+    d["held_km2"] = world_.influence_count().held * murks::HEX_KM2;
+    d["watched_km2"] = world_.influence_count().watched * murks::HEX_KM2;
+    d["time"] = (int64_t)world_.time_min;
+    if (vs.w <= 0 || vs.h <= 0) return d;
+    PackedByteArray bytes;
+    bytes.resize((int64_t)vs.rgba.size());
+    std::memcpy(bytes.ptrw(), vs.rgba.data(), vs.rgba.size());
+    d["origin"] = Vector2i(vs.origin.col, vs.origin.row);
+    d["size"] = Vector2i(vs.w, vs.h);
+    d["image"] = Image::create_from_data(vs.w, vs.h, false, Image::FORMAT_RGBA8, bytes);
+    PackedByteArray mask;
+    mask.resize((int64_t)vs.w * vs.h);
+    const uint32_t held_t = murks::influence_tint(murks::INF_HELD), watched_t = murks::influence_tint(murks::INF_WATCHED),
+                   cont_t = murks::influence_tint(murks::INF_CONTESTED);
+    for (int64_t i = 0; i < (int64_t)vs.w * vs.h; ++i) {
+        const uint8_t *px = &vs.rgba[(size_t)i * 4];
+        const uint32_t t = px[0] | (px[1] << 8) | (px[2] << 16) | ((uint32_t)px[3] << 24);
+        mask.set(i, t == held_t ? murks::INF_HELD : t == watched_t ? murks::INF_WATCHED : t == cont_t ? murks::INF_CONTESTED : 0);
+    }
+    d["mask"] = mask;
+    d["outside"] = Color(0, 0, 0, 0);
+    return d;
+}
+
 Dictionary MurksWorld::get_viewshed(Vector2i hex, float eye_m) const {
     Dictionary d;
     murks::HexCoord from{hex.x, hex.y};
@@ -815,6 +847,15 @@ Dictionary MurksWorld::get_objectives() const {
     // Three-way: the second hunter, Kessler's Free Corps.
     d["three_way"] = world_.scenario == murks::SC_THREE_WAY;
     d["test"] = world_.scenario == murks::SC_TEST; // the test scenario (small company, empty map)
+    if (world_.influence_on()) {
+        // The sphere of influence: now, at the last hourly count, and the score.
+        const murks::InfluenceCount ic = world_.influence_count();
+        d["influence_km2"] = ic.km2();
+        d["influence_held_km2"] = ic.held * murks::HEX_KM2;
+        d["influence_watched_km2"] = ic.watched * murks::HEX_KM2;
+        d["influence_contested_km2"] = ic.contested * murks::HEX_KM2;
+        d["influence_points"] = world_.influence_points;
+    }
     const std::vector<int> hunters = world_.hunter_formations();
     const int rf = hunters.size() > 1 ? hunters[1] : -1;
     d["rival_name"] = rf >= 0 ? to_gd(world_.formations[rf].name) : String();

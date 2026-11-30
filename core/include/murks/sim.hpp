@@ -369,6 +369,23 @@ constexpr int MILITIA_MAX_SQUADS = 6;
 // wrecks it. At a garage (within GARAGE_REACH, halted, out of the fight) requested
 // reinforcements join as at the trains; at a depot units resupply from the depot's stores as
 // at the trains, and supply routes can carry to it. Times are estimates.
+// Sphere of influence (the test scenario): a land hex is under the company's direct influence
+// while a unit of its own has been in it or next to it (INFLUENCE_REACH) within
+// INFLUENCE_BEEN_MIN ("held"), or its units have had it in sight within INFLUENCE_SEEN_MIN
+// ("watched": each unit's spotting range and line of sight, so recon sees farthest; taken every
+// INFLUENCE_LOOK_MIN). A hex next to an enemy unit the company can see counts for nobody
+// ("contested"). Every hour the company scores a point for each km2 under its influence.
+// Windows are first estimates.
+constexpr int INFLUENCE_BEEN_MIN = 24 * 60;
+constexpr int INFLUENCE_SEEN_MIN = 12 * 60;
+constexpr int INFLUENCE_REACH = 1;   // hexes: its own hex and the six around, about 500 m
+constexpr int INFLUENCE_LOOK_MIN = 15;
+constexpr double HEX_KM2 = 0.21650635; // a 500 m hex: sqrt(3)/2 x 0.5 km x 0.5 km
+enum InfluenceKind { INF_NONE = 0, INF_HELD, INF_WATCHED, INF_CONTESTED };
+struct InfluenceCount {
+    int held = 0, watched = 0, contested = 0; // land hexes
+    double km2() const { return (held + watched) * HEX_KM2; }
+};
 constexpr int ENGINEER_MILITIA_SQUADS = 2;
 constexpr int ENGINEER_TRAIN_MIN = 1440;
 constexpr int ENGINEER_BUILD_MIN = 1440;
@@ -959,6 +976,18 @@ public:
     bool set_start_time(int day, int hour);
     int sandbox_hostile_formation() const; // -1 until a hostile is placed
 
+    // Sphere of influence (see INFLUENCE_*): kept in the test scenario only.
+    bool influence_on() const { return scenario == SC_TEST; }
+    InfluenceCount influence_count() const;  // now
+    int influence_at(int idx) const;         // InfluenceKind of a hex now
+    std::vector<int> influence_contested() const; // sorted hex indices next to an enemy the company sees
+    // Every hex of the record, fresh or not (index -> minute); pruned hourly.
+    const std::unordered_map<int, int64_t> &influence_been() const { return infl_been_; }
+    const std::unordered_map<int, int64_t> &influence_seen() const { return infl_seen_; }
+    double influence_points = 0;  // km2-hours scored so far
+    double influence_km2 = 0;     // at the last hourly count
+    double influence_km2_day = 0; // at the last 06:00 report
+
     double days_of_food() const;
 
     // Civilians (MRK-34).
@@ -1009,6 +1038,10 @@ public:
     int player_home = -1; // settlement index
 
 private:
+    std::unordered_map<int, int64_t> infl_been_, infl_seen_; // hex index -> last minute held / watched
+    void influence_mark_been();
+    void influence_mark_seen();
+    void update_influence();                   // every minute; scores on the hour, reports at 06:00
     void attach_map();
     void label_land_regions();
     void rebuild_buckets();

@@ -114,6 +114,7 @@ public:
     Array get_plan_key(int mode) const;
     String get_plan_mode_name(int mode) const;
     Dictionary get_viewshed(Vector2i hex, float eye_m) const;
+    Dictionary get_influence_view() const; // the sphere of influence tint (test scenario)
     // Planning tools (MRK-26).
     Dictionary get_route_estimate(Vector2i from, Vector2i to, int mobility, int mode);
     Dictionary get_profile(PackedVector2Array points, float eye_m) const;

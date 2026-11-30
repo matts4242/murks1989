@@ -27,6 +27,7 @@ enum PlanMode : int {
     PLAN_COVER,
     PLAN_SLOPE,
     PLAN_SIGHT,
+    PLAN_INFLUENCE, // the sphere of influence (test scenario): a local box like PLAN_SIGHT
     PLAN_COUNT
 };
 
@@ -65,6 +66,12 @@ void viewshed(const World &w, HexCoord from, float eye_m, float target_m, int ra
 
 // Tints of the line-of-sight mode, shared with the shader (outside the box = out of range).
 uint32_t sight_tint(int kind); // 0 seen, 1 dead ground, 2 out of range
+
+// The sphere of influence as a box of hexes round everything under it (World::influence_at),
+// one RGBA8 tint per hex; outside the box nothing. `seen` = held + watched hexes, `total` = all
+// influenced including contested. An empty box (w = h = 0) when there is none.
+uint32_t influence_tint(int kind); // InfluenceKind
+void influence_view(const World &w, Viewshed &out);
 
 // --- Planning tools (MRK-26) ---
 

@@ -3357,7 +3357,12 @@ func set_objectives(obj: Dictionary) -> void:
 		else:
 			hq_text = "lost: orders slow, no resupply"
 	if obj.get("sandbox", false):
-		objective_label.text = ("[b]Test scenario[/b] (sandbox):" if obj.get("test", false) else "[b]Sandbox:[/b]") + " no victory or defeat · hostile AI %s   ·   HQ [color=%s]%s[/color]   ·   kills %d, lost %d" % [
+		var lead := "[b]Sandbox:[/b]"
+		if obj.get("test", false):
+			# The test scenario's score: the sphere of influence now and the points so far.
+			lead = "[b]Test scenario:[/b] sphere of influence [color=#8cc8ff]%.0f km²[/color] · [b]%s points[/b] ·" % [
+				float(obj.get("influence_km2", 0.0)), _thousands(int(float(obj.get("influence_points", 0.0))))]
+		objective_label.text = lead + " no victory or defeat · hostile AI %s   ·   HQ [color=%s]%s[/color]   ·   kills %d, lost %d" % [
 			"on" if obj.get("hostile_ai", true) else "[color=#ffc040]off[/color]", "#7fe07f" if hq_ok else "#ff6050", hq_text,
 			int(obj.get("kills", 0)), int(obj.get("losses", 0))]
 		return
