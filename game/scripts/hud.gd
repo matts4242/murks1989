@@ -1036,6 +1036,30 @@ func _fill_route_menu(pm: PopupMenu) -> void:
 
 
 ## The holding panel: what the place is, its stores and people, militia, routes; actions below.
+## The seat of the company (its home town): the stage it has reached, what that gives, and what
+## the next stage still needs.
+func _seat_text(hd: Dictionary) -> String:
+	var stage := int(hd["seat"])
+	var t := "\n[b]Seat of the company:[/b] [color=#ffd98a]%s[/color]\n" % String(hd["seat_name"]).capitalize()
+	match stage:
+		1:
+			t += "[color=#b8c0a8]The company is quartered here.[/color]\n"
+		2:
+			t += "[color=#b8c0a8]%s[/color]\n" % ("The HQ is at its command post: orders through it are a fifth quicker and its radios reach half as far again." \
+				if hd.get("seat_cp_here", false) else "The command post stands; its help is to be had while the HQ is here.")
+		3:
+			t += "[color=#b8c0a8]Company base: units halted in the town or within 1 km of it rest and draw supplies half as fast again. The command post stands.[/color]\n"
+	var next: Array = hd.get("seat_next", [])
+	if not next.is_empty():
+		t += "For a %s:\n" % ("command post" if stage == 1 else "company base")
+		for n in next:
+			if n["done"]:
+				t += "  [color=#8fd18f]%s: done[/color]\n" % String(n["text"])
+			else:
+				t += "  %s: [color=#e0b060]not yet[/color]\n" % String(n["text"]) if stage == 2 else "  %s\n" % String(n["text"])
+	return t
+
+
 func show_holding(hd: Dictionary, routes: Array, own_holdings: Array) -> void:
 	hold = hd
 	hold_targets = own_holdings
@@ -1070,6 +1094,8 @@ func show_holding(hd: Dictionary, routes: Array, own_holdings: Array) -> void:
 	levy_menu.visible = not hd.get("built", false)
 	route_menu.visible = true
 	t += _bar("Loyalty", float(hd["loyalty"]))
+	if hd.has("seat") and int(hd["seat"]) > 0:
+		t += _seat_text(hd)
 	if hd.get("contested", false):
 		t += "[color=#ff6b4a]Enemy alone in the place for %d min: taken at 120[/color]\n" % int(hd.get("contested_minutes", 0))
 	t += "\n[b]Stores[/b]   diesel %s L · ammo %.1f t · food %s kg · cash %s DM\n" % [

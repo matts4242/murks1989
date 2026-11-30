@@ -111,6 +111,9 @@ target_link_libraries(test_scenario_test PRIVATE murks_core)
 # The war diary: opening and daily entries, notes, losses, the town, save/load. build/diary_test
 add_executable(diary_test tests/diary_test.cpp)
 target_link_libraries(diary_test PRIVATE murks_core)
+# The seat of the company: billet, command post, company base. build/seat_test
+add_executable(seat_test tests/seat_test.cpp)
+target_link_libraries(seat_test PRIVATE murks_core)
 
 # Weather: visibility, wet ground, ten days of weather, save/load. build/weather_test
 add_executable(weather_test tests/weather_test.cpp)

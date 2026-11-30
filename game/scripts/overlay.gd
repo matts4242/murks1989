@@ -1016,6 +1016,9 @@ func _draw_holdings(xf: Transform2D, zoom: float, view: Rect2) -> void:
 			draw_circle(top + Vector2(-s * 0.22, 0), s * 0.14, Color("#ff6b4a"))
 		if own and s >= 20.0:
 			var tag := "%d%%" % int(hd.get("loyalty", 0.0))
+			# The seat of the company, once it is more than a billet: CP or BASE before the loyalty.
+			if int(hd.get("seat", 0)) >= 2:
+				tag = ("CP  " if int(hd["seat"]) == 2 else "BASE  ") + tag
 			var ms := int(hd.get("militia_squads", 0))
 			if ms > 0:
 				tag += "  M%d" % ms

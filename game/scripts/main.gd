@@ -3456,6 +3456,10 @@ func _run_uitest() -> void:
 	selected_holding = home_id
 	await _frames(3)
 	check.call(hud.engineers_button.visible, "the home town's panel has Train engineers")
+	var seat_hd: Dictionary = world.get_holding(home_id)
+	check.call(hud.holding_text.text.contains("Seat of the company:") and seat_hd.has("seat") and
+		hud.holding_text.text.contains(String(seat_hd["seat_name"]).capitalize()),
+		"the home town's panel shows the seat of the company (%s)" % String(seat_hd.get("seat_name", "?")))
 	_on_command("holding_engineers_%d" % home_id)
 	check.call(hud.toast.text.begins_with("Engineer course started") or hud.toast.text.begins_with("No engineer course"),
 		"Train engineers starts a course or says why not: \"%s\"" % hud.toast.text)
@@ -3778,6 +3782,13 @@ func _run_test_scenario_shots() -> void:
 	hud.toggle_diary(world.get_diary())
 	await _shot("63_test_scenario_diary", hq, 0.05)
 	hud.toggle_diary(world.get_diary())
+	# The seat of the company: the HQ's command post in the town, and what a company base needs.
+	selected = []
+	selected_holding = 0
+	_refresh_snapshot()
+	print("Autotest (test scenario): seat %s" % String(world.get_holding(0).get("seat_name", "?")))
+	await _shot("64_test_scenario_seat", hq, 0.06)
+	selected_holding = -1
 	print("Autotest (test scenario): done (%d diary entries)" % world.get_diary_count())
 	get_tree().quit()
 

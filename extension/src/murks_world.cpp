@@ -11,6 +11,7 @@
 #include <godot_cpp/variant/packed_int32_array.hpp>
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 using namespace godot;
@@ -1615,6 +1616,39 @@ Dictionary MurksWorld::get_holding(int hid) const {
                                                              : "Independent";
     d["own"] = own;
     d["location"] = to_gd(world_.place_name(h.pos));
+    if (hid == 0) {
+        // The seat of the company: its stage and what the next one needs.
+        d["seat"] = (int)world_.seat_stage;
+        d["seat_name"] = murks::seat_stage_name(world_.seat_stage);
+        const murks::SeatNeeds n = world_.seat_needs();
+        Array next;
+        auto need = [&next](const char *text, bool done) {
+            Dictionary x;
+            x["text"] = text;
+            x["done"] = done;
+            next.push_back(x);
+        };
+        if (world_.seat_stage == murks::SEAT_BILLET) {
+            char line[160];
+            if (n.hq_here)
+                std::snprintf(line, sizeof line, "The HQ halted in the town: setting up, %d h %02d min to go", n.cp_left / 60, n.cp_left % 60);
+            else
+                std::snprintf(line, sizeof line, "%s", n.hq ? "The HQ halted in the town for 6 hours (masts, wire, map room)"
+                                                          : "An HQ: the company has none");
+            Dictionary x;
+            x["text"] = to_gd(line);
+            x["done"] = false;
+            next.push_back(x);
+        } else if (world_.seat_stage == murks::SEAT_CP) {
+            need("A supply depot of our own within 3 km", n.depot);
+            need("A field garage of our own within 3 km", n.garage);
+            need("A militia squad of the town's own", n.militia);
+            need("Loyalty 60: people who stand with us", n.loyalty);
+        }
+        d["seat_next"] = next;
+        d["seat_cp_here"] = world_.hq_of(murks::SIDE_PLAYER) >= 0 &&
+                            world_.at_command_post(world_.units[world_.hq_of(murks::SIDE_PLAYER)]);
+    }
     // Garrison: own militia exactly; others' when seen.
     int militia = 0;
     bool militia_seen = false;

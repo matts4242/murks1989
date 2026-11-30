@@ -369,6 +369,36 @@ constexpr int MILITIA_MAX_SQUADS = 6;
 // wrecks it. At a garage (within GARAGE_REACH, halted, out of the fight) requested
 // reinforcements join as at the trains; at a depot units resupply from the depot's stores as
 // at the trains, and supply routes can carry to it. Times are estimates.
+// The seat of the company: its home town (holdings[0]) grows in stages as the company settles
+// in. Values are first estimates.
+//   SEAT_BILLET  the company holds the town and is quartered there.
+//   SEAT_CP      command post: the HQ, halted in the town for CP_SETUP_MIN without a break, has
+//                put up its masts, laid wire and opened its map room. While the HQ is there, orders
+//                through it take CP_DELAY_FACTOR of the time (staff, maps and wire to hand) and its
+//                net reaches CP_RADIO_FACTOR as far (the R-145's mast antenna). Lost with the HQ.
+//   SEAT_BASE    company base: the command post, plus a supply depot and a field garage of the
+//                company's own within BASE_REACH of the town, a militia squad of the town's own,
+//                and loyalty BASE_LOYALTY (kept down to BASE_LOYALTY_KEEP). Units halted at the base
+//                (the town and BASE_REST_REACH round it) recover morale and readiness and draw
+//                supplies BASE_REST_FACTOR as fast.
+// SEAT_NONE while the town is in other hands. update_seat checks every 5 minutes.
+enum SeatStage : uint8_t { SEAT_NONE = 0, SEAT_BILLET, SEAT_CP, SEAT_BASE };
+constexpr int CP_SETUP_MIN = 6 * 60;
+constexpr float CP_DELAY_FACTOR = 0.8f;
+constexpr float CP_RADIO_FACTOR = 1.5f;
+constexpr int BASE_REACH = 6;       // hexes from the town's centre: 3 km
+constexpr int BASE_REST_REACH = 2;  // hexes beyond the town's edge: 1 km
+constexpr float BASE_LOYALTY = 60.0f, BASE_LOYALTY_KEEP = 50.0f;
+constexpr float BASE_REST_FACTOR = 1.5f;
+const char *seat_stage_name(int stage); // "billet", "command post", "company base"
+// What the next stage needs, for the holding panel and the diary.
+struct SeatNeeds {
+    bool held = false;               // the town is the company's
+    bool hq = false, hq_here = false; // an HQ alive; halted in the town
+    int cp_left = 0;                 // minutes of the command post's setting up still to go
+    bool depot = false, garage = false, militia = false, loyalty = false;
+};
+
 // Sphere of influence (the test scenario): a land hex is under the company's direct influence
 // while a unit of its own has been in it or next to it (INFLUENCE_REACH) within
 // INFLUENCE_BEEN_MIN ("held"), or its units have had it in sight within INFLUENCE_SEEN_MIN
@@ -991,6 +1021,14 @@ public:
     // Day 14..20 (April 1989) and hour 0..23; only in the sandbox and before the clock moves.
     bool set_start_time(int day, int hour);
     int sandbox_hostile_formation() const; // -1 until a hostile is placed
+
+    // The seat of the company (see SeatStage).
+    uint8_t seat_stage = SEAT_BILLET;
+    int64_t cp_since = -1;               // the HQ halted in the town since (setting up), -1 not
+    SeatNeeds seat_needs() const;
+    bool at_command_post(const Unit &hq) const; // an HQ of the company's, halted at its command post
+    bool in_base(const Unit &u) const;          // halted at the company base
+    void update_seat();
 
     // War diary (see DiaryEntry): oldest first. diary_note adds a line about something that
     // happened to the entry being gathered for the next 06:00.
