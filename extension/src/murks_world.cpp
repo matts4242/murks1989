@@ -814,6 +814,7 @@ Dictionary MurksWorld::get_objectives() const {
     d["enemy_start"] = sf >= 0 ? world_.formations[sf].start_combat : 0;
     // Three-way: the second hunter, Kessler's Free Corps.
     d["three_way"] = world_.scenario == murks::SC_THREE_WAY;
+    d["test"] = world_.scenario == murks::SC_TEST; // the test scenario (small company, empty map)
     const std::vector<int> hunters = world_.hunter_formations();
     const int rf = hunters.size() > 1 ? hunters[1] : -1;
     d["rival_name"] = rf >= 0 ? to_gd(world_.formations[rf].name) : String();

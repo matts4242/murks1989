@@ -344,8 +344,9 @@ void World::setup_scenario(int extra_groups, int kind) {
     town_country_.clear();
     civ_hex_count_.clear();
     civ_rng_.reseed(rng_.state() ^ 0x5EEDC1u); // read, not drawn: the military dice stay as they were
-    scenario = kind == SC_THREE_WAY ? SC_THREE_WAY : SC_CONTRACT;
+    scenario = kind == SC_THREE_WAY ? SC_THREE_WAY : kind == SC_TEST ? SC_TEST : SC_CONTRACT;
     const bool three_way = scenario == SC_THREE_WAY;
+    const bool test = scenario == SC_TEST;
     rng_.reseed(seed * 31ull + 7);
     // The weather's own dice (the random model, outside the real 1989 reports).
     wx_rng_.reseed(seed * 131ull + 0xA11CEull);
@@ -380,6 +381,29 @@ void World::setup_scenario(int extra_groups, int kind) {
     set_weather_station(nearest_weather_station(map, hex_center(home)));
     formations.push_back({"Company Murks", SIDE_PLAYER, player_home, false, 0, {}});
     std::vector<int> taken;
+    if (test) {
+        // The test scenario: a small company and an empty map, with the sandbox tools to add the
+        // rest. The engineers stand off the town's centre hex, so they can build at once.
+        spawn(0, SIDE_PLAYER, U_HQ, "Murks HQ", "UAZ-469, R-145 radio", home, taken);
+        spawn(0, SIDE_PLAYER, U_TANK, "1st Tank", "4x T-55A", {home.col + 3, home.row}, taken);
+        spawn(0, SIDE_PLAYER, U_MECH, "1st Mech", "3x BMP-1", {home.col + 2, home.row - 2}, taken);
+        spawn(0, SIDE_PLAYER, U_ENGINEER, "1st Engineers", "2x GAZ-66, tools, explosives", {home.col - 2, home.row + 1}, taken);
+        for (int i = 0, n = (int)units.size(); i < n; ++i)
+            if (units[i].type == U_MECH) add_dismounts(i);
+        for (auto &u : units)
+            if (u.side == SIDE_PLAYER && u.carrier < 0) stock.personnel += unit_type_info(u.type).crew;
+        formations[0].start_combat = effective_combat_units(0);
+        setup_holdings();
+        sandbox = true; // no victory or defeat: the company is too small for the contract's rule
+        push_event(EV_INFO, -1, false,
+                   fmt("Test scenario: Company Murks at %s with its HQ, a tank platoon, a mech platoon and an "
+                       "engineer platoon. There is no enemy on the map and no victory or defeat: place hostiles "
+                       "(or anything else) with the sandbox tools.",
+                       S[player_home].name.c_str()));
+        rebuild_buckets();
+        update_zones();
+        return;
+    }
     spawn(0, SIDE_PLAYER, U_HQ, "Murks HQ", "UAZ-469, R-145 radio", home, taken);
     spawn(0, SIDE_PLAYER, U_TANK, "1st Tank", "4x T-55A", {home.col + 3, home.row}, taken);
     spawn(0, SIDE_PLAYER, U_TANK, "2nd Tank", "4x T-55A", {home.col + 3, home.row + 2}, taken);

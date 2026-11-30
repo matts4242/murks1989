@@ -34,7 +34,10 @@ enum Side : int8_t { SIDE_PLAYER = 0, SIDE_HOSTILE = 1, SIDE_RIVAL = 2, SIDE_COU
 //   SC_CONTRACT  - the contract: Company Murks against the 7th Guards Remnant.
 //   SC_THREE_WAY - 1v1v1: the company, the 7th Guards Remnant and Kessler's Free Corps, each at
 //                  war with the other two. The company wins once both of the others are broken.
-enum ScenarioKind : uint8_t { SC_CONTRACT = 0, SC_THREE_WAY, SC_COUNT };
+//   SC_TEST      - for testing: the company's HQ, one tank, one mech and one engineer platoon at
+//                  the home town, no enemy on the map, and the sandbox on (no victory or defeat;
+//                  place hostiles or anything else with the sandbox tools).
+enum ScenarioKind : uint8_t { SC_CONTRACT = 0, SC_THREE_WAY, SC_TEST, SC_COUNT };
 // O_DISMOUNT and O_MOUNT only travel as pending orders; they never become a unit's current order.
 enum OrderKind : uint8_t { O_HOLD = 0, O_MOVE, O_RETREAT, O_REGROUP, O_REST, O_DISMOUNT, O_MOUNT, O_REJOIN };
 // How a unit moves (Flashpoint-style move orders).

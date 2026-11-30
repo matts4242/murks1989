@@ -46,7 +46,7 @@ var route_team := -1          # the team, when the plan is for a team
 var route_preview := {}       # {hex, path, minutes}: from the last waypoint to the cursor
 static var skip_title := false     # New game from the menus: reload straight into play, past the title screen
 static var sandbox_mode := false   # Sandbox (MRK-31): New game from its pause menu starts a fresh sandbox
-static var scenario_kind := 0      # 0 the contract, 1 the three-way (1v1v1); New game keeps it
+static var scenario_kind := 0      # 0 the contract, 1 the three-way (1v1v1), 2 the test scenario; New game keeps it
 var sbx_side := 0                  # sandbox Place tool: 0 own, 1 hostile
 var sbx_kind := 0                  # World::SandboxKind
 var sbx_tool := ""                 # "", "place" or "delete": what a left-click on the map does
@@ -125,6 +125,10 @@ func _ready() -> void:
 			views_dir = a.substr(8)
 		elif a == "--three-way":
 			scenario_kind = 1
+		elif a == "--test-scenario":
+			scenario_kind = 2  # straight into it, sandbox tools on (with --autotest=: its screenshots)
+			skip_title = true
+			sandbox_mode = true
 
 	camera = Camera2D.new()
 	add_child(camera)
@@ -211,7 +215,10 @@ func _start_world() -> void:
 	_refresh_oob()
 	set_speed(0)
 	var obj: Dictionary = world.get_objectives()
-	if obj.get("three_way", false):
+	if obj.get("test", false):
+		briefing_text = ("Test scenario. Company Murks is at %s with its HQ, a tank platoon, a mech platoon and an engineer platoon. " +
+			"There is no enemy on the map and no victory or defeat: place hostiles, or anything else, with the sandbox tools.") % obj.get("home", _home_name())
+	elif obj.get("three_way", false):
 		briefing_text = ("Three-way. Company Murks is billeted at %s. The %s is coming from the east and %s from %s, " +
 			"and they are at war with each other as much as with you.\nOutlast them both, and guard the HQ: without it " +
 			"orders crawl and supplies slow to half.") % [obj.get("home", _home_name()), obj.get("enemy_name", "enemy"),
@@ -225,6 +232,8 @@ func _start_world() -> void:
 		_run_views()
 	elif autotest_dir != "" and scenario_kind == 1:
 		_run_three_way_shots()
+	elif autotest_dir != "" and scenario_kind == 2:
+		_run_test_scenario_shots()
 	elif autotest_dir != "":
 		_run_autotest()
 	elif uitest:
@@ -262,8 +271,9 @@ func _begin_sandbox() -> void:
 	hud.hide_title()
 	_refresh_sandbox_panel()
 	_check_outcome()
-	hud.show_banner("Sandbox: no victory or defeat. Ins places a unit (pick side and type in the panel), Del deletes the selection, " +
-		"Shift+Del arms click-to-delete. Set the start time before the clock moves; Space starts it.", 10.0)
+	hud.show_banner((briefing_text + "\n" if world.get_scenario() == 2 else "") +
+		"Sandbox: no victory or defeat. Ins places a unit (pick side and type in the panel), Del deletes the selection, " +
+		"Shift+Del arms click-to-delete. Set the start time before the clock moves; Space starts it.", 12.0 if world.get_scenario() == 2 else 10.0)
 
 
 func _refresh_sandbox_panel() -> void:
@@ -949,6 +959,15 @@ func _on_menu_action(name: String) -> void:
 				get_tree().reload_current_scene()
 			else:
 				_begin_sandbox()
+		"test_scenario":
+			if world.get_scenario() == 2:
+				_begin_sandbox()
+			else:
+				# A fresh world set up for the test scenario, straight into it with the sandbox tools.
+				scenario_kind = 2
+				skip_title = true
+				sandbox_mode = true
+				get_tree().reload_current_scene()
 		"three_way":
 			if world.get_scenario() == 1:
 				sandbox_mode = false
@@ -3056,6 +3075,8 @@ func _run_uitest() -> void:
 	check.call(not hud.sandbox_panel.visible, "no sandbox panel in the contract")
 	check.call(not hud.title_three_way.disabled and world.get_scenario() == 0 and
 		not bool(world.get_objectives().get("three_way", true)), "title screen: Three-way available; this game is the contract")
+	check.call(not hud.title_test.disabled and hud.title_test.text == "Test scenario" and hud.title_test.tooltip_text.contains("engineer") and
+		not bool(world.get_objectives().get("test", true)), "title screen: Test scenario available (HQ, tank, mech, engineers)")
 	_push_key(KEY_INSERT)
 	await _frames(1)
 	check.call(sbx_tool == "", "Ins does nothing outside the sandbox")
@@ -3643,6 +3664,37 @@ func _run_three_way_shots() -> void:
 	await _shot("50_three_way_contact", centre if found else hq, 0.06)
 	await _shot("51_three_way_theater", centre if found else hq, 0.025)
 	print("Autotest (three-way): done (%s)" % ("both in sight" if found else "never both in sight"))
+	get_tree().quit()
+
+
+## --test-scenario --autotest=<dir>: the test scenario's start, and its engineers' order menu.
+func _run_test_scenario_shots() -> void:
+	print("Autotest (test scenario): writing screenshots to ", autotest_dir)
+	DirAccess.make_dir_recursive_absolute(autotest_dir)
+	auto_pause = false
+	_begin_sandbox()
+	var hq: Vector2 = world.hex_to_world(world.get_unit_info(0)["hex"])
+	await _shot("60_test_scenario_start", hq, 0.07)
+	var eng := -1
+	var uid := 0
+	while true:
+		var ui: Dictionary = world.get_unit_info(uid)
+		if ui.is_empty():
+			break
+		if ui.get("engineer", false):
+			eng = uid
+		uid += 1
+	selected = [eng]
+	_update_orders_state()
+	var at: Vector2 = world.hex_to_world(world.get_unit_info(eng)["hex"])
+	menu_world_pos = at
+	await _shot("61_test_scenario_engineers", at, 0.07, func() -> void:
+		_open_order_menu(get_viewport_rect().size * Vector2(0.56, 0.2))
+		var more := _submenu_of(hud.order_popup, "More orders")
+		if more != null:
+			more.popup(Rect2i(hud.order_popup.position + Vector2i(hud.order_popup.size.x - 4, hud.order_popup.size.y - 150), Vector2i.ZERO)))
+	hud.order_popup.hide()
+	print("Autotest (test scenario): done")
 	get_tree().quit()
 
 

@@ -105,6 +105,7 @@ var sbx_reveal: CheckBox
 var title_new_game: Button
 var title_campaign: Button
 var title_three_way: Button
+var title_test: Button
 var title_sandbox: Button
 var oob_tree: Tree
 var oob_foot: Label
@@ -2697,6 +2698,9 @@ func _build_title_screen() -> void:
 	title_three_way = _menu_button("Three-way (1v1v1)", "three_way",
 		"Company Murks, the 7th Guards Remnant and Kessler's Free Corps on one map, each at war with\nthe other two. You win once both of them are broken, by your hand or each other's.")
 	buttons.add_child(title_three_way)
+	title_test = _menu_button("Test scenario", "test_scenario",
+		"For testing: Company Murks's HQ, one tank, one mech and one engineer platoon at the home town,\nno enemy on the map, and the sandbox tools on (no victory or defeat). Place hostiles yourself.")
+	buttons.add_child(title_test)
 	title_continue = _menu_button("Continue from quick save", "continue", "Load the quick save (F5 saves during play).")
 	buttons.add_child(title_continue)
 	buttons.add_child(_menu_button("Controls", "help"))
@@ -3353,7 +3357,7 @@ func set_objectives(obj: Dictionary) -> void:
 		else:
 			hq_text = "lost: orders slow, no resupply"
 	if obj.get("sandbox", false):
-		objective_label.text = "[b]Sandbox:[/b] no victory or defeat · hostile AI %s   ·   HQ [color=%s]%s[/color]   ·   kills %d, lost %d" % [
+		objective_label.text = ("[b]Test scenario[/b] (sandbox):" if obj.get("test", false) else "[b]Sandbox:[/b]") + " no victory or defeat · hostile AI %s   ·   HQ [color=%s]%s[/color]   ·   kills %d, lost %d" % [
 			"on" if obj.get("hostile_ai", true) else "[color=#ffc040]off[/color]", "#7fe07f" if hq_ok else "#ff6050", hq_text,
 			int(obj.get("kills", 0)), int(obj.get("losses", 0))]
 		return

@@ -105,6 +105,9 @@ target_link_libraries(mixed_terrain_test PRIVATE murks_core)
 # Engineers: trained from militia, garages and depots, wrecking, save/load. build/engineers_test
 add_executable(engineers_test tests/engineers_test.cpp)
 target_link_libraries(engineers_test PRIVATE murks_core)
+# The test scenario: HQ, tank, mech and engineers, no enemy, sandbox on, save/load. build/test_scenario_test
+add_executable(test_scenario_test tests/test_scenario_test.cpp)
+target_link_libraries(test_scenario_test PRIVATE murks_core)
 
 # Weather: visibility, wet ground, ten days of weather, save/load. build/weather_test
 add_executable(weather_test tests/weather_test.cpp)
