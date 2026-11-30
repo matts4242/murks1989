@@ -458,6 +458,25 @@ constexpr float FS_BLIND_ACCURACY = 0.4f; // hit chance of unobserved fire again
 // call fire that close to their own; the player may, and the rounds then suppress those troops
 // and, each fire cycle, knock out one of their elements with FS_FRIENDLY_FIRE_CHANCE (estimate).
 constexpr int DANGER_CLOSE_HEX = 1;
+// Registered targets: a target reference point has its firing data worked out beforehand, so a
+// mission on one is laid on in about 2 minutes (a shift, not a new mission), and fire on it
+// unobserved hits at FS_REGISTERED_ACCURACY of observed (estimate) instead of FS_BLIND_ACCURACY.
+constexpr float FS_REGISTERED_ACCURACY = 0.7f;
+constexpr int FS_PLAN_CYCLES = 2;       // fire cycles a fire plan puts on each target by default
+constexpr int MAX_FIRE_PLANS = 26;
+constexpr int MAX_PLAN_TARGETS = 12;
+// A fire plan: fires on target reference points, set up beforehand and fired on the player's
+// word (on call) or at a set time. Firing it is the player's direct order, so its calls need no
+// spotter; any guns of its pool take them, ahead of the units' own calls.
+struct FirePlan {
+    int id = 0;
+    std::string name;             // "Plan A"
+    uint8_t pool = 1;
+    std::vector<HexCoord> targets; // the TRPs' hexes when the plan was made
+    int cycles = FS_PLAN_CYCLES;   // per target
+    int64_t at = -1;               // fire at this minute, -1 on call
+    int64_t fired_at = -1;         // when it was last fired (-1 never)
+};
 constexpr float FS_FRIENDLY_FIRE_CHANCE = 0.05f;
 struct FireRequest {
     int id = 0;
@@ -474,6 +493,7 @@ struct FireRequest {
     int cycles_left = -1;     // fire cycles still to fire, -1 while the target is seen (automatic calls)
     int64_t spotted = 0;      // last minute a spotter had eyes on the target
     bool danger_close = false; // own troops within DANGER_CLOSE_HEX of the target (player calls only)
+    bool planned = false;      // from a fire plan: needs no spotter, taken by the pool's guns
 };
 
 // Suppression. One fire cycle at a unit adds (100 - s) x (1 - e^(-S / SUPP_S0)), where S sums
@@ -830,6 +850,18 @@ public:
     const FireRequest *fire_request(int id) const;
     // Can any gun of this pool reach the hex?
     bool pool_guns_reach(int side, int pool, HexCoord at) const;
+    // Fire plans.
+    std::vector<FirePlan> fire_plans;
+    int next_fire_plan = 1;
+    // A plan on these hexes (normally TRPs) for the guns of `pool`: on call (at < 0) or at minute
+    // `at`. Returns its id, or -1 with *why.
+    int create_fire_plan(const std::string &name, int pool, const std::vector<HexCoord> &targets, int cycles,
+                         int64_t at, std::string *why = nullptr);
+    // Fires a plan now: one planned call per target (skipping no-fire areas and own troops' hexes).
+    // Returns the calls made, -1 if no such plan.
+    int fire_fire_plan(int plan_id);
+    bool delete_fire_plan(int plan_id);
+    bool at_trp(int side, HexCoord h) const; // a target reference point of the side's in this hex
     // Inside one of the side's no-fire areas (only the player marks them)?
     bool in_no_fire_area(int side, HexCoord h) const;
     // Distance in hexes to the nearest unit of `side` within `radius` of h, or -1.

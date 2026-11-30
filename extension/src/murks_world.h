@@ -141,6 +141,11 @@ public:
     bool prioritise_fire_request(int request_id);
     void set_fs_pool(int id, int pool);
     Array get_fire_requests() const;                     // the company's calls for fire
+    // Fire plans: targets are hexes (TRPs); at_min -1 = on call. {id, why}
+    Dictionary create_fire_plan(String name, int pool, Array targets, int cycles, int at_min);
+    int fire_fire_plan(int plan_id);
+    bool delete_fire_plan(int plan_id);
+    Array get_fire_plans() const;
     bool player_in_hot_zone() const;
     bool player_in_contact() const;
     Dictionary get_objectives() const;

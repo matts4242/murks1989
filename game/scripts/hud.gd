@@ -18,7 +18,8 @@ signal command(name: String)        # orders: panel, Orders menu, right-click me
 signal menu_action(name: String)    # game level: start, continue, new_game, title, quit, save, load, resume, ...
 signal event_clicked(pos: Vector2)
 signal end_choice(choice: String)    # end screen: continue / load / restart / quit
-signal fscc_action(meta: String)     # FSCC panel links: "unit_<id>", "at_<request>", "prio_<request>", "cancel_<request>"
+signal fscc_action(meta: String)     # FSCC panel links: "unit_<id>", "at_<request>", "prio_<request>", "cancel_<request>", "newplan", "planfire_<id>", "plandel_<id>"
+signal plan_create(spec: Dictionary) # New fire plan dialog: {name, trps: [marking index], pool, cycles, at: "HH:MM" or ""}
 signal oob_pick(id: int, how: String) # order of battle row: "select", "add", "command" (double-click), "company"
 
 const TEXT := Color(0.92, 0.92, 0.86)
@@ -116,6 +117,13 @@ const PLAN_EYES := [[2.0, "2 m: on foot"], [3.0, "3 m: vehicle (as the rules)"],
 var ruler_panel: PanelContainer
 var fscc_panel: PanelContainer
 var fscc_text: RichTextLabel
+var plan_dialog: Control
+var plan_name: LineEdit
+var plan_trps: VBoxContainer
+var plan_pool: OptionButton
+var plan_cycles: SpinBox
+var plan_when: OptionButton
+var plan_time: LineEdit
 var ruler_title: Label
 var ruler_line: Label
 var ruler_refs: Label
@@ -243,6 +251,7 @@ func _ready() -> void:
 	_build_oob_panel()
 	_build_ruler_panel()
 	_build_fscc_panel()
+	_build_plan_dialog()
 	_build_sandbox_panel()
 	_build_status()
 	_build_situation()
@@ -2088,9 +2097,90 @@ func _build_fscc_panel() -> void:
 	col.add_child(fscc_text)
 
 
+## The New fire plan dialog: a name, the TRPs to fire on, the pool, fire cycles per target, and
+## on call or at a time.
+func _build_plan_dialog() -> void:
+	var body := VBoxContainer.new()
+	body.add_theme_constant_override("separation", 8)
+	body.custom_minimum_size = Vector2(460, 0)
+	var row := HBoxContainer.new()
+	row.add_child(_label("Name", 14, MUTED))
+	plan_name = LineEdit.new()
+	plan_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(plan_name)
+	body.add_child(row)
+	body.add_child(_label("Targets: target reference points (Shift+T marks one)", 14, MUTED))
+	plan_trps = VBoxContainer.new()
+	body.add_child(plan_trps)
+	var opts := HBoxContainer.new()
+	opts.add_theme_constant_override("separation", 10)
+	opts.add_child(_label("Pool", 14, MUTED))
+	plan_pool = OptionButton.new()
+	for i in range(1, 4):
+		plan_pool.add_item("Pool %d" % i)
+	opts.add_child(plan_pool)
+	opts.add_child(_label("Cycles each", 14, MUTED))
+	plan_cycles = SpinBox.new()
+	plan_cycles.min_value = 1
+	plan_cycles.max_value = 6
+	plan_cycles.value = 2
+	opts.add_child(plan_cycles)
+	body.add_child(opts)
+	var when := HBoxContainer.new()
+	when.add_theme_constant_override("separation", 10)
+	when.add_child(_label("Fire", 14, MUTED))
+	plan_when = OptionButton.new()
+	plan_when.add_item("On call (Fire now in the panel)")
+	plan_when.add_item("At a time")
+	when.add_child(plan_when)
+	plan_time = LineEdit.new()
+	plan_time.placeholder_text = "HH:MM"
+	plan_time.custom_minimum_size.x = 70
+	when.add_child(plan_time)
+	plan_when.item_selected.connect(func(i: int) -> void: plan_time.editable = i == 1)
+	body.add_child(when)
+	var hint := _label("The guns of the pool fire on each TRP when the plan is fired: no spotter needed, "
+		+ "laid on in about 2 minutes (registered targets), 70% of observed accuracy unobserved.", 12, MUTED)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	body.add_child(hint)
+	var create := _button("Create plan")
+	create.pressed.connect(_on_plan_create)
+	body.add_child(create)
+	plan_dialog = _build_dialog("New fire plan", body)
+
+
+## Opens the New fire plan dialog with the TRPs on the map (`trps`: [{i, name}]).
+func open_plan_dialog(trps: Array, default_name: String) -> void:
+	for c in plan_trps.get_children():
+		c.queue_free()
+	if trps.is_empty():
+		plan_trps.add_child(_label("No TRPs on the map yet: mark some with Shift+T.", 13, Color("#ff9a7a")))
+	for t in trps:
+		var cb := CheckBox.new()
+		cb.text = String(t["name"])
+		cb.set_meta("i", int(t["i"]))
+		cb.button_pressed = true
+		plan_trps.add_child(cb)
+	plan_name.text = default_name
+	plan_when.select(0)
+	plan_time.editable = false
+	plan_time.text = ""
+	plan_dialog.visible = true
+
+
+func _on_plan_create() -> void:
+	var picked := []
+	for c in plan_trps.get_children():
+		if c is CheckBox and (c as CheckBox).button_pressed:
+			picked.append(int(c.get_meta("i")))
+	plan_create.emit({"name": plan_name.text.strip_edges(), "trps": picked, "pool": plan_pool.selected + 1,
+		"cycles": int(plan_cycles.value), "at": plan_time.text.strip_edges() if plan_when.selected == 1 else ""})
+
+
 ## Fills the FSCC panel. `guns`: [{id, name, pool, elems, elems_max, ammo, range_km, state}];
-## `calls`: get_fire_requests(). Rebuilt only when the text changes, so links stay clickable.
-func set_fscc(guns: Array, calls: Array) -> void:
+## `calls`: get_fire_requests(); `plans`: get_fire_plans(). Rebuilt only when the text changes,
+## so links stay clickable.
+func set_fscc(guns: Array, calls: Array, plans: Array = [], now_min: int = 0) -> void:
 	if fscc_panel == null or not fscc_panel.visible:
 		return
 	var t := "[b]Guns[/b]\n"
@@ -2119,6 +2209,20 @@ func set_fscc(guns: Array, calls: Array) -> void:
 		if not q["player"]:
 			t += "[url=prio_%d][color=#ffcc66]Priority[/color][/url]  " % int(q["id"])
 		t += "[url=cancel_%d][color=#ff8a7a]Cancel[/color][/url]\n" % int(q["id"])
+	t += "\n[b]Fire plans[/b]  [url=newplan][color=#ffcc66]New fire plan…[/color][/url]\n"
+	if plans.is_empty():
+		t += "[color=#9a9a90]None. Mark target reference points (Shift+T), then make a plan on them.[/color]\n"
+	for fp in plans:
+		var names: Array = fp["target_names"]
+		var shown := ", ".join(PackedStringArray(names.slice(0, 3))) + (", …" if names.size() > 3 else "")
+		var at := int(fp["at"])
+		var when := "on call" if at < 0 else "at %02d:%02d" % [(at % 1440) / 60, at % 60]
+		var fired := int(fp["fired_at"])
+		if fired >= 0:
+			when += " · fired %02d:%02d" % [(fired % 1440) / 60, fired % 60]
+		t += "[color=#ffb347]%s[/color]  [color=#9a9a90]P%d · %d target%s (%s) · %d cycles · %s[/color]\n   [url=planfire_%d][color=#ff8a5a]Fire now[/color][/url]  [url=plandel_%d][color=#ff8a7a]Delete[/color][/url]\n" % [
+			String(fp["name"]), int(fp["pool"]), names.size(), "" if names.size() == 1 else "s", shown, int(fp["cycles"]), when,
+			int(fp["id"]), int(fp["id"])]
 	t += "\n[color=#9a9a90]● your calls, taken first · ○ units' own calls[/color]"
 	if fscc_text.text != t:
 		fscc_text.text = t
@@ -2648,7 +2752,7 @@ func hide_pause() -> void:
 
 ## Title screen or pause menu up: the map takes no input.
 func is_modal() -> bool:
-	return title_screen.visible or pause_screen.visible or ask_panel.visible
+	return title_screen.visible or pause_screen.visible or ask_panel.visible or (plan_dialog != null and plan_dialog.visible)
 
 
 ## A centred dialog with a title, a body and a Close button. Not modal: it sits over everything.
@@ -2771,6 +2875,9 @@ func toggle_legend() -> void:
 func close_dialog() -> bool:
 	if ask_panel.visible:
 		_ask_done(false)
+		return true
+	if plan_dialog != null and plan_dialog.visible:
+		plan_dialog.visible = false
 		return true
 	if help_panel.visible or credits_panel.visible or legend_panel.visible:
 		help_panel.visible = false
