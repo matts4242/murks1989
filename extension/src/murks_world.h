@@ -139,6 +139,7 @@ public:
     Dictionary order_blind_fire(int id, Vector2i hex);   // {id, why}
     bool cancel_fire_request(int request_id);
     bool prioritise_fire_request(int request_id);
+    bool order_insist(int id);                           // officers: carry out the order as given
     void set_fs_pool(int id, int pool);
     Array get_fire_requests() const;                     // the company's calls for fire
     // Fire plans: targets are hexes (TRPs); at_min -1 = on call. {id, why}

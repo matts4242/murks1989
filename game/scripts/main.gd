@@ -735,6 +735,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			# once; otherwise the order menu opens.
 			if mb.shift_pressed and not _own_selected().is_empty():
 				_add_waypoint(_screen_to_world(mb.position))
+			elif mb.ctrl_pressed and not _own_selected().is_empty():
+				# Ctrl+right-click: the armed move (or a hasty move), insisted on.
+				_order_move_to(_screen_to_world(mb.position))
+				_insist_selected()
 			elif move_mode >= 0 and not _own_selected().is_empty():
 				_order_move_to(_screen_to_world(mb.position))
 			else:
@@ -1532,6 +1536,8 @@ func _on_command(name: String) -> void:
 		for id in _own_selected():
 			world.set_fs_pool(id, pool)
 		hud.show_toast("Fire support pool %d: calls for fire go there, and guns in it take only calls made there." % pool, 5.0)
+	elif name == "insist":
+		_insist_selected()
 	elif name == "reinforce":
 		var asked := 0
 		var shortest := 1 << 30
@@ -2382,6 +2388,29 @@ func _run_uitest() -> void:
 	check.call(not hud.fscc_panel.visible, "Shift+I closes it")
 	for q in world.get_fire_requests():
 		world.cancel_fire_request(int(q["id"]))
+	await _frames(2)
+
+	# Officers: the panel names the unit's officer; Ctrl+right-click sends a move insisted on, and
+	# More orders > Insist does the same for an order on its way.
+	selected = [rc]
+	_refresh_selection_panel()
+	await _frames(2)
+	var rc_info: Dictionary = world.get_unit_info(rc)
+	check.call(rc_info.has("officer") and hud.unit_text.text.contains(String(rc_info["officer"])),
+		"the unit panel names the officer (%s, %s)" % [rc_info.get("officer", "?"), rc_info.get("temperament", "?")])
+	var ev := InputEventMouseButton.new()
+	ev.button_index = MOUSE_BUTTON_RIGHT
+	ev.ctrl_pressed = true
+	ev.position = xf * world.hex_to_world(rc_hex + Vector2i(3, 0))
+	ev.global_position = ev.position
+	ev.pressed = true
+	get_viewport().push_input(ev)
+	var up := ev.duplicate() as InputEventMouseButton
+	up.pressed = false
+	get_viewport().push_input(up)
+	await _frames(3)
+	check.call(bool(world.get_unit_info(rc).get("insist", false)), "Ctrl+right-click sends a move insisted on")
+	world.order_hold(rc)
 	await _frames(2)
 
 	# Right-click a hex with the whole company selected: the order menu opens; pick Road march here.
@@ -3903,6 +3932,18 @@ func _shot_fire(name: String, zoom: float) -> void:
 
 
 ## `before_capture`, if given, runs once the view has settled (e.g. to open a menu).
+## Insist (officers): the selection's orders under way or on their way are carried out as given.
+func _insist_selected() -> void:
+	var n := 0
+	for id in _own_selected():
+		if world.order_insist(id):
+			n += 1
+	if n > 0:
+		hud.show_toast("Insisted: %d officer%s carry out the orders as given (morale -5, their trust falls)." % [n, "" if n == 1 else "s"], 5.0)
+	else:
+		hud.show_toast("Nothing to insist on: give an order first (Ctrl+right-click sends a move insisted on).", 4.0)
+
+
 ## The FSCC panel's lists: every own gun unit and its state, and the company's calls for fire.
 func _refresh_fscc() -> void:
 	if not hud.fscc_panel.visible:

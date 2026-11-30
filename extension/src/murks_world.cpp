@@ -105,6 +105,7 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("order_blind_fire", "id", "hex"), &MurksWorld::order_blind_fire);
     ClassDB::bind_method(D_METHOD("cancel_fire_request", "request_id"), &MurksWorld::cancel_fire_request);
     ClassDB::bind_method(D_METHOD("prioritise_fire_request", "request_id"), &MurksWorld::prioritise_fire_request);
+    ClassDB::bind_method(D_METHOD("order_insist", "id"), &MurksWorld::order_insist);
     ClassDB::bind_method(D_METHOD("set_fs_pool", "id", "pool"), &MurksWorld::set_fs_pool);
     ClassDB::bind_method(D_METHOD("get_fire_requests"), &MurksWorld::get_fire_requests);
     ClassDB::bind_method(D_METHOD("create_fire_plan", "name", "pool", "targets", "cycles", "at_min"), &MurksWorld::create_fire_plan);
@@ -691,6 +692,8 @@ bool MurksWorld::cancel_fire_request(int request_id) {
     return world_.cancel_fire_request(request_id);
 }
 
+bool MurksWorld::order_insist(int id) { return own_unit(world_, id) && world_.order_insist(id); }
+
 bool MurksWorld::prioritise_fire_request(int request_id) {
     const murks::FireRequest *r = world_.fire_request(request_id);
     if (!r || r->side != murks::SIDE_PLAYER) return false;
@@ -1077,6 +1080,17 @@ Dictionary MurksWorld::get_unit_info(int id) const {
     d["mode_name"] = kModes[u.mode];
     d["roe"] = (int)u.roe;
     d["fs_pool"] = (int)u.fs_pool;
+    if (own && u.temperament != murks::OT_NONE) {
+        d["officer"] = String::utf8(u.officer.c_str());
+        d["temperament"] = String(murks::temperament_name(world_.effective_temperament(u)));
+        d["officer_temperament"] = String(murks::temperament_name(u.temperament));
+        d["experience"] = u.experience;
+        d["trust"] = u.trust;
+        d["officer_alive"] = u.officer_alive;
+        d["officer_back_in_min"] = u.officer_alive ? (int64_t)-1 : (int64_t)std::max<int64_t>(0, u.officer_replaced_at - world_.time_min);
+        d["insist"] = u.insist || u.pending.insist;
+        d["gone_to_ground"] = u.gone_to_ground;
+    }
     d["moving"] = u.moving();
     d["roe_name"] = kRoe[u.roe];
     d["break_contact"] = (int)u.brk;

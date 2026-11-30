@@ -149,6 +149,7 @@ struct PendingOrder {
     MoveMode mode = MV_HASTY;
     std::vector<Waypoint> route; // O_MOVE: the waypoints, in order (one for a plain move)
     bool adjust = false;         // an adjustment of the route in progress (see ADJUST_*)
+    bool insist = false;         // the player insisted: carried out as given
 };
 
 // Rules of engagement and break-contact changes also travel down the chain of command.
@@ -163,6 +164,22 @@ struct PendingStance {
     int64_t activates_at = 0;
     uint8_t standoff = STANDOFF_DEFAULT;
 };
+
+// Officers: every unit is led by an officer who carries out the player's orders his own way
+// and keeps his unit alive. His temperament sets how readily he bends an order: he routes round
+// known enemy fire, stops short of a destination covered by an enemy he judges too strong,
+// goes to ground under heavy fire and breaks off a losing fight - a cautious officer sooner, a
+// bold one later. Experience (from action) speeds his orders and steadies his judgement. He can
+// be killed: a sergeant leads, cautious and slower, until a replacement comes a day later.
+// The player can Insist: the order is carried out as given, at a cost in morale and trust.
+enum Temperament : uint8_t { OT_BOLD = 0, OT_STEADY, OT_CAUTIOUS, OT_NONE = 255 };
+constexpr int OFFICER_REPLACE_MIN = 24 * 60;  // a new officer arrives a day after one is killed
+constexpr float INSIST_MORALE = 5.0f;          // what Insist costs the unit's morale
+constexpr float INSIST_TRUST = 10.0f;          // ... and the officer's trust in the player
+// The threat a hex is under, against the unit's own fighting power, at which an officer stops
+// short of it: bold 2.5, steady 1.2, cautious 0.6 (an assault x2; experience raises it up to x1.5).
+float officer_stop_ratio(int temperament);
+const char *temperament_name(int t); // "bold", "steady", "cautious"
 
 struct Unit {
     int id = 0;
@@ -203,6 +220,15 @@ struct Unit {
     int acquired = -1; // target this unit has acquired and is laid on (-1 none)
     uint8_t fs_pool = 1; // fire support pool (1..FS_POOLS): its calls for fire go there; guns take calls from it
     int fs_mission = -1; // guns: the fire request they are laid on (-1 none)
+    // The officer in command (see Temperament). OT_NONE: no officer modelled (tests' units).
+    std::string officer;           // "Lt. Jan Kowalski"
+    uint8_t temperament = OT_NONE;
+    float experience = 0;          // 0-100
+    float trust = 80;              // 0-100: falls each time the player insists
+    bool officer_alive = true;     // false: a sergeant leads until replacement_at
+    int64_t officer_replaced_at = -1;
+    bool insist = false;           // the order under way was insisted on: carried out as given
+    bool gone_to_ground = false;   // halted an advance under heavy fire (reported once)
     uint8_t standoff = STANDOFF_DEFAULT; // see STANDOFF_*
     int64_t standoff_next = 0;   // next stand-off check (every few minutes)
     int group = -1;              // team (Group index), -1 none
@@ -725,6 +751,15 @@ public:
     int standoff_hexes(const Unit &u) const;       // effective stand-off in hexes, 0 = stay and fight
     uint8_t default_standoff = 0;                  // company default stand-off (player side)
     int command_delay(const Unit &u) const;
+    // Officers.
+    void assign_officer(Unit &u);               // a name, rank, temperament and experience
+    int effective_temperament(const Unit &u) const; // a sergeant in charge is cautious
+    float danger_ratio(const Unit &u, HexCoord h) const; // known enemy fire on h against u's own power
+    bool officer_review(Unit &u);               // after a move is planned: stop short; true if it did
+    bool order_insist(int unit_id);             // Insist on the order under way or on its way
+    void update_officers();                     // hourly: experience, replacements
+    void officer_casualty(Unit &u, int lost, int before); // each element lost may be the officer's
+    void rebuild_danger();                      // every few minutes: known direct-fire coverage
     // Delay for an order of this kind (and, for a move, this mode) to a unit, with Flashpoint's
     // same-order and start-moving rules on top of command_delay. Route adjustments: route_delay.
     int order_delay(const Unit &u, OrderKind kind, MoveMode mode = MV_HASTY) const;
@@ -889,7 +924,7 @@ public:
     static constexpr float DIRECT_FIRE_WEIGHT = MURKS_DIRECT_FIRE_WEIGHT;
     bool reachable(HexCoord a, HexCoord b) const; // same connected piece of land
     const SimStats &stats() const { return stats_; }
-    void reseed_rng(uint64_t s) { rng_.reseed(s * 31ull + 7); wx_rng_.reseed(s * 131ull + 0xA11CEull); } // for tests and harnesses
+    void reseed_rng(uint64_t s) { rng_.reseed(s * 31ull + 7); wx_rng_.reseed(s * 131ull + 0xA11CEull); off_rng_.reseed(s * 977ull + 0x0FF1CEull); } // for tests and harnesses
 
     // Holdings. holding_at: the holding whose footprint holds the hex, -1 none. in_place: the
     // unit stands inside the holding's footprint.
@@ -1078,6 +1113,10 @@ private:
     // Civilians (MRK-34), in civilians.cpp.
     Rng civ_rng_;                           // their own dice: spawning never shifts the military rolls
     Rng wx_rng_;                            // the weather's own dice, for the same reason
+    Rng off_rng_;                           // officers' names and temperaments, for the same reason
+    std::vector<float> threat_[SIDE_COUNT]; // per hex: known enemy direct-fire power covering it
+    std::vector<int> threat_touched_[SIDE_COUNT]; // the hexes written last time, cleared next time
+    int64_t danger_built_ = -1000;
     int civ_next_id_ = 0;
     int civ_paths_this_tick_ = 0;
     std::vector<int> active_towns_;         // settlements within reach of the fighting, hourly
