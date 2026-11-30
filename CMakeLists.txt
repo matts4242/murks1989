@@ -108,6 +108,9 @@ target_link_libraries(engineers_test PRIVATE murks_core)
 # The test scenario: HQ, tank, mech and engineers, no enemy, sandbox on, save/load. build/test_scenario_test
 add_executable(test_scenario_test tests/test_scenario_test.cpp)
 target_link_libraries(test_scenario_test PRIVATE murks_core)
+# The war diary: opening and daily entries, notes, losses, the town, save/load. build/diary_test
+add_executable(diary_test tests/diary_test.cpp)
+target_link_libraries(diary_test PRIVATE murks_core)
 
 # Weather: visibility, wet ground, ten days of weather, save/load. build/weather_test
 add_executable(weather_test tests/weather_test.cpp)

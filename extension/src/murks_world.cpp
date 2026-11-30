@@ -83,6 +83,8 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_plan_key", "mode"), &MurksWorld::get_plan_key);
     ClassDB::bind_method(D_METHOD("get_plan_mode_name", "mode"), &MurksWorld::get_plan_mode_name);
     ClassDB::bind_method(D_METHOD("get_influence_view"), &MurksWorld::get_influence_view);
+    ClassDB::bind_method(D_METHOD("get_diary"), &MurksWorld::get_diary);
+    ClassDB::bind_method(D_METHOD("get_diary_count"), &MurksWorld::get_diary_count);
     ClassDB::bind_method(D_METHOD("get_viewshed", "hex", "eye_m"), &MurksWorld::get_viewshed);
     ClassDB::bind_method(D_METHOD("get_route_estimate", "from", "to", "mobility", "mode"), &MurksWorld::get_route_estimate);
     ClassDB::bind_method(D_METHOD("get_profile", "points", "eye_m"), &MurksWorld::get_profile);
@@ -405,6 +407,21 @@ String MurksWorld::get_plan_mode_name(int mode) const {
 
 // Line of sight from a hex at an eye height to 12 km, as the rules check it (target 2.5 m).
 // {origin: Vector2i, size: Vector2i, image: Image (RGBA8 tint per hex), seen: int, total: int}
+Array MurksWorld::get_diary() const {
+    Array out;
+    for (const auto &e : world_.diary) {
+        Dictionary d;
+        d["time"] = (int64_t)e.time;
+        d["title"] = to_gd(e.title);
+        d["time_string"] = to_gd(murks::World::time_string_at(e.time));
+        d["text"] = to_gd(e.text);
+        out.push_back(d);
+    }
+    return out;
+}
+
+int MurksWorld::get_diary_count() const { return (int)world_.diary.size(); }
+
 // The sphere of influence: a box of hexes round it with one tint each (as get_viewshed, but
 // nothing outside the box), and a mask per hex (InfluenceKind) for the status bar.
 Dictionary MurksWorld::get_influence_view() const {

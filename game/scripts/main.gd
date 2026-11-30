@@ -459,6 +459,8 @@ func _process(delta: float) -> void:
 		hud.refresh(world.get_time_string(), world.is_night(), stats, Engine.get_frames_per_second(),
 			"script %.1f ms · chunks %d" % [script_ms, map_view.chunks.size()])
 		_refresh_situation()
+		if hud.diary_panel.visible and world.get_diary_count() != hud.diary_count:
+			hud.set_diary(world.get_diary())   # a new entry while the diary is open
 		hud.set_speed(speed_index, eff != speed_index)
 		_refresh_selection_panel()
 		_refresh_oob()
@@ -775,6 +777,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		_update_route_preview()
 	elif event is InputEventKey and event.pressed and not event.echo:
 		var ke := event as InputEventKey
+		if ke.shift_pressed and ke.keycode == KEY_D:
+			hud.toggle_diary(world.get_diary())   # the war diary
+			return
 		if ke.shift_pressed and tools.shift_key(ke.keycode):
 			return
 		if ke.shift_pressed and ke.keycode == KEY_DELETE:
@@ -1029,6 +1034,7 @@ func _on_menu_action(name: String) -> void:
 		"help": hud.toggle_help()
 		"credits": hud.toggle_credits()
 		"legend": hud.toggle_legend()
+		"diary": hud.toggle_diary(world.get_diary())
 		"plan_next": set_plan_mode((plan_mode + 1) % _plan_count())
 		"briefing": hud.show_banner(briefing_text, 10.0)
 		"centre":
@@ -1158,7 +1164,7 @@ func _keyboard_pan(delta: float) -> void:
 	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): dir.y -= 1
 	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): dir.y += 1
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): dir.x -= 1
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): dir.x += 1
+	if (Input.is_key_pressed(KEY_D) and not Input.is_key_pressed(KEY_SHIFT)) or Input.is_key_pressed(KEY_RIGHT): dir.x += 1   # Shift+D: the diary
 	if dir != Vector2.ZERO:
 		camera.position += dir.normalized() * 700.0 * delta / camera.zoom.x
 
@@ -3454,6 +3460,16 @@ func _run_uitest() -> void:
 	check.call(hud.toast.text.begins_with("Engineer course started") or hud.toast.text.begins_with("No engineer course"),
 		"Train engineers starts a course or says why not: \"%s\"" % hud.toast.text)
 	selected_holding = -1
+	# War diary: Shift+D opens it with the entries the HQ has written (the opening one at least,
+	# as the clock has moved), newest first; Esc closes it.
+	_push_shift_key(KEY_D)
+	await _frames(2)
+	check.call(hud.diary_panel.visible and world.get_diary_count() >= 1 and hud.diary_count == world.get_diary_count() and
+		hud.diary_text.text.contains("takes up its billet in"),
+		"Shift+D opens the war diary with its %d entr%s" % [world.get_diary_count(), "y" if world.get_diary_count() == 1 else "ies"])
+	_push_key(KEY_ESCAPE)
+	await _frames(2)
+	check.call(not hud.diary_panel.visible, "Esc closes the war diary")
 	print("UITEST done: %d passed, %d failed" % [res[0], res[1]])
 	get_tree().quit(1 if res[1] > 0 else 0)
 
@@ -3753,7 +3769,16 @@ func _run_test_scenario_shots() -> void:
 		float(ob.get("influence_km2", 0.0)), float(ob.get("influence_held_km2", 0.0)), float(ob.get("influence_watched_km2", 0.0)),
 		float(ob.get("influence_points", 0.0)), hud.objective_label.text.substr(0, 90)])
 	await _shot("62_test_scenario_influence", hq + Vector2(2500, -300), 0.03)
-	print("Autotest (test scenario): done")
+	# The war diary the next morning: the opening entry and Saturday's.
+	set_plan_mode(0)
+	var morning := int(world.get_time_minutes()) / 1440 * 1440 + 1440 + 6 * 60 + 5
+	while int(world.get_time_minutes()) < morning:
+		world.advance(mini(60, morning - int(world.get_time_minutes())), 5000.0)
+	_poll_events()
+	hud.toggle_diary(world.get_diary())
+	await _shot("63_test_scenario_diary", hq, 0.05)
+	hud.toggle_diary(world.get_diary())
+	print("Autotest (test scenario): done (%d diary entries)" % world.get_diary_count())
 	get_tree().quit()
 
 

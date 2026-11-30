@@ -228,6 +228,9 @@ var loading: Label
 var help_panel: Control
 var credits_panel: Control
 var legend_panel: Control
+var diary_panel: Control           # the war diary (Shift+D)
+var diary_text: RichTextLabel
+var diary_count := -1              # entries shown
 var title_screen: Control
 var title_brief: RichTextLabel
 var title_continue: Button
@@ -263,6 +266,7 @@ func _ready() -> void:
 	help_panel = _build_dialog("Controls", _controls_body())
 	credits_panel = _build_dialog("Map data credits", _credits_body())
 	legend_panel = _build_dialog("Map legend", _legend_body())
+	diary_panel = _build_dialog("War diary", _diary_body())
 	order_popup = _new_popup()
 	add_child(order_popup)
 	_build_ask()
@@ -548,6 +552,7 @@ func _fill_view(pm: PopupMenu) -> void:
 		for t in g[1]:
 			_add(sub, String(t[1]), "toggle", t[0], int(t[2]), true, 1 if toggle_state.get(t[0], false) else 0)
 	_add(pm, "Map legend", "menu", "legend", KEY_F4)
+	_add(pm, "War diary", "menu", "diary", KEY_MASK_SHIFT | KEY_D)
 	pm.add_separator("Panels")
 	_add(pm, "Order of battle", "toggle", "OOB", KEY_F11, true, 1 if toggle_state.get("OOB", false) else 0)
 	_add(pm, "More reports (10 instead of 3)", "local_log", "", 0, true, 1 if log_open else 0)
@@ -602,6 +607,7 @@ func _fill_help(pm: PopupMenu) -> void:
 	_add(pm, "Controls", "menu", "help", KEY_F1)
 	_add(pm, "Map legend", "menu", "legend", KEY_F4)
 	_add(pm, "Contract briefing", "menu", "briefing")
+	_add(pm, "War diary", "menu", "diary", KEY_MASK_SHIFT | KEY_D)
 	_add(pm, "Map data credits", "menu", "credits", KEY_F2)
 	var dbg := _submenu(pm, "Debug")
 	_add(dbg, "Simulation fidelity zones", "toggle", "Zones", KEY_Z, true, 1 if toggle_state.get("Zones", false) else 0)
@@ -2742,6 +2748,7 @@ func _build_pause_menu() -> void:
 	col.add_child(pause_load)
 	col.add_child(_menu_button("Controls", "help", "F1"))
 	col.add_child(_menu_button("Contract briefing", "briefing"))
+	col.add_child(_menu_button("War diary", "diary", "Shift+D: the company's daily record, written by the HQ at 06:00."))
 	col.add_child(_menu_button("Map data credits", "credits", "F2"))
 	col.add_child(HSeparator.new())
 	col.add_child(_menu_button("New game", "new_game", "Start the contract again from 14 April, 06:00."))
@@ -2820,6 +2827,7 @@ func _controls_body() -> Control:
 			["F10", "Planning map: going, cover, slope, line of sight (steps through)"],
 			["F11", "Order of battle panel: click a row to select, double-click for the whole command"],
 			["F8", "Topographic map: contour lines and heights"],
+			["Shift+D", "War diary: the company's daily record"],
 			["Esc", "Pause menu"]]]]
 	var cols := HBoxContainer.new()
 	cols.add_theme_constant_override("separation", 28)
@@ -2863,7 +2871,7 @@ func _credits_body() -> Control:
 ## The three dialogs share the middle of the screen: opening one closes the others.
 func _toggle_dialog(panel: Control) -> void:
 	var open := not panel.visible
-	for p in [help_panel, credits_panel, legend_panel]:
+	for p in [help_panel, credits_panel, legend_panel, diary_panel]:
 		(p as Control).visible = false
 	panel.visible = open
 
@@ -2880,6 +2888,43 @@ func toggle_legend() -> void:
 	_toggle_dialog(legend_panel)
 
 
+## The war diary: opens it (filled with `entries`, newest first) or closes it.
+func toggle_diary(entries: Array) -> void:
+	set_diary(entries)
+	_toggle_dialog(diary_panel)
+
+
+## Fills the war diary, newest entry first.
+func set_diary(entries: Array) -> void:
+	diary_count = entries.size()
+	if entries.is_empty():
+		diary_text.text = "[color=#a0a89a]Nothing written yet: the HQ opens the diary when the clock first moves, and writes in it every morning at 06:00 for the day before.[/color]"
+		return
+	var t := ""
+	for i in range(entries.size() - 1, -1, -1):
+		var e: Dictionary = entries[i]
+		var hm := String(e["time_string"]).substr(String(e["time_string"]).length() - 5)
+		t += "[font_size=19][color=#ffd98a]%s[/color][/font_size]  [color=#8a9288]%s[/color]\n" % [String(e["title"]), hm]
+		t += String(e["text"]).replace("[", "[lb]") + "\n\n"
+	diary_text.text = t
+
+
+func _diary_body() -> Control:
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(700, 560)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	diary_text = RichTextLabel.new()
+	diary_text.bbcode_enabled = true
+	diary_text.fit_content = true
+	diary_text.scroll_active = false
+	diary_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	diary_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	diary_text.add_theme_font_size_override("normal_font_size", 15)
+	diary_text.add_theme_color_override("default_color", Color(0.9, 0.9, 0.85))
+	scroll.add_child(diary_text)
+	return scroll
+
+
 ## Closes the name dialog (cancelled), or a controls, credits or legend dialog if one is
 ## open; true if it did.
 func close_dialog() -> bool:
@@ -2889,10 +2934,11 @@ func close_dialog() -> bool:
 	if plan_dialog != null and plan_dialog.visible:
 		plan_dialog.visible = false
 		return true
-	if help_panel.visible or credits_panel.visible or legend_panel.visible:
+	if help_panel.visible or credits_panel.visible or legend_panel.visible or diary_panel.visible:
 		help_panel.visible = false
 		credits_panel.visible = false
 		legend_panel.visible = false
+		diary_panel.visible = false
 		return true
 	return false
 

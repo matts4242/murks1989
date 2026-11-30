@@ -627,6 +627,15 @@ enum EventKind : uint8_t {
     EV_HOLDING, // a holding changes hands, raises militia, is levied
 };
 
+// War diary: the company's own record, written by the HQ (the adjutant) at 06:00 for the day
+// before, and an opening entry when the clock first moves. Plain text; paragraphs are separated
+// by a blank line. Kept with the game.
+struct DiaryEntry {
+    int64_t time = 0;
+    std::string title; // "Saturday 15 April 1989"
+    std::string text;
+};
+
 struct Event {
     int64_t time;
     EventKind kind;
@@ -983,6 +992,12 @@ public:
     bool set_start_time(int day, int hour);
     int sandbox_hostile_formation() const; // -1 until a hostile is placed
 
+    // War diary (see DiaryEntry): oldest first. diary_note adds a line about something that
+    // happened to the entry being gathered for the next 06:00.
+    std::vector<DiaryEntry> diary;
+    void diary_note(const std::string &line);
+    static std::string date_string_at(int64_t minutes); // "Saturday 15 April 1989"
+
     // Sphere of influence (see INFLUENCE_*): kept in the test scenario only.
     bool influence_on() const { return scenario == SC_TEST; }
     InfluenceCount influence_count() const;  // now
@@ -1047,6 +1062,19 @@ public:
     int player_home = -1; // settlement index
 
 private:
+    // What the diary gathers for its next entry: since when, the tallies at that time, contact
+    // reports since, and what happened (diary_note).
+    struct DiaryDay {
+        int64_t since = 0;
+        int kills = 0, losses = 0, contacts = 0;
+        float home_loyalty = -1;
+        double km2 = 0;
+        std::vector<std::string> notes;
+    } diary_day_;
+    void diary_start_day();
+    void write_diary_opening();
+    void write_diary_day();
+    std::string diary_state_lines() const; // weather, the company, stores, the town (both kinds of entry)
     std::unordered_map<int, int64_t> infl_been_, infl_seen_; // hex index -> last minute held / watched
     void influence_mark_been();
     void influence_mark_seen();
