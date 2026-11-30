@@ -3731,7 +3731,7 @@ void World::update_movement() {
                 if (!u.gone_to_ground && u.side == SIDE_PLAYER)
                     push_event(EV_INFO, u.id, false,
                                fmt("%s (%s) halts %s under heavy fire %s: they wait for it to ease.", u.officer.c_str(),
-                                   temperament_name(u.temperament), u.name.c_str(), place_name(u.pos).c_str()));
+                                   temperament_name(tmp), u.name.c_str(), place_name(u.pos).c_str()));
                 u.gone_to_ground = true;
                 continue;
             }
@@ -3754,7 +3754,7 @@ void World::update_movement() {
                         push_event(EV_ORDER, u.id, true,
                                    fmt("%s (%s) halts %s %s, %.1f km short: known enemy fire ahead, %.1f times its own. "
                                        "Insist to go on.",
-                                       u.officer.c_str(), temperament_name(u.temperament), u.name.c_str(), place_name(u.pos).c_str(),
+                                       u.officer.c_str(), temperament_name(tmp), u.name.c_str(), place_name(u.pos).c_str(),
                                        left * 0.5, rn));
                     }
                     u.path.clear();
