@@ -257,7 +257,7 @@ The status bar adds the mode's figure for the hex under the cursor (going in km/
 - **1 km grid** (Shift+G, View or Tools menu): squares on the map's own projected metres (EPSG:3035 on the baked map), heavier every 10 and 100 km, 10 km or 100 km squares when zoomed out, numbered along the top and left. The status bar adds the grid reference to 100 m: the 100 km square, then three figures of easting and three of northing ("GR 47/32 214 683"). Bearings are grid bearings.
 - **Markings**: objectives (Shift+O), phase lines (Shift+P), target reference points (Shift+T, numbered TRP 01, 02, ...) and notes (Shift+N) and no-fire areas (Shift+F), or right-click > Mark here. Drawn in black with a white halo like control measures on a map overlay. Right-click one to rename or delete it; Tools > Clear all markings. They are saved with the game (save format v9 and later; older saves are refused) but are the player's own notes: orders and the simulation do not read them, except a no-fire area, which the fire support rules obey (below).
 
-![The fire support coordination panel (Shift+I): the battery with an order for blind fire on its way, and the call on the map](docs/screenshots/52_fscc_panel.png)
+![The fire support coordination panel (Shift+I): the battery with an order for blind fire on its way, a unit's own call waiting for guns, and fire plan A on TRP 07](docs/screenshots/52_fscc_panel.png)
 
 ![Ruler with travel times and the elevation profile, 1 km grid and markings](docs/screenshots/42_ruler_profile.png)
 
