@@ -91,9 +91,10 @@ int main() {
         between &= terrain_minutes(mob, T_MIXED) >= terrain_minutes(mob, T_FIELDS) &&
                    terrain_minutes(mob, T_MIXED) <= terrain_minutes(mob, T_FOREST);
     check(between, "its going lies between fields and forest for tracks, wheels and feet");
-    check(terrain_minutes(M_TRACKED, T_MIXED) == 3.5f && terrain_minutes(M_WHEELED, T_MIXED) == 6.0f &&
+    // Vehicles scaled by 0.8 for the 1989 tactical speeds (MRK-43): 3.5 -> 2.8, 6 -> 4.8.
+    check(terrain_minutes(M_TRACKED, T_MIXED) == 2.8f && terrain_minutes(M_WHEELED, T_MIXED) == 4.8f &&
               terrain_minutes(M_FOOT, T_MIXED) == 8.0f,
-          "3.5 / 6 / 8 minutes a hex");
+          "2.8 / 4.8 / 8 minutes a hex");
     check(terrain_cover_factor(T_MIXED, false) == 0.85f && terrain_cover_factor(T_MIXED, true) == 0.75f, "hit chance x0.85 vehicles, x0.75 infantry");
     check(terrain_cover_factor(T_MIXED, false) < terrain_cover_factor(T_OPEN, false) &&
               terrain_cover_factor(T_MIXED, true) > terrain_cover_factor(T_FOREST, true),
@@ -121,7 +122,7 @@ int main() {
         const float mixed = w.step_minutes(M_TRACKED, MV_HASTY, w.map.index({64, 64}), w.map.index({65, 64}), false);
         World f = world_with(T_FIELDS);
         const float fields = f.step_minutes(M_TRACKED, MV_HASTY, f.map.index({64, 64}), f.map.index({65, 64}), false);
-        check(mixed > fields && mixed == 3.5f, "a tank's step into mixed ground costs 3.5 min, more than fields");
+        check(mixed > fields && mixed == 2.8f, "a tank's step into mixed ground costs 2.8 min, more than fields");
         RouteEstimate across = w.route_estimate({55, 64}, {75, 64}, M_WHEELED, MV_HASTY);
         RouteEstimate open = world_with(T_OPEN).route_estimate({55, 64}, {75, 64}, M_WHEELED, MV_HASTY);
         std::printf("     wheels across 10 km with 5 km of mixed ground: %.0f min (all open: %.0f)\n", across.minutes, open.minutes);

@@ -189,10 +189,12 @@ The prebuilt extension is in `game/bin/` (`libmurks.windows.template_debug.x86_6
 
 | Order | Effect in the simulation |
 | --- | --- |
-| Move (hasty) | Normal speed. Fires on the move at 75% accuracy |
+| Move (hasty) | The fastest of the tactical moves: about 15 km/h for tracks on open ground (2 min a hex), 9 km/h for wheels; roads as before. Fires on the move at 75% accuracy |
 | Road march | Routes keep to roads wherever they can, and road steps are 15% faster. Off-road legs (to reach the road, or the last stretch) move at the normal rate. Fires at 50% on the move, and is 30% easier to hit while marching. When no road is left on its route, or once an enemy is known within 5 km, the column deploys into a normal move, and it leaves road march when it arrives |
-| Deliberate | 1.5× slower. Stays concealed in forest and towns while moving and shoots as if halted |
-| Assault | 1.15× slower. Fires at 85% on the move. Break-contact thresholds drop by 40% while advancing |
+| Deliberate (careful) | 1.5× slower than hasty: about 10 km/h for tracks on open ground. Stays concealed in forest and towns while moving and shoots as if halted |
+| Assault | 1.25× slower than hasty: about 12 km/h for tracks on open ground, the 200 m a minute of a mounted assault that lets tanks fire from a brief halt (FM 100-2-1, 1984). Fires at 85% on the move. Break-contact thresholds drop by 40% while advancing |
+
+Tactical move speeds (MRK-43, 1 Dec 2026): every vehicle's off-road minutes a hex were scaled by 0.8, so a hasty move is the fastest of the three (it used to be 12 km/h, no faster than the assault the sources give) and careful and assault keep their order behind it; the assault factor went from 1.15 to 1.25 to land on the sourced 12 km/h. Roads, road marches and movement on foot are unchanged. Across 5 km of mixed country near Sulechów (woods, hedgerows, slopes) a tank platoon now takes 44 min hasty (was 55), 55 assault (was 63), 66 careful (was 82). Per-vehicle speeds, night driving and the time to deploy from column are still to come.
 | Fall back | Withdraws about 6 km directly away from the nearest enemy seen in the last hour, or back to the HQ if none |
 | Regroup | Forms up within 2 hexes of the company HQ (or where the HQ is heading); with the HQ lost, on the platoon that took over from it |
 | Rest & resupply | Regroups, then rests: fuel and ammo refill at 50 points an hour instead of 25, and morale and readiness recover twice as fast |

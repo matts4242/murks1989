@@ -42,14 +42,25 @@ const UnitTypeInfo kTypes[U_TYPE_COUNT] = {
     {"Engr Plt", M_WHEELED, 6, 2, 2.0f, 0.3f, false, false, 3, 0.06f, 500, 0.6f, 22, 1, 0},
 };
 
-// Minutes per hex by mobility and terrain (water, open, fields, forest, wetland, urban, mixed).
+// Minutes per hex off the road by mobility and terrain (water, open, fields, forest, wetland,
+// urban, mixed), for a hasty move; careful and assault moves take longer (step_minutes).
 // Mixed (hedgerows and copses) sits between fields and forest: the gaps have to be found.
+// Vehicles (MRK-43, 1989 figures): a hasty move is the fastest of the three tactical moves, about
+// 15 km/h for tracks on open ground (2 min a hex), like the 12-15 km/h of companies moving up in
+// columns (Soviet drill); the earlier 2.5 min (12 km/h) made it no faster than an assault. Every
+// vehicle terrain was scaled by the same 0.8. Feet unchanged.
 const float kTerrainCost[3][T_COUNT] = {
-    {-1, 2.5f, 3.0f, 6.0f, 14.0f, 3.0f, 3.5f},  // tracked
-    {-1, 4.0f, 5.0f, 10.0f, 30.0f, 2.0f, 6.0f}, // wheeled
+    {-1, 2.0f, 2.4f, 4.8f, 11.2f, 2.4f, 2.8f},  // tracked
+    {-1, 3.2f, 4.0f, 8.0f, 24.0f, 1.6f, 4.8f},  // wheeled
     {-1, 7.0f, 8.0f, 10.0f, 16.0f, 7.0f, 8.0f}, // foot
 };
 const float kRoadCost[3] = {1.2f, 0.9f, 6.0f};
+// Careful and assault moves against a hasty one (MRK-43). The mounted assault goes at about
+// 12 km/h, 200 m a minute, so tanks can fire from a brief halt (FM 100-2-1, 1984): 2.5 min a hex
+// of open ground, 1.25 x the hasty 2 min. Careful (traveling overwatch: pausing to look and cover)
+// 1.5 x, 10 km/h; bounding overwatch (doctrine, MRK-39) halts half the team on top of that.
+constexpr float CAREFUL_FACTOR = 1.5f;
+constexpr float ASSAULT_FACTOR = 1.25f;
 const float kRiverPenalty[3] = {25.0f, 60.0f, 20.0f};
 
 // Slope (MRK-04). Factor on a step's minutes by the grade of the step (rise over the 500 m
@@ -1812,8 +1823,8 @@ float World::step_minutes(int mob, int move_mode, int from_idx, int to_idx, bool
     if (!road && ground_wet > 0.0f) c *= mud_factor(mob, ground_wet); // wet ground
     switch (move_mode) {
         case MV_ROAD: c *= road ? 0.85f : (planning ? 1.8f : 1.0f); break;
-        case MV_DELIBERATE: c *= 1.5f; break;
-        case MV_ASSAULT: c *= 1.15f; break;
+        case MV_DELIBERATE: c *= CAREFUL_FACTOR; break; // 10 km/h for tracks on open ground
+        case MV_ASSAULT: c *= ASSAULT_FACTOR; break;    // 12 km/h for tracks on open ground
         default: break;
     }
     return c;
