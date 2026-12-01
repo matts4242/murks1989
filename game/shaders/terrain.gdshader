@@ -33,6 +33,10 @@ uniform float metres_per_pixel = 10.0;
 uniform float detail = 1.0;            // 0: flat colour per terrain (F6 off)
 uniform float edge_noise = 0.3;        // 0 = crisp hex borders
 uniform float grid_alpha = 0.0;
+uniform float step_alpha = 0.0;        // 0 = no step lines (band size follows the local relief)
+uniform float tint_alpha = 0.0;        // elevation tint: 0 = none
+uniform sampler2D height_avg : filter_linear_mipmap, repeat_disable; // height raster at 1/8, mipmapped
+uniform float height_avg_px = 1440.0;  // metres per texel of height_avg's top level
 uniform float relief = 1.0;            // hill shading strength
 uniform float contour_interval = 0.0;  // metres between contour lines; 0 = none
 uniform float contour_heavy = 5.0;     // every n-th line is heavier
@@ -63,6 +67,7 @@ const int T_FIELDS = 2;
 const int T_FOREST = 3;
 const int T_WETLAND = 4;
 const int T_URBAN = 5;
+const int T_MIXED = 6;
 
 void vertex() {
 	world = (MODEL_MATRIX * vec4(VERTEX, 0.0, 1.0)).xy;
@@ -240,13 +245,14 @@ vec4 terrain_rec(vec2 p) {
 
 // What each painted material averages to, measured with --views (they print it); also
 // the far-zoom palette in core/src/render_data.cpp (base_color). Keep all three in step.
-const vec3 FLAT_OPEN = vec3(124.0, 149.0, 77.0) / 255.0;
-const vec3 FLAT_FIELDS = vec3(139.0, 137.0, 88.0) / 255.0;
+const vec3 FLAT_OPEN = vec3(126.0, 140.0, 82.0) / 255.0;
+const vec3 FLAT_FIELDS = vec3(136.0, 138.0, 87.0) / 255.0;
 const vec3 FLAT_FOREST = vec3(58.0, 91.0, 47.0) / 255.0;
 const vec3 FLAT_FOREST_DENSE = vec3(44.0, 72.0, 40.0) / 255.0;
 const vec3 FLAT_WETLAND = vec3(118.0, 137.0, 109.0) / 255.0;
-const vec3 FLAT_TOWN = vec3(124.0, 132.0, 88.0) / 255.0;
-const vec3 FLAT_TOWN_DENSE = vec3(135.0, 129.0, 109.0) / 255.0;
+const vec3 FLAT_TOWN = vec3(130.0, 128.0, 89.0) / 255.0;
+const vec3 FLAT_TOWN_DENSE = vec3(140.0, 128.0, 111.0) / 255.0;
+const vec3 FLAT_MIXED = vec3(112.0, 126.0, 72.0) / 255.0;
 
 vec3 flat_colour(int t, bool dense, float depth) {
 	if (t == T_WATER) {
@@ -257,6 +263,7 @@ vec3 flat_colour(int t, bool dense, float depth) {
 	if (t == T_FOREST) return dense ? FLAT_FOREST_DENSE : FLAT_FOREST;
 	if (t == T_WETLAND) return FLAT_WETLAND;
 	if (t == T_URBAN) return dense ? FLAT_TOWN_DENSE : FLAT_TOWN;
+	if (t == T_MIXED) return FLAT_MIXED;
 	return FLAT_OPEN;
 }
 
@@ -297,7 +304,7 @@ vec3 paint_open(vec2 p) {
 	// a grass texture close in, and copses or single trees here and there.
 	float big = fbm(p, 1500.0, 101u, 3);
 	float mid = fbm(p, 240.0, 103u, 3);
-	vec3 c = mix(vec3(0.43, 0.56, 0.28), vec3(0.55, 0.62, 0.33), smoothstep(0.3, 0.7, big));
+	vec3 c = mix(vec3(0.46, 0.53, 0.30), vec3(0.54, 0.58, 0.35), smoothstep(0.3, 0.7, big)); // muted olive grass
 	c *= 0.90 + 0.18 * mid;
 	c *= 0.95 + 0.10 * fbm(p, 32.0, 105u, 2);
 	return scatter(p, c, 64.0, 0.13, 107u, vec3(0.21, 0.33, 0.15), 0.16);
@@ -305,12 +312,14 @@ vec3 paint_open(vec2 p) {
 
 vec3 crop_colour(uint h) {
 	uint k = h % 20u;
-	if (k < 8u) return vec3(0.58, 0.48, 0.36);   // ploughed
-	if (k < 10u) return vec3(0.49, 0.42, 0.32);  // harrowed, darker
-	if (k < 15u) return vec3(0.50, 0.61, 0.31);  // young winter wheat
-	if (k < 17u) return vec3(0.43, 0.56, 0.29);  // greener crop
-	if (k < 19u) return vec3(0.72, 0.68, 0.48);  // stubble, fallow
-	return vec3(0.63, 0.67, 0.31);               // rapeseed coming up
+	// A restrained olive-khaki range (a wargame map reads terrain, not crop types): ploughed
+	// and stubble stay apart from the green crops, but nothing shouts.
+	if (k < 8u) return vec3(0.57, 0.51, 0.36);   // ploughed
+	if (k < 10u) return vec3(0.48, 0.46, 0.33);  // harrowed, darker
+	if (k < 15u) return vec3(0.49, 0.58, 0.31);  // young winter wheat
+	if (k < 17u) return vec3(0.44, 0.53, 0.30);  // greener crop
+	if (k < 19u) return vec3(0.64, 0.62, 0.43);  // stubble, fallow
+	return vec3(0.60, 0.62, 0.32);               // rapeseed coming up
 }
 
 vec3 paint_fields(vec2 p) {
@@ -330,8 +339,8 @@ vec3 paint_fields(vec2 p) {
 	float colm = floor((lp.x + shift) / l);
 	uint ph = hash_u(ivec2(int(colm), int(row)) + ivec2(int(dh & 1023u), int((dh >> 10u) & 1023u)), 223u);
 	// A district leans to one crop; parcels too thin to see fade to its tone.
-	vec3 district = mix(vec3(0.53, 0.52, 0.34), crop_colour(dh >> 3u), 0.5);
-	vec3 crop = mix(crop_colour(ph), district, 0.32);
+	vec3 district = mix(vec3(0.54, 0.55, 0.34), crop_colour(dh >> 3u), 0.5);
+	vec3 crop = mix(crop_colour(ph), district, 0.24); // parcels lean a little on the district's tone
 	crop = mix(district, crop, vis(w * 0.9));
 	crop *= 0.93 + 0.14 * fbm(p, 190.0, 227u, 2);
 	// Drill rows along the parcel, only when close enough to see them.
@@ -340,7 +349,7 @@ vec3 paint_fields(vec2 p) {
 	vec2 fe = vec2((lp.x + shift) - colm * l, lp.y - row * w);
 	float edge_m = min(min(fe.x, l - fe.x), min(fe.y, w - fe.y));
 	float edge = 1.0 - smoothstep(2.0, 2.0 + max(metres_per_pixel, 1.0), edge_m);
-	return mix(crop, vec3(0.47, 0.56, 0.31), edge * 0.75 * vis(22.0));
+	return mix(crop, vec3(0.46, 0.52, 0.31), edge * 0.75 * vis(22.0));
 }
 
 vec3 paint_forest(vec2 p, bool dense) {
@@ -547,9 +556,22 @@ vec3 paint_town(vec2 p, bool dense) {
 	vec2 ax = vec2(-cs.y, cs.x);
 	vec2 lp = vec2(dot(p - qp, cs), dot(p - qp, ax)) + vec2(10000.0);
 	vec3 avg = dense ? FLAT_TOWN_DENSE : FLAT_TOWN;
+	// Generalised, as a printed map draws a town at small scale: blocks of 70-90 m along the
+	// quarter's street grid with pale streets between, red tile roofs in villages and suburbs,
+	// tile and slate in dense towns. It shows while single buildings are too small to draw.
+	float bs = dense ? 90.0 : 70.0;
+	vec2 bc = floor(lp / bs);
+	vec2 bf = fract(lp / bs);
+	float street_w = max(0.14, 1.2 * metres_per_pixel / bs);
+	bool on_street = bf.x < street_w || bf.y < street_w;
+	float br = rnd(ivec2(bc), qh + 31u);
+	bool block = !on_street && br < (dense ? 0.82 : 0.58);
+	vec3 roof = dense ? (br < 0.45 ? vec3(0.60, 0.36, 0.28) : vec3(0.50, 0.50, 0.50)) : (br < 0.40 ? vec3(0.64, 0.36, 0.27) : vec3(0.55, 0.33, 0.26));
+	vec3 gen = on_street ? vec3(0.64, 0.62, 0.57) : (block ? roof : (dense ? YARD : GARDEN));
+	gen = mix(avg, gen, vis(bs * 0.6));
 	float v = vis(kind == 0 ? 26.0 : 30.0);
 	if (v <= 0.0) {
-		return avg * (0.95 + 0.1 * fbm(p, 400.0, 613u, 2));
+		return gen * (0.95 + 0.1 * fbm(p, 400.0, 613u, 2));
 	}
 	vec3 ground;
 	vec4 here = town_at(kind, lp, qh, ground);
@@ -569,7 +591,7 @@ vec3 paint_town(vec2 p, bool dense) {
 		// The half of a pitched roof facing the light is a touch brighter.
 		c *= 0.94 + 0.1 * step(0.5, fract(lp.x / 8.0));
 	}
-	return mix(avg, c, v);
+	return mix(gen, c, v);
 }
 
 vec3 paint_water(vec2 p, float depth) {
@@ -577,8 +599,31 @@ vec3 paint_water(vec2 p, float depth) {
 	return c * (0.97 + 0.06 * fbm(p, 320.0, 501u, 2));
 }
 
+// Mixed ground (hedgerows and copses): smaller fields than open farmland, bounded by wandering
+// hedgerows, with copses and lone trees. Too fine to see from afar, the hedges average into a
+// greener tone, so mixed ground still reads apart from plain fields at playing zoom.
+vec3 paint_mixed(vec2 p) {
+	vec3 c = mix(paint_fields(p * 1.7 + vec2(3100.0, 1700.0)), paint_open(p), 0.3);
+	// Hedgerows: two families of wandering lines, ~5 m wide, every 150-200 m or so.
+	float h1 = abs(vnoise(p / 180.0, 601u) - 0.5) * 180.0 * 0.5;
+	float h2 = abs(vnoise(p / 150.0 + 7.3, 607u) - 0.5) * 150.0 * 0.5;
+	float hd = min(h1, h2);
+	float aa = max(metres_per_pixel * 0.6, 0.5);
+	float hedge = (1.0 - smoothstep(4.0 - aa, 4.0 + aa, hd)) * vis(8.0);
+	vec3 hedge_c = vec3(0.24, 0.35, 0.18) * (0.9 + 0.2 * fbm(p, 24.0, 611u, 2));
+	c = mix(c, hedge_c, hedge);
+	c = mix(c, c * vec3(0.86, 0.93, 0.82), (1.0 - vis(8.0)) * 0.55); // hedges too thin to draw: their tone
+	// Copses of 60-200 m, from the forest's own canopy.
+	float f = fbm(p, 420.0, 613u, 3);
+	float copse = smoothstep(0.64, 0.68, f);
+	c = mix(c, paint_forest(p, false), copse);
+	// Lone trees along the way.
+	return scatter(p, c, 46.0, 0.2 * (1.0 - copse), 617u, vec3(0.20, 0.31, 0.15), 0.17);
+}
+
 vec3 paint(int t, bool dense, vec2 p, float depth) {
 	if (t == T_FOREST) return paint_forest(p, dense);
+	if (t == T_MIXED) return paint_mixed(p);
 	if (t == T_FIELDS) return paint_fields(p);
 	if (t == T_URBAN) return paint_town(p, dense);
 	if (t == T_WETLAND) return paint_wetland(p);
@@ -637,6 +682,47 @@ float hill_shade(vec3 hg) {
 	return clamp(1.0 + (lam * 1.7 - steep) * k, 0.5, 1.4);
 }
 
+// Mean height over a few kilometres around p (mip level 1 = 2.9 km texels, filtered).
+float local_mean(vec2 p, float lod) {
+	vec2 uv = p / (height_avg_px * vec2(textureSize(height_avg, 0)));
+	return textureLod(height_avg, uv, lod).r;
+}
+
+// Slope of the mean height at one scale, in metres per 500 m.
+float mean_slope(vec2 p, float lod) {
+	float d = height_avg_px * exp2(lod);
+	float gx = local_mean(p + vec2(d, 0.0), lod) - local_mean(p - vec2(d, 0.0), lod);
+	float gy = local_mean(p + vec2(0.0, d), lod) - local_mean(p - vec2(0.0, d), lod);
+	return length(vec2(gx, gy)) / (2.0 * d) * 500.0;
+}
+
+// How steep the country around p is, in metres per hex (500 m): the steeper of the
+// slopes over 1.4 km (valley sides) and 6 km (a broad rise), at least 2 m.
+float local_relief(vec2 p) {
+	return max(2.0, max(mean_slope(p, 0.0), mean_slope(p, 2.0)));
+}
+
+// Step-line band size from the local relief: about one line every three to four hexes up
+// a slope (closer, and lines along hex edges read as a second hex grid), from 25 m in flat
+// country to 400 m in the mountains.
+float step_band(vec2 p) {
+	float r = local_relief(p) * 3.5;
+	return r < 35.0 ? 25.0 : (r < 75.0 ? 50.0 : (r < 150.0 ? 100.0 : (r < 300.0 ? 200.0 : 400.0)));
+}
+
+// Elevation tint: ground higher than the country around it lighter and warmer, lower
+// ground darker and cooler, measured against the local relief, so a 15 m rise in flat
+// farmland shows as plainly as a 150 m ridge in the hills.
+vec3 elevation_tint(vec3 c, vec2 p, float h) {
+	float m = local_mean(p, 1.0);
+	float scale = max(12.0, local_relief(p) * 3.0);
+	float t = clamp((h - m) / scale, -1.0, 1.0);
+	t = t * (1.5 - 0.5 * abs(t));   // a little stronger near the mean, no hard clip
+	vec3 up = c * vec3(1.16, 1.12, 1.00) + vec3(0.025, 0.02, 0.0);
+	vec3 down = c * vec3(0.84, 0.88, 0.94);
+	return mix(c, t > 0.0 ? up : down, abs(t) * 0.75 * tint_alpha);
+}
+
 // High ground grows a little paler and browner.
 vec3 highland(vec3 c, float h) {
 	float hi = smoothstep(350.0, 1400.0, h) * 0.25;
@@ -688,6 +774,9 @@ void fragment() {
 			}
 			col = mix(near, col, t_far);
 		}
+		if (tint_alpha > 0.0 && has_height && contour_interval <= 0.0) {
+			col = elevation_tint(col, world, hg.x);
+		}
 		if (contour_interval > 0.0 && has_height) {
 			col = contours(col, hg.x);
 		}
@@ -703,6 +792,40 @@ void fragment() {
 			}
 			col = mix(col, vec3(dot(col, vec3(0.30, 0.55, 0.15))), 0.35);
 			col = mix(col, tint.rgb, tint.a);
+		}
+		// Elevation step lines: along a hex edge where the per-hex heights the rules use fall
+		// in different height bands, heavier where the ground steps more than one band. They
+		// show hills in hex terms: count the lines to know how far up a slope you are.
+		if (step_alpha > 0.0) {
+			ivec2 sh = world_to_hex(world);
+			vec2 sd = world - hex_center(sh);
+			vec2 sl = abs(sd);
+			float shd = max(sl.x, 0.5 * sl.x + 0.8660254 * sl.y);
+			float se_px = (HEX_W * 0.5 - shd) / metres_per_pixel;
+			if (se_px < 2.0) {
+				ivec2 nh = world_to_hex(hex_center(sh) + sd * ((HEX_W * 0.5 + 40.0) / max(shd, 1.0)));
+				vec4 r0 = hex_rec(sh);
+				vec4 r1 = hex_rec(nh);
+				// The band comes from the relief at the edge's middle, so both hexes agree.
+				float band = has_height ? step_band(hex_center(sh) + sd * (HEX_W * 0.5 / max(shd, 1.0))) : 50.0;
+				// Heights smoothed over about 1.4 km: the per-hex heights are rough (a hex can
+				// stand tens of metres above or below both neighbours), and banding them draws a
+				// zig-zag along every band boundary that reads as a second hex grid. Smoothed, a
+				// band boundary is one clean terrace line round the hill.
+				float z0 = has_height ? local_mean(hex_center(sh), 0.0) : r0.z;
+				float z1 = has_height ? local_mean(hex_center(nh), 0.0) : r1.z;
+				float b0 = floor(z0 / band);
+				float b1 = floor(z1 / band);
+				// Drawn only on the higher hex, so the line is the lip of a terrace and one hairline wide.
+				if (b0 > b1 && int(r0.x + 0.5) != T_WATER && int(r1.x + 0.5) != T_WATER) {
+					float k = 1.0 - smoothstep(0.4, 1.3, se_px);
+					float heavy = min(1.0, 0.75 + 0.25 * (b0 - b1 - 1.0));
+					// Dark brown on light ground, pale on dark ground (forest), so it shows on both.
+					float lum = dot(col, vec3(0.3, 0.55, 0.15));
+					vec3 ink = lum > 0.27 ? col * vec3(0.48, 0.38, 0.28) : mix(col, vec3(0.92, 0.86, 0.66), 0.42);
+					col = mix(col, ink, k * step_alpha * heavy);
+				}
+			}
 		}
 		if (grid_alpha > 0.0) {
 			ivec2 gh = world_to_hex(world);

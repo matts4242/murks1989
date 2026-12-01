@@ -12,7 +12,10 @@ const MK_OBJECTIVE := 0
 const MK_PHASE := 1
 const MK_TRP := 2
 const MK_NOTE := 3
-const MARK_NAMES := ["Objective", "Phase line", "Target reference point", "Note"]
+const MK_NFA := 4      # no-fire area: the company's guns fire on nothing within 1 km of it
+const NFA_RADIUS_M := 1150.0 # drawn to cover the hexes within 2 of its point (murks::NFA_RADIUS_HEX)
+const MARK_NAMES := ["Objective", "Phase line", "Target reference point", "Note", "No-fire area"]
+const NFA_COL := Color("#d1342b")
 const MOBILITY := [["Tracked", 0], ["Wheeled", 1], ["On foot", 2]]   # murks::Mobility
 const MOVE_MODES := [["Move", 0], ["Road march", 1], ["Deliberate move", 2]]
 const INK := Color(0.04, 0.05, 0.07)
@@ -136,10 +139,12 @@ func shift_key(key: Key) -> bool:
 	match key:
 		KEY_R: arm("ruler")
 		KEY_G: main._on_toggle("KmGrid")
+		KEY_I: main._on_toggle("FSCC")
 		KEY_O: arm("mark_%d" % MK_OBJECTIVE)
 		KEY_P: arm("mark_%d" % MK_PHASE)
 		KEY_T: arm("mark_%d" % MK_TRP)
 		KEY_N: arm("mark_%d" % MK_NOTE)
+		KEY_F: arm("mark_%d" % MK_NFA)
 		_: return false
 	return true
 
@@ -422,6 +427,9 @@ func _place_point(kind: int, at: Vector2) -> void:
 				_add_named.bind(kind, PackedVector2Array([at])))
 		MK_NOTE:
 			main.hud.ask_text("Note", "Text of the note", "", _add_named.bind(kind, PackedVector2Array([at])))
+		MK_NFA:
+			main.hud.ask_text("No-fire area", "Name on the map (1 km around this point: your guns will not fire into it)",
+				"NFA %d" % _next_number(kind), _add_named.bind(kind, PackedVector2Array([at])))
 
 
 func finish_phase_line() -> void:
@@ -640,6 +648,22 @@ func _draw_marks(xf: Transform2D) -> void:
 				_halo_text(c + Vector2(9, -8), nm, 13)
 				var tw := font.get_string_size(nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
 				drawn_marks.append({"i": i, "rect": Rect2(c - Vector2(12, 22), Vector2(tw + 24, 34))})
+			MK_NFA:
+				# A red ring 1 km round, hatched inside along its edge, with its name.
+				var rr: float = NFA_RADIUS_M * xf.get_scale().x
+				draw_circle(c, rr, Color(NFA_COL, 0.07))
+				draw_arc(c, rr, 0, TAU, 64, HALO, 5.0, true)
+				draw_arc(c, rr, 0, TAU, 64, NFA_COL, 2.5, true)
+				var n := clampi(int(rr / 6.0), 12, 72)
+				for k in n:
+					var a := TAU * k / n
+					var o := Vector2(cos(a), sin(a))
+					draw_line(c + o * rr, c + o.rotated(0.5) * rr * 0.88, Color(NFA_COL, 0.6), 1.5, true)
+				var label := nm if nm.begins_with("NFA") else "NFA " + nm
+				var tw := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+				_halo_text(c + Vector2(-tw * 0.5, 5), label, 14)
+				draw_circle(c, 2.5, NFA_COL)
+				drawn_marks.append({"i": i, "rect": Rect2(c - Vector2(maxf(18, tw * 0.5), 14), Vector2(maxf(36, tw), 26))})
 			MK_NOTE:
 				var text := nm if nm.length() <= 48 else nm.substr(0, 47) + "…"
 				var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x

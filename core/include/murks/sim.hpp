@@ -23,7 +23,9 @@ namespace murks {
 
 // U_TRUCK: a supply column (the company trains' trucks); it carries cargo on supply routes and
 // never counts as a fighting unit.
-enum UnitType : uint8_t { U_HQ = 0, U_TANK, U_MECH, U_INFANTRY, U_RECON, U_ARTILLERY, U_TRUCK, U_TYPE_COUNT };
+// U_ENGINEER: an engineer platoon trained from a town's militia; it builds garages and depots
+// (see ENGINEER_*), otherwise a lightly armed truck-borne platoon.
+enum UnitType : uint8_t { U_HQ = 0, U_TANK, U_MECH, U_INFANTRY, U_RECON, U_ARTILLERY, U_TRUCK, U_ENGINEER, U_TYPE_COUNT };
 enum Mobility : uint8_t { M_TRACKED = 0, M_WHEELED, M_FOOT };
 // SIDE_RIVAL only takes the field in the three-way scenario (SC_THREE_WAY): a third force at war
 // with both the company and the hostiles. Every side treats every other side as the enemy.
@@ -89,7 +91,14 @@ float slope_factor_min(int mobility); // the smallest slope_factor can be (x0.84
 // a few minutes: it is spotted only within these ranges, beyond them only by chance.
 constexpr int CONCEAL_SPOT_HEXES = 2;       // 1 km
 constexpr int CONCEAL_SPOT_HEXES_RECON = 4; // 2 km
-inline bool terrain_conceals(int terrain) { return terrain == T_FOREST || terrain == T_URBAN; }
+inline bool terrain_conceals(int terrain) { return terrain == T_FOREST || terrain == T_URBAN || terrain == T_MIXED; }
+// Mixed ground (hedgerows, copses) hides less: a unit sitting still is found within 2 km (3 by recon).
+constexpr int CONCEAL_SPOT_HEXES_MIXED = 4;       // 2 km
+constexpr int CONCEAL_SPOT_HEXES_MIXED_RECON = 6; // 3 km
+inline int conceal_spot_hexes(int terrain, bool recon) {
+    if (terrain == T_MIXED) return recon ? CONCEAL_SPOT_HEXES_MIXED_RECON : CONCEAL_SPOT_HEXES_MIXED;
+    return recon ? CONCEAL_SPOT_HEXES_RECON : CONCEAL_SPOT_HEXES;
+}
 // Eye and target heights (metres above ground) the spotting and direct-fire model uses.
 constexpr float SPOT_EYE_M = 3.0f;
 constexpr float SPOT_TARGET_M = 2.5f;
@@ -192,6 +201,8 @@ struct Unit {
     // or knocked out; strength is 100 x elements / elements_max, kept for the existing rules.
     int elements_max = 1, elements = 1;
     int acquired = -1; // target this unit has acquired and is laid on (-1 none)
+    uint8_t fs_pool = 1; // fire support pool (1..FS_POOLS): its calls for fire go there; guns take calls from it
+    int fs_mission = -1; // guns: the fire request they are laid on (-1 none)
     uint8_t standoff = STANDOFF_DEFAULT; // see STANDOFF_*
     int64_t standoff_next = 0;   // next stand-off check (every few minutes)
     int group = -1;              // team (Group index), -1 none
@@ -229,6 +240,11 @@ struct Unit {
     int64_t mount_at = -1;  // when the mount drill finishes (both halted in the same hex), -1 none
     int squad_men = 0;      // squad units: men per squad (display and ration count)
 
+    // Engineers building a garage or depot (HK_GARAGE / HK_DEPOT) where they stand; 0 none.
+    uint8_t build_kind = 0;
+    int64_t build_done = -1;
+    HexCoord build_pos;
+
     // Holdings (see Holding). Militia are the garrison a town raises: they hold their town, take
     // no orders and never count as part of the company. A supply column (U_TRUCK) working a
     // route carries cargo and runs the convoy state machine (see SupplyRoute / ConvoyState).
@@ -260,7 +276,10 @@ struct Unit {
 // own: yields land there, requisitions go there, and the company draws from it with its
 // trains parked at the place or by a supply route (convoys). Capture, loyalty and yields
 // are first estimates (Work Board MRK-08).
-enum HoldingKind : uint8_t { HK_TOWN = 0, HK_FARM, HK_FUEL_DEPOT, HK_AMMO_DUMP, HK_COUNT };
+// HK_GARAGE and HK_DEPOT are built by the company's engineers (see ENGINEER_*): a field garage
+// where requested reinforcements also join, and a forward supply depot.
+enum HoldingKind : uint8_t { HK_TOWN = 0, HK_FARM, HK_FUEL_DEPOT, HK_AMMO_DUMP, HK_GARAGE, HK_DEPOT, HK_COUNT };
+inline bool holding_is_built(int kind) { return kind == HK_GARAGE || kind == HK_DEPOT; }
 const char *holding_kind_name(int kind);
 
 struct Holding {
@@ -282,6 +301,8 @@ struct Holding {
     int64_t captured_at = -100000;
     int64_t last_fight = -100000; // fighting inside the place (collateral damage)
     int64_t levy_until[4] = {-1, -1, -1, -1}; // next time each LevyKind is allowed
+    int64_t engineers_ready = -1; // a town training engineers: when they are ready (-1 none)
+    bool wrecked = false;         // a built garage or depot an enemy has wrecked: gone for good
 };
 
 enum LevyKind : uint8_t { LV_FOOD = 0, LV_FUEL, LV_CASH, LV_MEN, LV_COUNT };
@@ -307,7 +328,10 @@ struct SupplyRoute {
 
 // Player map markings (work board MRK-26): objectives, phase lines, target reference points and
 // notes, drawn on the map and saved with the game. The simulation never reads them.
-enum MarkKind : uint8_t { MK_OBJECTIVE = 0, MK_PHASE_LINE, MK_TRP, MK_NOTE, MK_COUNT };
+enum MarkKind : uint8_t { MK_OBJECTIVE = 0, MK_PHASE_LINE, MK_TRP, MK_NOTE, MK_NFA, MK_COUNT };
+// A no-fire area (fire support coordination): the company's guns fire on nothing within this
+// many hexes of its point (1 km), whoever calls.
+constexpr int NFA_RADIUS_HEX = 2;
 const char *mark_kind_name(int kind);
 struct Marking {
     uint8_t kind = MK_NOTE;
@@ -334,12 +358,55 @@ constexpr int MILITIA_TRAIN_MIN = 2 * 1440; // per squad of 10 (estimate)
 constexpr int MILITIA_SQUAD_MEN = 10;
 constexpr int MILITIA_PER_POP = 2000;     // one squad per 2,000 people
 constexpr int MILITIA_MAX_SQUADS = 6;
+// Engineers: an own town with ENGINEER_MILITIA_SQUADS militia squads gives them up to a course
+// that turns out an engineer platoon (2 squads on 2 trucks) ENGINEER_TRAIN_MIN later, if the
+// town is still held. Engineers halted in a hex build a garage or a depot there in
+// ENGINEER_BUILD_MIN; moving off stops the work. An enemy unit in the hex of a garage or depot
+// wrecks it. At a garage (within GARAGE_REACH, halted, out of the fight) requested
+// reinforcements join as at the trains; at a depot units resupply from the depot's stores as
+// at the trains, and supply routes can carry to it. Times are estimates.
+constexpr int ENGINEER_MILITIA_SQUADS = 2;
+constexpr int ENGINEER_TRAIN_MIN = 1440;
+constexpr int ENGINEER_BUILD_MIN = 1440;
+constexpr int GARAGE_REACH = 1;
 constexpr int LEVY_COOLDOWN_MIN = 1440;   // per holding and kind
 constexpr int CONVOY_LOAD_MIN = 30;       // loading or unloading a column (estimate)
 constexpr int CONVOY_RESUME_MIN = 60;     // after being driven off or halted, try the leg again
 constexpr double TRUCK_LOAD_T = 4.5;      // Ural-375D payload, tonnes
 constexpr double DIESEL_L_PER_T = 1190.0; // 0.84 kg per litre
 constexpr double WANT_DIESEL_L = 30000, WANT_AMMO_T = 60, WANT_FOOD_KG = 6000; // the trains' want levels
+
+// Replacements (work board MRK-10): men levied from the holdings wait in the company's pool
+// (CompanyStock::replacements) and fill infantry squads that were knocked out. A rifle platoon,
+// or the squads of an APC/IFV platoon (aboard or on foot), that stands at the trains (as for
+// resupply: halted within 3 hexes of the HQ or acting commander, out of the fight for 30
+// minutes) gets REPLACE_SQUADS_PER_HOUR whole squads back an hour, twice that while resting,
+// half under an acting commander; units are served in order of battle while the pool lasts.
+// An APC/IFV platoon's squads are filled up to one squad a vehicle left. Vehicles, guns and
+// their crews are not replaced: men alone don't make a tank. The new men come in at
+// REPLACEMENT_MORALE, so a refilled platoon's morale moves towards it in proportion. Rates and
+// morale are estimates (raw volunteers with a few days' drill at most).
+constexpr int REPLACE_SQUADS_PER_HOUR = 1;
+constexpr float REPLACEMENT_MORALE = 50.0f;
+
+// Reinforcements (work board MRK-07): vehicles, guns and trucks are not bought. A lost one is
+// replaced only by asking the company's headquarters for reinforcements for the unit (a request
+// for what the unit is short of), which arrive at the trains REINF_MIN_DELAY_MIN to
+// REINF_MIN_DELAY_MIN + REINF_EXTRA_DELAY_MIN minutes later (two to three days, drawn at the
+// request). They are handed over to the unit once it is at the trains (as for resupply and
+// replacements), with fresh crews: morale and fuel and ammunition of the new vehicles mix into the unit's
+// by their share. One request per unit at a time; a unit wiped out in the meantime loses it, and a
+// platoon that has been wiped out is not raised again. The wait is the whole cost: there is no
+// price. The delay and the fresh crews' morale are estimates.
+constexpr int REINF_MIN_DELAY_MIN = 2 * 1440;
+constexpr int REINF_EXTRA_DELAY_MIN = 1440;
+constexpr float REINFORCEMENT_MORALE = 70.0f;
+struct Reinforcement {
+    int unit = -1;       // the unit they are for
+    int count = 0;       // vehicles, guns or trucks asked for
+    int64_t asked = 0;   // when the request was made
+    int64_t due = 0;     // when they reach the trains
+};
 
 // Time a unit needs to acquire a target and to work through each engagement cycle. Crew
 // condition does not change how many vehicles fight (that is the binary in-the-fight count);
@@ -378,6 +445,57 @@ struct FireNetLink {
     int distance = 0;         // hexes to the guns (direct, cut) or to the relay (relay)
 };
 constexpr int FIRE_RELAY_MIN = 2; // minutes a relayed call for fire adds (estimate)
+
+// Fire support requests. Any unit may call for fire; a call goes into its fire support pool,
+// and any gun unit assigned to that pool may take it (calls the player ordered first, then
+// the oldest). Observed fire needs a spotter: some unit of the pool with eyes on the target that
+// can reach the fire net; with none for FS_LOST_SIGHT_MIN the mission ends. Blind fire, on a
+// place nobody sees, only on the player's direct order to the guns, at FS_BLIND_ACCURACY.
+constexpr int FS_POOLS = 3;              // pools 1..3; every unit starts in pool 1
+constexpr int FS_PLAYER_CYCLES = 3;      // fire cycles in a mission the player calls (about 12 minutes)
+constexpr int FS_LOST_SIGHT_MIN = 2;     // minutes without a spotter before an observed mission ends
+constexpr float FS_BLIND_ACCURACY = 0.4f; // hit chance of unobserved fire against observed (estimate)
+// Danger close: own troops within this many hexes of the target (about 500 m). Units do not
+// call fire that close to their own; the player may, and the rounds then suppress those troops
+// and, each fire cycle, knock out one of their elements with FS_FRIENDLY_FIRE_CHANCE (estimate).
+constexpr int DANGER_CLOSE_HEX = 1;
+// Registered targets: a target reference point has its firing data worked out beforehand, so a
+// mission on one is laid on in about 2 minutes (a shift, not a new mission), and fire on it
+// unobserved hits at FS_REGISTERED_ACCURACY of observed (estimate) instead of FS_BLIND_ACCURACY.
+constexpr float FS_REGISTERED_ACCURACY = 0.7f;
+constexpr int FS_PLAN_CYCLES = 2;       // fire cycles a fire plan puts on each target by default
+constexpr int MAX_FIRE_PLANS = 26;
+constexpr int MAX_PLAN_TARGETS = 12;
+// A fire plan: fires on target reference points, set up beforehand and fired on the player's
+// word (on call) or at a set time. Firing it is the player's direct order, so its calls need no
+// spotter; any guns of its pool take them, ahead of the units' own calls.
+struct FirePlan {
+    int id = 0;
+    std::string name;             // "Plan A"
+    uint8_t pool = 1;
+    std::vector<HexCoord> targets; // the TRPs' hexes when the plan was made
+    int cycles = FS_PLAN_CYCLES;   // per target
+    int64_t at = -1;               // fire at this minute, -1 on call
+    int64_t fired_at = -1;         // when it was last fired (-1 never)
+};
+constexpr float FS_FRIENDLY_FIRE_CHANCE = 0.05f;
+struct FireRequest {
+    int id = 0;
+    int8_t side = 0;
+    int caller = -1;          // the unit that called; for blind fire, the guns themselves
+    uint8_t pool = 1;
+    HexCoord at;              // the target hex (the target unit's, updated while it is seen)
+    int target = -1;          // an enemy unit, or -1: fire on the hex (area fire)
+    bool player = false;      // called on the player's order
+    bool blind = false;       // no spotter: the player's direct order to `gun`
+    int64_t posted = 0;
+    int64_t not_before = 0;   // blind fire: when the order reaches the guns
+    int gun = -1;             // the gun unit that took it, -1 waiting
+    int cycles_left = -1;     // fire cycles still to fire, -1 while the target is seen (automatic calls)
+    int64_t spotted = 0;      // last minute a spotter had eyes on the target
+    bool danger_close = false; // own troops within DANGER_CLOSE_HEX of the target (player calls only)
+    bool planned = false;      // from a fire plan: needs no spotter, taken by the pool's guns
+};
 
 // Suppression. One fire cycle at a unit adds (100 - s) x (1 - e^(-S / SUPP_S0)), where S sums
 // the shooters' elements x their weight per element and cycle: about 1 for one 155 mm round
@@ -437,6 +555,38 @@ struct Formation {
 
 enum Outcome : uint8_t { OUT_ONGOING = 0, OUT_VICTORY, OUT_DEFEAT };
 
+// Weather: the real weather of spring 1989, three-hourly reports of the station nearest the
+// company's home town (NOAA ISD, baked by tools/bake_weather.py into core/src/weather_1989.inc);
+// outside those dates, or on a map with no coordinates, a random model on its own dice.
+// Visibility caps spotting range; rain and snow wet the ground, which slows movement off the
+// roads until it dries.
+enum Weather : uint8_t { W_CLEAR = 0, W_OVERCAST, W_RAIN, W_FOG, W_SNOW, W_MIST, W_COUNT };
+const char *weather_name(int w);           // "clear", "overcast", ...
+float typical_visibility_m(int w);         // the random model's visibility for a kind
+float mud_factor(int mobility, float wet); // off-road step cost factor on ground this wet (0-1)
+// One observation: minute from 14 Apr 1989 00:00 (UTC+2), kind, visibility in 10 m, cloud in
+// eighths (9 unknown), temperature in 0.1 C (-9999 unknown), rain rate in 0.1 mm/h.
+struct WeatherObs {
+    int32_t minute;
+    uint8_t kind;
+    uint16_t vis10;
+    uint8_t cloud;
+    int16_t temp10;
+    uint16_t rain10;
+};
+struct WeatherStation {
+    const char *wmo;
+    const char *name;
+    double lat, lon;
+    const WeatherObs *obs;
+    int count;
+};
+int weather_station_count();
+const WeatherStation &weather_station(int i);
+int weather_station_by_wmo(const char *wmo); // -1 if unknown
+// The station nearest a world position (metres), or -1 on a map with no coordinates.
+int nearest_weather_station(const Map &map, Vec2 world);
+
 enum EventKind : uint8_t {
     EV_INFO = 0,
     EV_CONTACT,
@@ -457,11 +607,18 @@ struct Event {
     std::string text;
 };
 
+// Wages (MRK-07): paid with the food at 06:00 from the company's cash, per man on the rolls.
+// 10 DM a day is an estimate (about 300 DM a month, a hired hand's pay, not a wage for a
+// skilled man): 289 men cost ~2,900 DM a day and the starting 20,000 DM lasts a week. A company
+// that cannot pay in full pays what it has and every unit's morale drops by UNPAID_MORALE_HIT.
+constexpr double WAGE_DM_PER_MAN_DAY = 10.0;
+constexpr float UNPAID_MORALE_HIT = 5.0f;
+
 struct CompanyStock {
     double diesel_l = 30000, ammo_t = 60, food_kg = 6000;
     int personnel = 0;
-    double cash = 20000;   // Deutsche Mark (1989 prices); wages and purchases come later (MRK-07)
-    int replacements = 0;  // men levied from holdings, waiting to fill losses (MRK-10)
+    double cash = 20000;   // Deutsche Mark (1989 prices); wages are paid from it (WAGE_*); vehicles are not bought: see Reinforcement (MRK-07)
+    int replacements = 0;  // men levied from holdings, waiting to fill squads (see REPLACE_*, MRK-10)
     // Consumption, smoothed hourly: what the trains hand out per hour. Days of supply follow.
     double rate_diesel_lph = 0, rate_ammo_tph = 0;
 };
@@ -622,6 +779,19 @@ public:
     std::vector<uint8_t> save_state() const;
     bool load_state(const uint8_t *data, size_t size, std::string *error = nullptr);
     bool is_night() const;
+    // Weather.
+    uint8_t weather = W_CLEAR;
+    float ground_wet = 0.0f;     // 0 dry ... 1 sodden: rain and snow wet it, sun and wind dry it
+    int64_t weather_since = 0;   // minute the current weather set in
+    float visibility_m = 20000;  // horizontal visibility now, metres (measured, or the model's)
+    float temperature_c = -99;   // -99 unknown
+    int8_t cloud_eighths = 9;    // 9 unknown
+    int weather_station = -1;    // index into the baked stations, or -1 (the random model)
+    bool weather_real() const;   // the weather now is a real 1989 report
+    float sight_limit_hexes() const; // how far anyone can spot in this visibility (at least 1)
+    void set_weather(int w, float wet); // for tests, harnesses and the sandbox: the random model's kind
+    void set_weather_station(int station); // -1 for the random model; reads the report for now
+    void update_weather(bool announce = true); // hourly; also at setup and on a station change
     std::string time_string() const { return time_string_at(time_min); }
     static std::string time_string_at(int64_t minutes);
     std::string place_name(HexCoord h) const; // "in Korec" or "8 km E of Wolze"
@@ -674,6 +844,45 @@ public:
     // can reach the guns; 0 an observer on the net (or the guns themselves) sees it; 1 it is
     // seen by someone whose call is relayed (FIRE_RELAY_MIN more). *observer: who sees it.
     int fire_call(const Unit &battery, const Unit &target, int *observer = nullptr) const;
+    // Fire support requests (see FireRequest).
+    std::vector<FireRequest> fire_requests;
+    int next_fire_request = 1;
+    // The player orders a unit to call for fire on a hex it (or another unit of its pool) can
+    // see. Returns the request id, or -1 with *why saying what stops it.
+    int call_for_fire(int caller, HexCoord at, std::string *why = nullptr, int cycles = FS_PLAYER_CYCLES);
+    // The player orders gun unit `gun` to fire on a hex nobody need see (blind fire). It goes
+    // through the guns' command delay. Returns the request id or -1 (*why).
+    int order_blind_fire(int gun, HexCoord at, std::string *why = nullptr, int cycles = FS_PLAYER_CYCLES);
+    bool cancel_fire_request(int request_id);
+    // The player takes over a unit's own call: it goes ahead of the queue like the player's calls
+    // (guns on hold or return fire take it too), still while the target is seen.
+    bool prioritise_fire_request(int request_id);
+    void set_fs_pool(int unit_id, int pool); // 1..FS_POOLS; takes effect at once (a net assignment)
+    // A unit of the request's side and pool with eyes on its target that can reach the fire net;
+    // -1 none.
+    int fire_spotter(const FireRequest &r) const;
+    const FireRequest *fire_request(int id) const;
+    // Can any gun of this pool reach the hex?
+    bool pool_guns_reach(int side, int pool, HexCoord at) const;
+    // Fire plans.
+    std::vector<FirePlan> fire_plans;
+    int next_fire_plan = 1;
+    // A plan on these hexes (normally TRPs) for the guns of `pool`: on call (at < 0) or at minute
+    // `at`. Returns its id, or -1 with *why.
+    int create_fire_plan(const std::string &name, int pool, const std::vector<HexCoord> &targets, int cycles,
+                         int64_t at, std::string *why = nullptr);
+    // Fires a plan now: one planned call per target (skipping no-fire areas and own troops' hexes).
+    // Returns the calls made, -1 if no such plan.
+    int fire_fire_plan(int plan_id);
+    bool delete_fire_plan(int plan_id);
+    bool at_trp(int side, HexCoord h) const; // a target reference point of the side's in this hex
+    // Inside one of the side's no-fire areas (only the player marks them)?
+    bool in_no_fire_area(int side, HexCoord h) const;
+    // Distance in hexes to the nearest unit of `side` within `radius` of h, or -1.
+    int own_troops_within(int side, HexCoord h, int radius) const;
+    // A danger-close fire cycle: the rounds suppress the gun's own side's troops near the target
+    // and may knock out one of their elements (FS_FRIENDLY_FIRE_CHANCE each).
+    void danger_close_rounds(const Unit &gun, const FireRequest &r);
     bool observes(const Unit &o, const Unit &t) const; // o has eyes on t now (range and sight line)
     // Suppression one element of this shooter puts on a soft target in the open per fire cycle.
     static float suppression_weight(const Unit &shooter);
@@ -694,7 +903,7 @@ public:
     static constexpr float DIRECT_FIRE_WEIGHT = MURKS_DIRECT_FIRE_WEIGHT;
     bool reachable(HexCoord a, HexCoord b) const; // same connected piece of land
     const SimStats &stats() const { return stats_; }
-    void reseed_rng(uint64_t s) { rng_.reseed(s * 31ull + 7); } // for tests and harnesses
+    void reseed_rng(uint64_t s) { rng_.reseed(s * 31ull + 7); wx_rng_.reseed(s * 131ull + 0xA11CEull); } // for tests and harnesses
 
     // Holdings. holding_at: the holding whose footprint holds the hex, -1 none. in_place: the
     // unit stands inside the holding's footprint.
@@ -703,6 +912,10 @@ public:
     // Units of `side` present in the place (alive, on the map, not trucks); militia count for
     // their owner.
     int present_in(const Holding &h, int side) const;
+    // The day's wage bill (DM) at the present headcount, and the days the cash covers it
+    // (1e9 with no bill). Income from holdings is not counted: it is what the trains collect.
+    double wage_bill() const { return stock.personnel * WAGE_DM_PER_MAN_DAY; }
+    double days_of_cash() const { return wage_bill() > 0 ? stock.cash / wage_bill() : 1e9; }
     // Daily yield into the holding's own stock at its present loyalty (cash DM, food kg).
     void daily_yield(const Holding &h, double &cash, double &food_kg) const;
     int militia_max_squads(const Holding &h) const;
@@ -710,6 +923,13 @@ public:
     // Raise militia at an own town (on/off). false if the holding can't (not a town, not owned,
     // loyalty under 25).
     bool set_training(int hid, bool on);
+    // Engineers (see ENGINEER_*). train_engineers: starts a course at an own town ("" or why not).
+    // build: the engineer unit starts a garage or depot where it stands ("" or why not).
+    // at_garage / depot_at: a unit halted at an own garage, or the own depot it stands at (-1).
+    std::string train_engineers(int hid);
+    std::string build(int unit_id, int kind);
+    bool at_garage(const Unit &u) const;
+    int depot_at(const Unit &u) const;
     // Requisition at an own town with an own unit present: moves goods into the holding's stock
     // (men into the company's replacement pool) at a loyalty cost. Returns "" on success, else
     // the reason.
@@ -729,7 +949,7 @@ public:
     // on the map and taken off for either side; the start time can be changed until the clock
     // first moves; the hostile AI can be switched off (hostiles then make no moves of their own,
     // but still fire by their rules of engagement and rearm). All saved with the game.
-    enum SandboxKind { SB_TANK = 0, SB_MECH, SB_RIFLE, SB_RECON, SB_BATTERY, SB_HQ, SB_SUPPLY, SB_KIND_COUNT };
+    enum SandboxKind { SB_TANK = 0, SB_MECH, SB_RIFLE, SB_RECON, SB_BATTERY, SB_HQ, SB_SUPPLY, SB_ENGINEERS, SB_KIND_COUNT };
     bool sandbox = false;
     bool hostile_ai = true; // also drives the rival side in the three-way
     uint8_t scenario = SC_CONTRACT; // ScenarioKind
@@ -758,6 +978,29 @@ public:
     // a town nearby, services park in the nearest town as their home. Returns the id or -1.
     int sandbox_place_civilian(int kind, HexCoord at);
     bool sandbox_remove_civilian(int id);
+
+    // Replacements (see REPLACE_*). replacement_squads: the unit whose squads the pool fills for
+    // u (u itself for a rifle platoon or squads on foot, the squads aboard an APC/IFV platoon),
+    // -1 none. squads_short: squads that unit could take now (up to its establishment; mounted
+    // squads up to one a vehicle left). men_per_squad: what one squad costs the pool.
+    // replace_rate: squads an hour this unit would get at the trains now (resting, acting HQ).
+    int replacement_squads(const Unit &u) const;
+    int squads_short(const Unit &u) const;
+    // Reinforcements (see Reinforcement). vehicles_short: vehicles, guns or trucks this unit is
+    // short of and has not already asked for (0 for infantry, whose men are the replacements, and
+    // for units that cannot ask). request_reinforcements: the minutes until they arrive, or -1
+    // with the reason in `why` (nothing short, already asked, no headquarters to ask).
+    // reinforcement_for: the unit's pending request, or nullptr.
+    std::vector<Reinforcement> reinforcements;
+    int vehicles_short(const Unit &u) const;
+    int request_reinforcements(int unit_id, std::string *why = nullptr);
+    const Reinforcement *reinforcement_for(int unit_id) const;
+    static int men_per_squad(const Unit &squads);
+    float replace_rate(const Unit &u) const { return replace_rate(u, acting_hq(0) >= 0 && units[acting_hq(0)].type != U_HQ); }
+    // Halted within TRAINS_REACH hexes of the trains (the HQ or acting commander) and out of the
+    // fight for 30 minutes: where resupply and replacements reach a unit of the company.
+    static constexpr int TRAINS_REACH = 3;
+    bool at_trains(const Unit &u) const { return at_trains(u, acting_hq(0)); }
     // A unit the player may order: not militia, and not a column working a route.
     bool orderable(const Unit &u) const;
 
@@ -787,6 +1030,7 @@ private:
     HexCoord slot_for(const Group &g, int k, HexCoord center, float heading) const;
     void deploy_if_off_road(Unit &u);
     void update_combat();
+    void update_fire_requests(); // calls for fire: expire, automatic calls, guns take them
     void update_suppression();
     void dismount_now(Unit &carrier);
     void start_mount(Unit &ordered);
@@ -802,6 +1046,12 @@ private:
     void setup_holdings();
     void update_holdings();              // hourly: presence, capture, loyalty, militia training
     void update_trains_at_depot(int hq); // hourly: the trains draw from an own holding they stand at
+    bool at_trains(const Unit &u, int hq) const;
+    static float replace_rate(const Unit &u, bool acting);
+    void replace_losses(int hq, bool acting); // hourly: the replacement pool fills squads (MRK-10)
+    void deliver_reinforcements(int hq);       // hourly: arrived reinforcements go to units at the trains (MRK-07)
+    void update_building();                    // hourly: engineers at work, finished garages and depots
+    void wreck(Holding &h);                    // an enemy wrecks a garage or depot
     void update_convoys();               // every tick: the convoy state machine
     bool convoy_arrive_or_repath(Unit &u, HexCoord target, int reach); // true once halted within reach
     void load_convoy(Unit &u, SupplyRoute &r);
@@ -843,6 +1093,7 @@ private:
     bool clock_started_ = false; // the clock has moved since setup (locks the sandbox start time)
     // Civilians (MRK-34), in civilians.cpp.
     Rng civ_rng_;                           // their own dice: spawning never shifts the military rolls
+    Rng wx_rng_;                            // the weather's own dice, for the same reason
     int civ_next_id_ = 0;
     int civ_paths_this_tick_ = 0;
     std::vector<int> active_towns_;         // settlements within reach of the fighting, hourly

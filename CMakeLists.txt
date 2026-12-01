@@ -19,6 +19,7 @@ add_library(murks_core STATIC
     core/src/render_data.cpp
     core/src/sim.cpp
     core/src/civilians.cpp
+    core/src/weather.cpp
 )
 target_include_directories(murks_core PUBLIC core/include)
 
@@ -60,11 +61,11 @@ target_link_libraries(team_detach_test PRIVATE murks_core)
 add_executable(oob_assign_test tests/oob_assign_test.cpp)
 target_link_libraries(oob_assign_test PRIVATE murks_core)
 
-# Holdings, militia and supply routes: capture, loyalty, levy, training, convoys, save/load. build/holdings_test
 # Checks the planning map against the rules (going, line of sight, tints). build/planning_test
 add_executable(planning_test tests/planning_test.cpp)
 target_link_libraries(planning_test PRIVATE murks_core)
 
+# Holdings, militia and supply routes: capture, loyalty, levy, training, convoys, save/load. build/holdings_test
 add_executable(holdings_test tests/holdings_test.cpp)
 target_link_libraries(holdings_test PRIVATE murks_core)
 
@@ -88,6 +89,34 @@ target_link_libraries(slope_test PRIVATE murks_core)
 add_executable(three_way_test tests/three_way_test.cpp)
 target_link_libraries(three_way_test PRIVATE murks_core)
 
+# Replacements fill knocked-out squads at the trains (MRK-10). build/replacements_test
+add_executable(replacements_test tests/replacements_test.cpp)
+target_link_libraries(replacements_test PRIVATE murks_core)
+
+# Wages (MRK-07): the men are paid from the cash at 06:00, an unpaid company loses morale. build/wages_test
+add_executable(wages_test tests/wages_test.cpp)
+target_link_libraries(wages_test PRIVATE murks_core)
+
+# Reinforcements (MRK-07): lost vehicles come back by request in two to three days, save/load. build/reinforcements_test
+add_executable(reinforcements_test tests/reinforcements_test.cpp)
+target_link_libraries(reinforcements_test PRIVATE murks_core)
+
+# Mixed ground (hedgerows, copses): going, cover, concealment, planning keys. build/mixed_terrain_test
+add_executable(mixed_terrain_test tests/mixed_terrain_test.cpp)
+target_link_libraries(mixed_terrain_test PRIVATE murks_core)
+
+# Engineers: trained from militia, garages and depots, wrecking, save/load. build/engineers_test
+add_executable(engineers_test tests/engineers_test.cpp)
+target_link_libraries(engineers_test PRIVATE murks_core)
+
+# Weather: visibility, wet ground, ten days of weather, save/load. build/weather_test
+add_executable(weather_test tests/weather_test.cpp)
+target_link_libraries(weather_test PRIVATE murks_core)
+
+# Fire support requests and pools: calls, spotters, blind fire, the player's calls first, save/load. build/fire_request_test
+add_executable(fire_request_test tests/fire_request_test.cpp)
+target_link_libraries(fire_request_test PRIVATE murks_core)
+
 # Real-map 4-day scripted runs over several seeds (needs zlib). build/playtest game/data/poland_1989.murkz 4 active 1989 8
 find_package(ZLIB)
 if(ZLIB_FOUND)
@@ -97,5 +126,8 @@ if(ZLIB_FOUND)
     #   build/render_shot game/data/poland_1989.murkz shot.ppm 880 560 40
     #   build/render_shot game/data/poland_1989.murkz bench
     add_executable(render_shot tests/render_shot.cpp)
+    # Marks mixed ground (hedgerows, copses) in a map baked before the bake did it: build/mark_mixed in.murkz out.murkz
+    add_executable(mark_mixed tools/mark_mixed.cpp)
+    target_link_libraries(mark_mixed PRIVATE murks_core ZLIB::ZLIB)
     target_link_libraries(render_shot PRIVATE murks_core ZLIB::ZLIB)
 endif()

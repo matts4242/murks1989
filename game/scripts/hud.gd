@@ -18,6 +18,8 @@ signal command(name: String)        # orders: panel, Orders menu, right-click me
 signal menu_action(name: String)    # game level: start, continue, new_game, title, quit, save, load, resume, ...
 signal event_clicked(pos: Vector2)
 signal end_choice(choice: String)    # end screen: continue / load / restart / quit
+signal fscc_action(meta: String)     # FSCC panel links: "unit_<id>", "at_<request>", "prio_<request>", "cancel_<request>", "newplan", "planfire_<id>", "plandel_<id>"
+signal plan_create(spec: Dictionary) # New fire plan dialog: {name, trps: [marking index], pool, cycles, at: "HH:MM" or ""}
 signal oob_pick(id: int, how: String) # order of battle row: "select", "add", "command" (double-click), "company"
 ## Order of battle: move units in the chain of command (MRK-36). how: "hq" (under the HQ `target`),
 ## "team" (into target's team), "company" (back under the company HQ) or "" (order only); then,
@@ -56,18 +58,21 @@ const VIEW_GROUPS := [
 	["Map", [["Grid", "Hex grid", KEY_G], ["KmGrid", "1 km map grid and grid references", KEY_G | KEY_MASK_SHIFT],
 		["Topo", "Topographic map: contour lines and heights", KEY_F8],
 		["Detail", "Painted terrain textures (off: flat colours)", KEY_F6],
-		["Edges", "Natural terrain edges (off: crisp hex borders)", 0]]],
+		["Edges", "Natural terrain edges (off: crisp hex borders)", 0],
+		["Tint", "Elevation tint (higher ground lighter)", 0],
+		["Steps", "Elevation step lines", 0]]],
 	["Units", [["Group", "Company grouping on the theater map", KEY_O],
 		["Vehicles", "Vehicles on counters (off: NATO symbols)", KEY_F7],
 		["Civilians", "Civilian traffic and services", KEY_F12]]],
 	["Command overlays", [["Direct command", "Direct command: who takes orders from whom", KEY_T],
 		["Fire support", "Fire support net and gun ranges", KEY_I],
+		["FSCC", "Fire support coordination (FSCC) panel", KEY_I | KEY_MASK_SHIFT],
 		["Supply", "Supply routes and convoys", KEY_F3],
 		["Sight", "Line of sight of the selected unit", KEY_V]]]]
 const LEVY_TIPS := ["0.1 kg a head from the town's larders (a farm collective gives 0.5). Loyalty -10.",
 	"0.5 L a head from garages and stations. Loyalty -10.",
 	"2 DM a head in taxes taken at once. Loyalty -15.",
-	"Every volunteer in the pool joins the company as replacements. Loyalty -15."]
+	"Every volunteer in the pool joins the company as replacements, who fill knocked-out infantry squads at the trains. Loyalty -15."]
 const SPEED_ITEMS := [["Pause", KEY_SPACE], ["1 min per second", KEY_1], ["5 min per second", KEY_2],
 	["30 min per second", KEY_3], ["2 hours per second", KEY_4], ["Max", KEY_5]]
 
@@ -120,6 +125,15 @@ var oob_hint := ""                  # the footer's own text, put back after a dr
 const PLAN_EYES := [[2.0, "2 m: on foot"], [3.0, "3 m: vehicle (as the rules)"], [10.0, "10 m: rooftop"], [30.0, "30 m: mast or tower"]]
 # Ruler and elevation profile panel (MRK-26)
 var ruler_panel: PanelContainer
+var fscc_panel: PanelContainer
+var fscc_text: RichTextLabel
+var plan_dialog: Control
+var plan_name: LineEdit
+var plan_trps: VBoxContainer
+var plan_pool: OptionButton
+var plan_cycles: SpinBox
+var plan_when: OptionButton
+var plan_time: LineEdit
 var ruler_title: Label
 var ruler_line: Label
 var ruler_refs: Label
@@ -143,6 +157,12 @@ var speed_index := 0
 var top_bar: PanelContainer
 var objective_panel: PanelContainer
 var status_panel: PanelContainer
+var situation_panel: PanelContainer   # top left: time, place, weather
+var sit_time: Label
+var sit_date: Label
+var sit_place: Label
+var sit_weather: Label
+var sit_ground: Label
 var log_panel: PanelContainer
 var log_fold: Button
 var log_filter_buttons: Array[Button] = []
@@ -189,12 +209,14 @@ var orders_hint: Label
 # roe / brk / shape / spacing / standoff: -1 mixed across the selection.
 var ord := {"has_own": false, "mode": -1, "roe": 0, "brk": 0, "pending": false, "delay": "",
 	"in_team": false, "can_form": false, "shape": -1, "spacing": -1, "team": "",
-	"standoff": 255, "default_standoff": 0, "can_dismount": false, "can_mount": false, "detached": false}
+	"standoff": 255, "default_standoff": 0, "can_dismount": false, "can_mount": false, "detached": false, "can_reinforce": false, "can_build": false,
+	"fs_pool": 1, "has_guns": false, "has_callers": false}
 
 # Holding panel (a town, farm collective or depot selected by its pennant)
 var holding_panel: PanelContainer
 var holding_text: RichTextLabel
 var train_button: Button
+var engineers_button: Button         # an own town: train engineers from its militia
 var levy_menu: MenuButton
 var route_menu: MenuButton
 var hold := {}                      # the holding shown, as world.get_holding gives it
@@ -238,8 +260,11 @@ func _ready() -> void:
 	_build_plan_panel()
 	_build_oob_panel()
 	_build_ruler_panel()
+	_build_fscc_panel()
+	_build_plan_dialog()
 	_build_sandbox_panel()
 	_build_status()
+	_build_situation()
 	_build_banners()
 	_build_end_screen()
 	_build_pause_menu()
@@ -571,9 +596,10 @@ func _fill_tools(pm: PopupMenu) -> void:
 	pm.add_separator("Map")
 	_add(pm, "1 km grid and grid references", "toggle", "KmGrid", KEY_G | KEY_MASK_SHIFT, true, 1 if toggle_state.get("KmGrid", false) else 0)
 	pm.add_separator("Markings")
-	var keys := [KEY_O, KEY_P, KEY_T, KEY_N]
+	var keys := [KEY_O, KEY_P, KEY_T, KEY_N, KEY_F]
 	var tips := ["A named objective at a point.", "A named line: click its points, right-click or Enter to finish.",
-		"A numbered target reference point (TRP 01, 02, ...).", "A short note on the map."]
+		"A numbered target reference point (TRP 01, 02, ...).", "A short note on the map.",
+		"1 km round a point: the company's guns fire on nothing inside it, whoever calls."]
 	for k in MapTools.MARK_NAMES.size():
 		_add(pm, String(MapTools.MARK_NAMES[k]), "menu", "mark_%d" % k, keys[k] | KEY_MASK_SHIFT, true, -1, tips[k])
 	_add(pm, "Clear all markings", "menu", "marks_clear", 0, not (t.marks as Array).is_empty(), -1,
@@ -624,6 +650,14 @@ func fill_orders(pm: PopupMenu, at_hex: bool, ctx: Dictionary) -> void:
 		var can_move: bool = ctx.get("can_move", true)
 		for i in MOVES.size():
 			_add(pm, String(MOVES[i][0]) + " here", "cmd", "move_here_%d" % i, int(MOVES[i][1]), can_move, -1, String(MOVES[i][2]))
+		if ord["has_callers"] or ord["has_guns"]:
+			var fsm := _submenu(pm, "Fire support")
+			if ord["has_callers"]:
+				_add(fsm, "Call for fire here", "cmd", "call_fire", 0, true, -1,
+					"The selected unit calls for fire on this place (3 fire cycles). Any guns in its fire support pool may take the call; yours go before the units' own calls. Someone in the pool must see the place.")
+			if ord["has_guns"]:
+				_add(fsm, "Fire here blind (guns)", "cmd", "blind_fire", 0, true, -1,
+					"The selected guns fire on this place with no observer: a direct order, through their command delay, fire unadjusted (less accurate).")
 		pm.add_separator()
 	else:
 		pm.add_separator("Next right-click sends")
@@ -637,11 +671,16 @@ func fill_orders(pm: PopupMenu, at_hex: bool, ctx: Dictionary) -> void:
 	_add(pm, "Fall back", "cmd", "fall_back", KEY_B, true, -1, "Withdraw about 6 km away from known enemies, or back to the HQ.")
 	var more := _submenu(pm, "More orders")
 	_add(more, "Regroup on the HQ", "cmd", "regroup", KEY_Y, true, -1, "Form up around the company HQ (or whoever took over from it).")
-	_add(more, "Rest & resupply", "cmd", "rest", KEY_N, true, -1, "At the HQ (or whoever took over from it): double refill rate, faster recovery.")
+	_add(more, "Rest & resupply", "cmd", "rest", KEY_N, true, -1, "At the HQ (or whoever took over from it): double refill rate and replacement squads, faster recovery.")
 	if ord["can_dismount"]:
 		_add(more, "Dismount the squads", "cmd", "dismount", KEY_COMMA, true, -1, "The vehicles halt and the squads get out to move and fight on foot.")
 	if ord["can_mount"]:
 		_add(more, "Mount up", "cmd", "mount", KEY_COMMA, true, -1, "The squads walk back to their vehicles and climb aboard (2 min once together).")
+	if ord["can_build"]:
+		_add(more, "Build a field garage here", "cmd", "build_4", 0, true, -1, "The engineers build a garage where they stand, in 24 hours if they stay. Requested reinforcements also join units halted there. An enemy in its hex wrecks it.")
+		_add(more, "Build a supply depot here", "cmd", "build_5", 0, true, -1, "The engineers build a depot where they stand, in 24 hours if they stay. Supply routes can carry to it and units halted there resupply from it. An enemy in its hex wrecks it.")
+	if ord["can_reinforce"]:
+		_add(more, "Request reinforcements", "cmd", "reinforce", 0, true, -1, "Ask the rear for the vehicles, guns or trucks the unit has lost. They reach the trains in two to three days and join once the unit is there. There is no price, only the wait.")
 	if ord["detached"]:
 		_add(more, "Rejoin team", "cmd", "rejoin", KEY_L | KEY_MASK_SHIFT, true, -1, "A member that left its formation on its own orders takes its place by the leader again.")
 	var st := _submenu(pm, "Standing orders")
@@ -655,6 +694,11 @@ func fill_orders(pm: PopupMenu, at_hex: bool, ctx: Dictionary) -> void:
 	for s2 in STANDOFFS:
 		var v: int = s2[1]
 		_add(so, String(s2[0]), "cmd", "standoff_%d" % v, 0, true, 3 if int(ord["standoff"]) == v else 2, _standoff_tip(v))
+	var fsp := int(ord["fs_pool"])
+	var pool := _submenu(st, "Fire support pool: " + ("mixed" if fsp < 1 else str(fsp)))
+	for i in range(1, 4):
+		_add(pool, "Pool %d" % i, "cmd", "fs_pool_%d" % i, 0, true, 3 if fsp == i else 2,
+			"Its calls for fire go to pool %d, and guns in pool %d take only calls made there. Applies at once." % [i, i])
 	var dso := _submenu(st, "Company default stand-off: " + _standoff_label(int(ord["default_standoff"])))
 	for i in range(1, STANDOFFS.size()):
 		var v: int = STANDOFFS[i][1]
@@ -926,6 +970,15 @@ func _build_holding_panel() -> void:
 		if hold.has("id"):
 			command.emit("holding_train_%d" % int(hold["id"])))
 	row.add_child(train_button)
+	engineers_button = _button("Train engineers")
+	engineers_button.tooltip_text = "Two militia squads take a 24-hour course and come back as an engineer platoon, which builds field garages and supply depots."
+	engineers_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	engineers_button.pressed.connect(func() -> void:
+		if hold.has("id"):
+			command.emit("holding_engineers_%d" % int(hold["id"])))
+	var row2 := HBoxContainer.new()   # a row of its own, so the panel keeps its width
+	col.add_child(row2)
+	row2.add_child(engineers_button)
 	levy_menu = MenuButton.new()
 	levy_menu.text = "Requisition ▾"
 	levy_menu.flat = false
@@ -1005,11 +1058,14 @@ func show_holding(hd: Dictionary, routes: Array, own_holdings: Array) -> void:
 		t += "\n[color=#b8c0a8]Hold the place with your units for %d hours, unopposed, to take it. A garrison blocks that.[/color]\n" % 2
 		holding_text.text = t
 		train_button.visible = false
+		engineers_button.visible = false
 		levy_menu.visible = false
 		route_menu.visible = false
 		return
 	train_button.visible = int(hd["kind"]) == 0
-	levy_menu.visible = true
+	engineers_button.visible = int(hd["kind"]) == 0
+	engineers_button.disabled = not hd.get("can_train_engineers", false)
+	levy_menu.visible = not hd.get("built", false)
 	route_menu.visible = true
 	t += _bar("Loyalty", float(hd["loyalty"]))
 	if hd.get("contested", false):
@@ -1023,6 +1079,14 @@ func show_holding(hd: Dictionary, routes: Array, own_holdings: Array) -> void:
 	t += "[color=#9fc8ff]%s[/color]\n" % ("The trains are parked here and draw from these stores." if hd.get("trains_here", false) else "Park the HQ here (or send a supply route) to move the stores to the company.")
 	if hd.get("training", false):
 		t += "Raising militia: next squad in %.1f days\n" % ((1.0 - float(hd.get("training_progress", 0.0))) * int(hd.get("train_days", 2)))
+	if hd.has("engineers_in"):
+		t += "[color=#c8f0a0]Engineer course: the platoon is ready in %d h[/color]\n" % ceili(int(hd["engineers_in"]) / 60.0)
+	elif int(hd["kind"]) == 0 and not hd.get("can_train_engineers", false):
+		t += "[color=#b8c0a8]Engineers need %d militia squads here to train[/color]\n" % int(hd.get("engineer_squads", 2))
+	if int(hd["kind"]) == 4:
+		t += "Requested reinforcements join units halted within 500 m of this garage, as at the trains.\n"
+	elif int(hd["kind"]) == 5:
+		t += "Units halted within 500 m resupply from these stores. Supply routes can carry to it.\n"
 	train_button.set_pressed_no_signal(hd.get("training", false))
 	train_button.disabled = not (hd.get("can_train", false) or hd.get("training", false))
 	if hold_routes.is_empty():
@@ -1083,7 +1147,7 @@ func _build_orders(parent: Control) -> void:
 	for d in [["Hold", "hold", "Stop and hold position. A team leader halts its team. Key H"],
 			["Fall back", "fall_back", "Withdraw about 6 km away from known enemies, or back to the HQ. Key B"],
 			["Regroup", "regroup", "Form up around the company HQ (or whoever took over from it). Key Y"],
-			["Resupply", "rest", "Rest & resupply at the HQ (or whoever took over from it): double refill rate, faster recovery. Key N"]]:
+			["Resupply", "rest", "Rest & resupply at the HQ (or whoever took over from it): double refill rate and replacement squads, faster recovery. Key N"]]:
 		var name: String = d[1]
 		var b := _small_button(d[0], false, d[2])
 		b.pressed.connect(func() -> void: command.emit(name))
@@ -1175,7 +1239,9 @@ func _update_fold_summaries() -> void:
 	var brk_t := (_choice_name(BREAKS, brk).to_lower() if brk >= 0 else "mixed")
 	var so := int(ord["standoff"])
 	var so_t := "S/O " + ((_standoff_label(int(ord["default_standoff"])) + " (co.)") if so == 255 else _standoff_label(so))
-	_set_fold_summary(standing_toggle, "%s · %s · %s" % [fire, brk_t, so_t])
+	var fsp := int(ord.get("fs_pool", 1))
+	var pool_t := "" if fsp == 1 else (" · FS pool %d" % fsp if fsp > 1 else " · mixed pools")
+	_set_fold_summary(standing_toggle, "%s · %s · %s%s" % [fire, brk_t, so_t, pool_t])
 	if ord["in_team"]:
 		var sh := int(ord["shape"])
 		var spc := SPREADS.find(int(ord["spacing"]))
@@ -1253,6 +1319,22 @@ func set_standoff_state(setting: int, default_value: int) -> void:
 
 
 ## Teams: whether the selection holds a detached member (shows Rejoin team).
+func set_build_state(can: bool) -> void:
+	ord["can_build"] = can
+
+
+func set_reinforce_state(can: bool) -> void:
+	ord["can_reinforce"] = can
+
+
+## Fire support: the selection's pool (-1 mixed), and whether it holds guns and units that can call.
+func set_fs_state(pool: int, has_guns: bool, has_callers: bool) -> void:
+	ord["fs_pool"] = pool
+	ord["has_guns"] = has_guns
+	ord["has_callers"] = has_callers
+	_update_fold_summaries()
+
+
 func set_rejoin_state(detached: bool) -> void:
 	ord["detached"] = detached
 	rejoin_button.visible = detached
@@ -1304,7 +1386,7 @@ func _mounted_line(info: Dictionary) -> String:
 			return mi + "%d aboard (%d men each) · Dismount: , key\n" % [int(info["squads_aboard"]), int(info["squad_men"])]
 		if info.get("squads_out", false):
 			var walking := " · walking back to mount up" if info.get("squads_mounting", false) else ""
-			return mi + "%d on foot as %s, %.1f km away%s\n" % [int(info["squads_count"]), info["squads_name"], float(info["squads_km"]), walking]
+			return mi + "%d on foot as %s, %s%s\n" % [int(info["squads_count"]), info["squads_name"], _km_away(float(info["squads_km"])), walking]
 		return mi + "[color=#ff6b4a]all lost[/color]\n"
 	if info.has("carrier_name"):
 		if not info.get("carrier_alive", false):
@@ -1312,7 +1394,59 @@ func _mounted_line(info: Dictionary) -> String:
 		if info.get("mounting", false):
 			return mi + "walking back to %s, %.1f km, to mount up\n" % [info["carrier_name"], float(info["carrier_km"])]
 		var fits := "" if info.get("can_mount", false) else "  [color=#ff6b4a](too few vehicles left to mount)[/color]"
-		return mi + "dismounted from %s (%d vehicles), %.1f km away%s\n" % [info["carrier_name"], int(info["carrier_vehicles"]), float(info["carrier_km"]), fits]
+		return mi + "dismounted from %s (%d vehicles), %s%s\n" % [info["carrier_name"], int(info["carrier_vehicles"]), _km_away(float(info["carrier_km"])), fits]
+	return ""
+
+
+## "1.4 km away", or "beside them" when closer than 100 m ("0.0 km away" reads as an error).
+func _km_away(km: float) -> String:
+	return "beside them" if km < 0.1 else "%.1f km away" % km
+
+
+## Replacements (MRK-10): squads short, and whether the company's pool is filling them.
+func _replacements_line(info: Dictionary) -> String:
+	var n := int(info.get("squads_short", 0))
+	if n <= 0:
+		return ""
+	var men := int(info["replace_men"])
+	var pool := int(info.get("replacements_pool", 0))
+	var t := "[color=#c8f0a0]Replacements[/color]  %d squad%s short (%d men each) · " % [n, "" if n == 1 else "s", men]
+	if pool < men:
+		return t + "[color=#ff6b4a]%d men in the pool: requisition men at an own town[/color]\n" % pool
+	if info.get("at_trains", false):
+		var r := float(info.get("replace_per_hour", 1.0))
+		var rate := ("%d squad%s an hour" % [int(r), "" if int(r) == 1 else "s"]) if r >= 1.0 else ("a squad every %d hours" % int(round(1.0 / r)))
+		return t + "[color=#5fd35f]filling at the trains, %s[/color]\n" % rate
+	return t + "%d men waiting: halt within %.1f km of the HQ, out of the fight\n" % [pool, float(info.get("trains_km", 1.5))]
+
+
+## "2 d 5 h" / "7 h" / "40 min" for a number of minutes.
+func _wait_text(minutes: int) -> String:
+	if minutes >= 1440:
+		return "%d d %d h" % [minutes / 1440, (minutes % 1440) / 60]
+	return "%d h" % (minutes / 60) if minutes >= 60 else "%d min" % minutes
+
+
+## Reinforcements (MRK-07): vehicles, guns or trucks the unit is short of, or the request on its way.
+func _build_line(info: Dictionary) -> String:
+	if not info.has("build_kind"):
+		return ""
+	return "[color=#c8f0a0]Building a %s[/color]  ready in about %s; moving off stops it\n" % [String(info["build_name"]).to_lower(), _wait_text(int(info["build_left"]))]
+
+
+func _reinforcement_line(info: Dictionary) -> String:
+	if info.has("reinf_count"):
+		var n := int(info["reinf_count"])
+		var what := "%d vehicle%s" % [n, "" if n == 1 else "s"]
+		var due := int(info["reinf_due_in"])
+		if due > 0:
+			return "[color=#c8f0a0]Reinforcements[/color]  %s on the way, at the trains in about %s\n" % [what, _wait_text(due)]
+		if info.get("reinf_at_trains", false):
+			return "[color=#5fd35f]Reinforcements[/color]  %s joining\n" % what
+		return "[color=#c8f0a0]Reinforcements[/color]  %s waiting at the trains: halt within %.1f km of the HQ, out of the fight\n" % [what, float(info.get("trains_km", 1.5))]
+	var short := int(info.get("vehicles_short", 0))
+	if short > 0:
+		return "[color=#ffc040]%d vehicle%s lost[/color] · request reinforcements\n" % [short, "" if short == 1 else "s"]
 	return ""
 
 
@@ -1388,7 +1522,7 @@ func _build_plan_panel() -> void:
 const SBX_KINDS := [["Tank platoon", "Own 4x T-55A, hostile 3x T-72M"], ["Mech platoon", "Own 3x BMP-1, hostile 3x BMP-2, with their squads aboard"],
 	["Rifle platoon", "Own 35 men with RPG-7, hostile 30 men"], ["Recon section", "Own 2x BRDM-2, hostile BRDM-2"],
 	["Battery", "Own 4x 2S1, hostile 3x 2S1"], ["HQ", "Own UAZ-469 with R-145 radio, hostile BTR-60PU"],
-	["Supply column", "6x Ural-375D (own side only)"]]
+	["Supply column", "6x Ural-375D (own side only)"], ["Engineers", "2 squads on GAZ-66 trucks: build garages and depots (own side only)"]]
 ## Civilian kinds (MRK-34), in World CivKind order.
 const SBX_CIV_KINDS := [["Car", "Trabant, Wartburg or Polski Fiat: drives to a town nearby"],
 	["Bus", "Ikarus coach: drives to a town nearby"], ["Tractor", "Farm tractor: drives to a town nearby, slowly"],
@@ -1510,7 +1644,7 @@ const OOB_SEL_BG := Color(0.55, 0.42, 0.08, 0.55)   # the selection (amber, as o
 const OOB_SUB_BG := Color(0.18, 0.4, 0.62, 0.45)    # under a selected commander (blue, as on the map)
 const OOB_SUB := Color("#7fd0ff")
 const OOB_TYPE_ABBR := {"HQ": "HQ", "Tank Plt": "Tank", "Mech Plt": "Mech", "Rifle Plt": "Rifle", "Recon Sect": "Recon",
-	"Arty Bty": "Arty", "Supply Col": "Trucks"}
+	"Arty Bty": "Arty", "Supply Col": "Trucks", "Engr Plt": "Engr"}
 
 
 func _build_oob_panel() -> void:
@@ -2182,6 +2316,176 @@ func show_plan(mode: int, names: Array, key: Array, info := "", eye_index := 1) 
 
 # --- Ruler and elevation profile (MRK-26) ----------------------------------------------
 
+## The FSCC panel (Shift+I): the company's gun units and the calls for fire in their pools.
+## Docked bottom right with the other tool panels. Links act on a call or centre the map.
+func _build_fscc_panel() -> void:
+	fscc_panel = PanelContainer.new()
+	fscc_panel.add_theme_stylebox_override("panel", _panel_style(0.9))
+	fscc_panel.visible = false
+	add_child(fscc_panel)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 4)
+	fscc_panel.add_child(col)
+	var head := HBoxContainer.new()
+	col.add_child(head)
+	var title := _label("Fire support coordination", 14, AMBER)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var close := Button.new()
+	close.text = "×"
+	close.flat = true
+	close.tooltip_text = "Close (Shift+I)"
+	close.pressed.connect(func() -> void: toggle_pressed.emit("FSCC"))
+	head.add_child(close)
+	fscc_text = RichTextLabel.new()
+	fscc_text.bbcode_enabled = true
+	fscc_text.fit_content = true
+	fscc_text.scroll_active = false
+	fscc_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	fscc_text.custom_minimum_size = Vector2(RIGHT_W - 24.0, 0)
+	fscc_text.add_theme_font_size_override("normal_font_size", 13)
+	fscc_text.add_theme_font_size_override("bold_font_size", 13)
+	fscc_text.meta_underlined = false
+	fscc_text.meta_clicked.connect(func(meta: Variant) -> void: fscc_action.emit(String(meta)))
+	col.add_child(fscc_text)
+
+
+## The New fire plan dialog: a name, the TRPs to fire on, the pool, fire cycles per target, and
+## on call or at a time.
+func _build_plan_dialog() -> void:
+	var body := VBoxContainer.new()
+	body.add_theme_constant_override("separation", 8)
+	body.custom_minimum_size = Vector2(460, 0)
+	var row := HBoxContainer.new()
+	row.add_child(_label("Name", 14, MUTED))
+	plan_name = LineEdit.new()
+	plan_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(plan_name)
+	body.add_child(row)
+	body.add_child(_label("Targets: target reference points (Shift+T marks one)", 14, MUTED))
+	plan_trps = VBoxContainer.new()
+	body.add_child(plan_trps)
+	var opts := HBoxContainer.new()
+	opts.add_theme_constant_override("separation", 10)
+	opts.add_child(_label("Pool", 14, MUTED))
+	plan_pool = OptionButton.new()
+	for i in range(1, 4):
+		plan_pool.add_item("Pool %d" % i)
+	opts.add_child(plan_pool)
+	opts.add_child(_label("Cycles each", 14, MUTED))
+	plan_cycles = SpinBox.new()
+	plan_cycles.min_value = 1
+	plan_cycles.max_value = 6
+	plan_cycles.value = 2
+	opts.add_child(plan_cycles)
+	body.add_child(opts)
+	var when := HBoxContainer.new()
+	when.add_theme_constant_override("separation", 10)
+	when.add_child(_label("Fire", 14, MUTED))
+	plan_when = OptionButton.new()
+	plan_when.add_item("On call (Fire now in the panel)")
+	plan_when.add_item("At a time")
+	when.add_child(plan_when)
+	plan_time = LineEdit.new()
+	plan_time.placeholder_text = "HH:MM"
+	plan_time.custom_minimum_size.x = 70
+	when.add_child(plan_time)
+	plan_when.item_selected.connect(func(i: int) -> void: plan_time.editable = i == 1)
+	body.add_child(when)
+	var hint := _label("The guns of the pool fire on each TRP when the plan is fired: no spotter needed, "
+		+ "laid on in about 2 minutes (registered targets), 70% of observed accuracy unobserved.", 12, MUTED)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	body.add_child(hint)
+	var create := _button("Create plan")
+	create.pressed.connect(_on_plan_create)
+	body.add_child(create)
+	plan_dialog = _build_dialog("New fire plan", body)
+
+
+## Opens the New fire plan dialog with the TRPs on the map (`trps`: [{i, name}]).
+func open_plan_dialog(trps: Array, default_name: String) -> void:
+	for c in plan_trps.get_children():
+		c.queue_free()
+	if trps.is_empty():
+		plan_trps.add_child(_label("No TRPs on the map yet: mark some with Shift+T.", 13, Color("#ff9a7a")))
+	for t in trps:
+		var cb := CheckBox.new()
+		cb.text = String(t["name"])
+		cb.set_meta("i", int(t["i"]))
+		cb.button_pressed = true
+		plan_trps.add_child(cb)
+	plan_name.text = default_name
+	plan_when.select(0)
+	plan_time.editable = false
+	plan_time.text = ""
+	plan_dialog.visible = true
+
+
+func _on_plan_create() -> void:
+	var picked := []
+	for c in plan_trps.get_children():
+		if c is CheckBox and (c as CheckBox).button_pressed:
+			picked.append(int(c.get_meta("i")))
+	plan_create.emit({"name": plan_name.text.strip_edges(), "trps": picked, "pool": plan_pool.selected + 1,
+		"cycles": int(plan_cycles.value), "at": plan_time.text.strip_edges() if plan_when.selected == 1 else ""})
+
+
+## Fills the FSCC panel. `guns`: [{id, name, pool, elems, elems_max, ammo, range_km, state}];
+## `calls`: get_fire_requests(); `plans`: get_fire_plans(). Rebuilt only when the text changes,
+## so links stay clickable.
+func set_fscc(guns: Array, calls: Array, plans: Array = [], now_min: int = 0) -> void:
+	if fscc_panel == null or not fscc_panel.visible:
+		return
+	var t := "[b]Guns[/b]\n"
+	if guns.is_empty():
+		t += "[color=#9a9a90]No gun units left.[/color]\n"
+	for g in guns:
+		var st := String(g["state"])
+		var sc := "#8bd450" if st == "ready" else ("#ff9a6a" if st.begins_with("firing") or st.begins_with("laying") else "#c8c8bc")
+		t += "[url=unit_%d]%s[/url]  [color=#9a9a90]pool %d · %d/%d guns · ammo %d%% · %.0f km[/color]\n   [color=%s]%s[/color]\n" % [
+			int(g["id"]), String(g["name"]), int(g["pool"]), int(g["elems"]), int(g["elems_max"]), int(g["ammo"]), float(g["range_km"]), sc, st]
+	t += "\n[b]Calls for fire[/b]\n"
+	if calls.is_empty():
+		t += "[color=#9a9a90]No calls. Units in contact call on their own; right-click > Fire support to call yourself.[/color]\n"
+	var sorted := calls.duplicate()
+	sorted.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if int(a["pool"]) != int(b["pool"]): return int(a["pool"]) < int(b["pool"])
+		if bool(a["player"]) != bool(b["player"]): return bool(a["player"])
+		return int(a["age_min"]) > int(b["age_min"]))
+	for q in sorted:
+		var who := "blind fire" if q["blind"] else String(q["caller_name"])
+		var mark := ("[color=#ffb347]●[/color] " if q["player"] else "[color=#9a9a90]○[/color] ") + ("[color=#ff6b4a][b]DANGER CLOSE[/b][/color] " if q.get("danger_close", false) else "")
+		var left := int(q["cycles_left"])
+		t += "%s[color=#9a9a90]P%d[/color] [url=at_%d]%s[/url] → %s, %s\n   [color=#c8c8bc]%s%s · %d′ old[/color]  " % [
+			mark, int(q["pool"]), int(q["id"]), who, String(q["target_name"]), String(q["place"]),
+			("%s · " % String(q["gun_name"])) if int(q["gun"]) >= 0 else "", String(q["state"]) + ((" · %d left" % left) if left > 0 else ""), int(q["age_min"])]
+		if not q["player"]:
+			t += "[url=prio_%d][color=#ffcc66]Priority[/color][/url]  " % int(q["id"])
+		t += "[url=cancel_%d][color=#ff8a7a]Cancel[/color][/url]\n" % int(q["id"])
+	t += "\n[b]Fire plans[/b]  [url=newplan][color=#ffcc66]New fire plan…[/color][/url]\n"
+	if plans.is_empty():
+		t += "[color=#9a9a90]None. Mark target reference points (Shift+T), then make a plan on them.[/color]\n"
+	for fp in plans:
+		var names: Array = fp["target_names"]
+		var shown := ", ".join(PackedStringArray(names.slice(0, 3))) + (", …" if names.size() > 3 else "")
+		var at := int(fp["at"])
+		var when := "on call" if at < 0 else "at %02d:%02d" % [(at % 1440) / 60, at % 60]
+		var fired := int(fp["fired_at"])
+		if fired >= 0:
+			when += " · fired %02d:%02d" % [(fired % 1440) / 60, fired % 60]
+		t += "[color=#ffb347]%s[/color]  [color=#9a9a90]P%d · %d target%s (%s) · %d cycles · %s[/color]\n   [url=planfire_%d][color=#ff8a5a]Fire now[/color][/url]  [url=plandel_%d][color=#ff8a7a]Delete[/color][/url]\n" % [
+			String(fp["name"]), int(fp["pool"]), names.size(), "" if names.size() == 1 else "s", shown, int(fp["cycles"]), when,
+			int(fp["id"]), int(fp["id"])]
+	t += "\n[color=#9a9a90]● your calls, taken first · ○ units' own calls[/color]"
+	if fscc_text.text != t:
+		fscc_text.text = t
+
+
+func set_fscc_visible(on: bool) -> void:
+	fscc_panel.visible = on
+	set_toggle("FSCC", on)
+
+
 func _build_ruler_panel() -> void:
 	ruler_panel = PanelContainer.new()
 	ruler_panel.add_theme_stylebox_override("panel", _panel_style(0.9))
@@ -2441,6 +2745,89 @@ func _build_status() -> void:
 	sp.visible = false
 
 
+## The situation window, top left under the contract line: the time, the major town nearest
+## the middle of the view, the weather and visibility, and how wet the ground is.
+func _build_situation() -> void:
+	var sp := PanelContainer.new()
+	sp.add_theme_stylebox_override("panel", _panel_style(0.82))
+	sp.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	sp.mouse_filter = Control.MOUSE_FILTER_PASS
+	sp.tooltip_text = "Time, the major town nearest the middle of the view, weather and visibility.\nVisibility is the share of a unit's clear-day spotting range; wet ground slows driving off the roads."
+	add_child(sp)
+	situation_panel = sp
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 0)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sp.add_child(col)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(row)
+	sit_time = _label("--:--", 22, Color(1, 0.95, 0.8))
+	row.add_child(sit_time)
+	sit_date = _label("", 13, Color(0.8, 0.8, 0.74))
+	sit_date.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(sit_date)
+	sit_place = _label("", 15, Color(0.92, 0.92, 0.86))
+	col.add_child(sit_place)
+	sit_weather = _label("", 14)
+	col.add_child(sit_weather)
+	sit_ground = _label("", 12, Color(0.75, 0.75, 0.7))
+	col.add_child(sit_ground)
+	for l in [sit_time, sit_date, sit_place, sit_weather, sit_ground]:
+		(l as Label).mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+const WEEKDAYS := ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+const MONTHS := ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const MONTH_DAYS := [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+const WEATHER_COL := [Color("#ffe9a8"), Color("#c9ced4"), Color("#8fb8ff"), Color("#d8dde2"), Color("#ffffff"), Color("#d3d8dc")] # clear, overcast, rain, fog, snow, mist
+
+## Fills the situation window. `minutes` counts from 14 April 1989, 00:00 (a Friday).
+func set_situation(minutes: int, place: String, wx: Dictionary) -> void:
+	if situation_panel == null:
+		return
+	var day := 13 + minutes / 1440   # 0-based day of April
+	var month := 3
+	var year := 1989
+	while day >= int(MONTH_DAYS[month]):
+		day -= int(MONTH_DAYS[month])
+		month += 1
+		if month == 12:
+			month = 0
+			year += 1
+	var m := minutes % 1440
+	sit_time.text = "%02d:%02d" % [m / 60, m % 60]
+	sit_date.text = "%s %d %s %d" % [WEEKDAYS[(4 + minutes / 1440) % 7], day + 1, MONTHS[month], year]
+	sit_place.text = place
+	if wx.is_empty():
+		sit_weather.text = ""
+		sit_ground.text = ""
+		return
+	var night: bool = wx.get("night", false)
+	var kind := int(wx.get("kind", 0))
+	var vis := float(wx.get("vis_km", 20.0))
+	var word := "good" if vis >= 10.0 else ("fair" if vis >= 4.0 else ("poor" if vis >= 1.0 else "very poor"))
+	var vis_txt := ("%.0f km" % vis) if vis >= 10.0 else ("%.1f km" % vis)
+	sit_weather.text = "%s%s · visibility %s (%s)" % [String(wx.get("name", "clear")).capitalize(), ", night" if night else "", vis_txt, word]
+	sit_weather.add_theme_color_override("font_color", (WEATHER_COL[clampi(kind, 0, WEATHER_COL.size() - 1)] as Color).darkened(0.25 if night else 0.0))
+	var wet := float(wx.get("wet", 0.0))
+	var ground := "Ground dry"
+	if wet >= 0.05:
+		ground = "Ground %s: off-road wheels +%d%%, tracks +%d%%" % [
+			"damp" if wet < 0.35 else ("wet" if wet < 0.7 else "sodden"),
+			roundi((float(wx["mud_wheeled"]) - 1.0) * 100.0), roundi((float(wx["mud_tracked"]) - 1.0) * 100.0)]
+	var src := ""
+	if wx.get("real", false):
+		var t := float(wx.get("temp_c", -99.0))
+		src = "\n%s, 1989 report%s" % [String(wx.get("station", "")), (", %d °C" % roundi(t)) if t > -90.0 else ""]
+	sit_ground.text = ground + src
+	situation_panel.tooltip_text = "Time, the major town nearest the middle of the view, weather and visibility.\n" + \
+		("The weather is the real weather of 1989: the three-hourly reports of the nearest weather station (%s), from NOAA's Integrated Surface Database." % String(wx.get("station", "")) if wx.get("real", false)
+		else "No 1989 report for this date or place: the weather follows a model of the season.") + \
+		"\nNobody can spot further than about half the visibility (%.1f km now). Wet ground slows driving off the roads." % float(wx.get("sight_km", 0.0))
+
+
 func _build_banners() -> void:
 	banner = _label("", 17, Color(1, 0.85, 0.5))
 	banner.set_anchors_preset(Control.PRESET_CENTER_TOP)
@@ -2618,7 +3005,7 @@ func hide_pause() -> void:
 
 ## Title screen or pause menu up: the map takes no input.
 func is_modal() -> bool:
-	return title_screen.visible or pause_screen.visible or ask_panel.visible
+	return title_screen.visible or pause_screen.visible or ask_panel.visible or (plan_dialog != null and plan_dialog.visible)
 
 
 ## A centred dialog with a title, a body and a Close button. Not modal: it sits over everything.
@@ -2661,13 +3048,14 @@ func _controls_body() -> Control:
 		["Time", [["Space", "Pause or resume"], ["1 – 5", "1 min, 5 min, 30 min, 2 h per second, max"],
 			[". (period)", "Step 15 minutes while paused"], ["P / U", "WeGo pulse / auto-pause on contact"]]],
 		["View", [["O  T  I", "Company grouping, direct command, fire support"],
+			["Shift+I", "Fire support coordination: guns and calls for fire"],
 			["F3", "Supply routes and convoys"],
 			["G  V  Z", "Hex grid, line of sight, fidelity zones"], ["M", "Whole map"]]],
 		["Holdings", [["Click a pennant", "Open the place's panel"],
 			["Right-click a town", "Raise militia, requisition, supply route"]]],
 		["Planning tools", [["Ctrl+drag, Shift+R", "Ruler: distance, bearing, travel time, profile"],
 			["Shift+G", "1 km grid and grid references"],
-			["Shift+O  P  T  N", "Mark an objective, phase line, TRP, note"],
+			["Shift+O  P  T  N  F", "Mark an objective, phase line, TRP, note, no-fire area"],
 			["Right-click a marking", "Rename or delete it"]]],
 		["Game", [["F5 / F9", "Quick save / quick load"], ["F1 / F2", "Controls / map data credits"],
 			["F4 / F6", "Map legend / painted terrain textures on or off"],
@@ -2711,6 +3099,7 @@ func _credits_body() -> Control:
 		"  processed by ESA WorldCover consortium. CC BY 4.0.\n" +
 		"Rivers, roads, railways: Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com.\n" +
 		"Place names and populations: GeoNames (geonames.org), CC BY 4.0. Some names changed to 1989 usage.\n" +
+		"Weather: the 1989 station reports of NOAA's Integrated Surface Database (NCEI), public domain.\n" +
 		"Local roads are generated; borders, roads and rail are not yet corrected to 1989.", 13, Color(0.9, 0.9, 0.85))
 
 
@@ -2740,6 +3129,9 @@ func close_dialog() -> bool:
 	if ask_panel.visible:
 		_ask_done(false)
 		return true
+	if plan_dialog != null and plan_dialog.visible:
+		plan_dialog.visible = false
+		return true
 	if help_panel.visible or credits_panel.visible or legend_panel.visible:
 		help_panel.visible = false
 		credits_panel.visible = false
@@ -2757,6 +3149,7 @@ func close_dialog() -> bool:
 const LEGEND_TERRAIN := [
 	[1, "Open ground", "Pasture and rough ground. Fast going, no cover."],
 	[2, "Fields", "Ploughed, sown or fallow parcels. Open; slower when wet."],
+	[6, "Mixed", "Small fields, hedgerows and copses: some cover, hides units sitting still at 2 km and more, slower going."],
 	[3, "Forest", "Light woods: cover from view and fire, slow for vehicles."],
 	[11, "Dense forest", "Tall, close timber: the best concealment, the slowest going."],
 	[4, "Wetland", "Marsh, bog and pools: very slow, little cover."],
@@ -2766,7 +3159,7 @@ const LEGEND_TERRAIN := [
 const LEGEND_LINES := [
 	["road_major", "Main road", "Trunk roads and motorways."],
 	["road", "Road", "Minor and local roads."],
-	["rail", "Railway", "With sleepers across it."],
+	["rail", "Railway", "Black and white dashes."],
 	["river_major", "Major river", "Crossed at bridges."],
 	["river", "River or stream", ""],
 	["bridge", "Bridge", "Pale deck with dark parapets."],
@@ -2825,7 +3218,7 @@ func _terrain_swatch(code: int) -> Control:
 func _draw_legend_swatch(sw: Control, kind: String) -> void:
 	var c := sw.size * 0.5
 	var k := 21.0 / 288.7   # metres on the map -> pixels in the swatch, as for a 21 px hex
-	var ground := Color8(124, 149, 77)
+	var ground := Color8(126, 140, 82)   # open ground, as the far-zoom palette (render_data.cpp base_color)
 	sw.draw_rect(Rect2(Vector2(0, c.y - 15), Vector2(sw.size.x, 30)), ground)
 	var a := Vector2(2, c.y)
 	var b := Vector2(sw.size.x - 2, c.y)
@@ -2834,13 +3227,15 @@ func _draw_legend_swatch(sw: Control, kind: String) -> void:
 			sw.draw_line(a, b, Color8(112, 46, 30), 58.0 * 2 * k)
 			sw.draw_line(a, b, Color8(230, 112, 58), 41.0 * 2 * k)
 		"road":
-			sw.draw_line(a, b, Color8(104, 82, 58), 36.0 * 2 * k)
-			sw.draw_line(a, b, Color8(242, 230, 192), 23.0 * 2 * k)
+			sw.draw_line(a, b, Color8(86, 84, 80), 36.0 * 2 * k)
+			sw.draw_line(a, b, Color8(248, 246, 238), 23.0 * 2 * k)
 		"rail":
-			sw.draw_line(a, b, Color8(44, 42, 46), 2.0)
-			for i in 7:
-				var x := a.x + (i + 0.5) * (b.x - a.x) / 7.0
-				sw.draw_line(Vector2(x, c.y - 28.0 * k), Vector2(x, c.y + 28.0 * k), Color8(44, 42, 46), 1.2)
+			sw.draw_line(a, b, Color8(40, 38, 42), 15.0 * 2 * k)
+			var dash := 120.0 * k
+			var x0 := a.x
+			while x0 < b.x:
+				sw.draw_line(Vector2(x0, c.y), Vector2(minf(x0 + dash, b.x), c.y), Color8(244, 242, 236), 9.0 * 2 * k)
+				x0 += dash * 2.0
 		"river_major":
 			sw.draw_line(a, b, Color8(64, 104, 144), 84.0 * 2 * k)
 			sw.draw_line(a, b, Color8(98, 146, 190), 70.0 * 2 * k)
@@ -2855,8 +3250,8 @@ func _draw_legend_swatch(sw: Control, kind: String) -> void:
 			var l := 130.0 * k
 			var w := 52.0 * k
 			sw.draw_line(c - Vector2(l, 0), c + Vector2(l, 0), Color8(232, 226, 210), w * 2.0)
-			sw.draw_line(a, b, Color8(104, 82, 58), 36.0 * 2 * k)
-			sw.draw_line(a, b, Color8(242, 230, 192), 23.0 * 2 * k)
+			sw.draw_line(a, b, Color8(86, 84, 80), 36.0 * 2 * k)
+			sw.draw_line(a, b, Color8(248, 246, 238), 23.0 * 2 * k)
 			for sgn in [-1.0, 1.0]:
 				sw.draw_line(c + Vector2(-l, w * sgn), c + Vector2(l, w * sgn), Color8(34, 30, 28), 1.2)
 				for e in [-1.0, 1.0]:
@@ -2915,7 +3310,7 @@ func _layout() -> void:
 	var top := top_bar.size.y + 6.0
 	var rx := vs.x - DOCK_PAD - RIGHT_W
 	var bottom := vs.y - DOCK_PAD
-	for p in [ruler_panel, plan_panel, sandbox_panel]:
+	for p in [ruler_panel, plan_panel, sandbox_panel, fscc_panel]:
 		var pc := p as Control
 		if pc.visible:
 			var h := pc.get_combined_minimum_size().y
@@ -2936,11 +3331,15 @@ func _layout() -> void:
 	if oob_panel.visible:
 		_dock(oob_panel, DOCK_PAD, below, LEFT_W, maxf(120.0, vs.y - DOCK_PAD - lh - 6.0 - below))
 		left_r = DOCK_PAD + LEFT_W + 6.0
+	var banner_y := below # banners stay centred over the map at the same height
+	if situation_panel != null:
+		_dock(situation_panel, left_r, below, 0.0, 0.0)
+		below += situation_panel.get_combined_minimum_size().y + 6.0
 	_dock(status_panel, left_r, below, 0.0, 0.0)
 	var cx := (left_r + map_r) * 0.5
 	var half := minf(390.0, (map_r - left_r) * 0.5 - 10.0)
-	_dock(banner, cx - half, below + 46.0, half * 2.0, 30.0)
-	_dock(toast, cx - half, below + 132.0, half * 2.0, 26.0)
+	_dock(banner, cx - half, banner_y + 46.0, half * 2.0, 30.0)
+	_dock(toast, cx - half, banner_y + 132.0, half * 2.0, 26.0)
 
 
 func _dock(c: Control, x: float, y: float, w: float, h: float) -> void:
@@ -2958,14 +3357,15 @@ func _dock(c: Control, x: float, y: float, w: float, h: float) -> void:
 
 func refresh(time_text: String, night: bool, stats: Dictionary, fps: float, map_stats: String) -> void:
 	time_label.text = time_text + ("  night" if night else "")
-	stock_label.text = "Diesel %s L%s   Ammo %.1f t%s   Food %s kg%s   Men %d%s   %s DM" % [
+	stock_label.text = "Diesel %s L%s   Ammo %.1f t%s   Food %s kg%s   Men %d%s   %s DM%s" % [
 		_thousands(int(stats["diesel_l"])), _days(float(stats.get("days_diesel", 1e9))),
 		float(stats["ammo_t"]), _days(float(stats.get("days_ammo", 1e9))),
 		_thousands(int(stats["food_kg"])), _days(float(stats.get("days_food", 1e9))),
 		int(stats["personnel"]), (" (+%d)" % int(stats["replacements"])) if int(stats.get("replacements", 0)) > 0 else "",
-		_thousands(int(stats.get("cash", 0.0)))]
-	stock_label.tooltip_text = "Company stocks; days of supply at the recent rate of use (shown on the bar under 30 days): diesel %s, ammunition %s, food %s. Men on the rolls (+ replacements waiting); cash. %d holding%s, %d trucks, %d route%s running." % [
+		_thousands(int(stats.get("cash", 0.0))), _days(float(stats.get("days_cash", 1e9)), 3.0)]
+	stock_label.tooltip_text = "Company stocks; days of supply at the recent rate of use (shown on the bar under 30 days, cash under 3): diesel %s, ammunition %s, food %s. Men on the rolls (+ replacements waiting: they fill knocked-out infantry squads at the trains); cash, which pays the men %s DM a day at 06:00 (%s of cash; an unpaid company loses morale). %d holding%s, %d trucks, %d route%s running." % [
 		_days_tip(float(stats.get("days_diesel", 1e9))), _days_tip(float(stats.get("days_ammo", 1e9))), _days_tip(float(stats.get("days_food", 1e9))),
+		_thousands(int(stats.get("wage_bill", 0.0))), _days_tip(float(stats.get("days_cash", 1e9))),
 		int(stats.get("holdings_owned", 0)), "" if int(stats.get("holdings_owned", 0)) == 1 else "s", int(stats.get("trucks", 0)),
 		int(stats.get("routes_active", 0)), "" if int(stats.get("routes_active", 0)) == 1 else "s"]
 	perf_label.visible = show_perf
@@ -3063,6 +3463,9 @@ func show_unit(info: Dictionary, count: int) -> void:
 		t += _stat("Strength", float(info["strength"])) + "\n"
 	t += _stats_line(float(info["morale"]), float(info["fuel"]), float(info["ammo"]), float(info["readiness"]))
 	t += "%s · %s\n" % [_situation(info), info["order"]]
+	t += _replacements_line(info)
+	t += _reinforcement_line(info)
+	t += _build_line(info)
 	if info.get("pending", false):
 		t += "[color=#ffd84a]%s order arrives in %d min[/color]\n" % [info["pending_kind"], int(info["pending_in"])]
 	if info.has("eta_minutes"):
@@ -3289,8 +3692,8 @@ func _days_tip(d: float) -> String:
 	return "not being used" if d >= 999.0 else ("%.1f d" % d if d < 10.0 else "%d d" % int(d))
 
 
-func _days(d: float) -> String:
-	if d >= 30.0:
+func _days(d: float, shown_under := 30.0) -> String:
+	if d >= shown_under:
 		return "" # only short supplies are shown; the tooltip has every figure
 	return " (%.1f d)" % d if d < 10.0 else " (%d d)" % int(d)
 

@@ -131,6 +131,21 @@ public:
     int get_time_minutes() const;
     String get_time_string() const;
     bool is_night() const;
+    Dictionary get_weather() const;          // kind, name, visibility, wet, night, since
+    void set_weather(int kind, double wet);  // sandbox and tests
+    void set_weather_station(int station);   // -1: the random model
+    // Fire support requests and pools.
+    Dictionary call_for_fire(int id, Vector2i hex);      // {id, why}
+    Dictionary order_blind_fire(int id, Vector2i hex);   // {id, why}
+    bool cancel_fire_request(int request_id);
+    bool prioritise_fire_request(int request_id);
+    void set_fs_pool(int id, int pool);
+    Array get_fire_requests() const;                     // the company's calls for fire
+    // Fire plans: targets are hexes (TRPs); at_min -1 = on call. {id, why}
+    Dictionary create_fire_plan(String name, int pool, Array targets, int cycles, int at_min);
+    int fire_fire_plan(int plan_id);
+    bool delete_fire_plan(int plan_id);
+    Array get_fire_plans() const;
     bool player_in_hot_zone() const;
     bool player_in_contact() const;
     Dictionary get_objectives() const;
@@ -150,6 +165,7 @@ public:
     Dictionary plan_leg(int id, Vector2i from, Vector2i to, int mode); // {minutes, path} (world positions)
     int order_hold(int id);
     int order_rejoin(int id); // detached team member takes its place again
+    int request_reinforcements(int id); // lost vehicles, guns or trucks come in 2-3 days (MRK-07); -1 if none can be asked
     int order_fall_back(int id);
     int order_regroup(int id, bool rest);
     int order_dismount(int id);
@@ -178,6 +194,8 @@ public:
     Dictionary get_holding(int hid) const;
     int holding_at(Vector2i hex) const;             // holding whose footprint holds the hex, -1 none
     bool set_training(int hid, bool on);            // raise militia at an own town
+    String train_engineers(int hid);                // engineer course at an own town: "" or why not
+    String build(int id, int kind);                 // engineers build a garage (4) or depot (5) where they stand
     String levy(int hid, int kind);                 // requisition (0 food, 1 fuel, 2 cash, 3 men); "" = done
     Dictionary set_supply_route(int source, int dest); // {"id": route or -1, "error": reason}
     bool cancel_supply_route(int rid);

@@ -98,6 +98,19 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_time_minutes"), &MurksWorld::get_time_minutes);
     ClassDB::bind_method(D_METHOD("get_time_string"), &MurksWorld::get_time_string);
     ClassDB::bind_method(D_METHOD("is_night"), &MurksWorld::is_night);
+    ClassDB::bind_method(D_METHOD("get_weather"), &MurksWorld::get_weather);
+    ClassDB::bind_method(D_METHOD("set_weather", "kind", "wet"), &MurksWorld::set_weather);
+    ClassDB::bind_method(D_METHOD("set_weather_station", "station"), &MurksWorld::set_weather_station);
+    ClassDB::bind_method(D_METHOD("call_for_fire", "id", "hex"), &MurksWorld::call_for_fire);
+    ClassDB::bind_method(D_METHOD("order_blind_fire", "id", "hex"), &MurksWorld::order_blind_fire);
+    ClassDB::bind_method(D_METHOD("cancel_fire_request", "request_id"), &MurksWorld::cancel_fire_request);
+    ClassDB::bind_method(D_METHOD("prioritise_fire_request", "request_id"), &MurksWorld::prioritise_fire_request);
+    ClassDB::bind_method(D_METHOD("set_fs_pool", "id", "pool"), &MurksWorld::set_fs_pool);
+    ClassDB::bind_method(D_METHOD("get_fire_requests"), &MurksWorld::get_fire_requests);
+    ClassDB::bind_method(D_METHOD("create_fire_plan", "name", "pool", "targets", "cycles", "at_min"), &MurksWorld::create_fire_plan);
+    ClassDB::bind_method(D_METHOD("fire_fire_plan", "plan_id"), &MurksWorld::fire_fire_plan);
+    ClassDB::bind_method(D_METHOD("delete_fire_plan", "plan_id"), &MurksWorld::delete_fire_plan);
+    ClassDB::bind_method(D_METHOD("get_fire_plans"), &MurksWorld::get_fire_plans);
     ClassDB::bind_method(D_METHOD("player_in_hot_zone"), &MurksWorld::player_in_hot_zone);
     ClassDB::bind_method(D_METHOD("player_in_contact"), &MurksWorld::player_in_contact);
     ClassDB::bind_method(D_METHOD("get_objectives"), &MurksWorld::get_objectives);
@@ -134,10 +147,13 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("poll_events"), &MurksWorld::poll_events);
     ClassDB::bind_method(D_METHOD("get_stats"), &MurksWorld::get_stats);
     ClassDB::bind_method(D_METHOD("order_rejoin", "id"), &MurksWorld::order_rejoin);
+    ClassDB::bind_method(D_METHOD("request_reinforcements", "id"), &MurksWorld::request_reinforcements);
     ClassDB::bind_method(D_METHOD("get_holdings"), &MurksWorld::get_holdings);
     ClassDB::bind_method(D_METHOD("get_holding", "hid"), &MurksWorld::get_holding);
     ClassDB::bind_method(D_METHOD("holding_at", "hex"), &MurksWorld::holding_at);
     ClassDB::bind_method(D_METHOD("set_training", "hid", "on"), &MurksWorld::set_training);
+    ClassDB::bind_method(D_METHOD("train_engineers", "hid"), &MurksWorld::train_engineers);
+    ClassDB::bind_method(D_METHOD("build", "id", "kind"), &MurksWorld::build);
     ClassDB::bind_method(D_METHOD("levy", "hid", "kind"), &MurksWorld::levy);
     ClassDB::bind_method(D_METHOD("set_supply_route", "source", "dest"), &MurksWorld::set_supply_route);
     ClassDB::bind_method(D_METHOD("cancel_supply_route", "rid"), &MurksWorld::cancel_supply_route);
@@ -624,6 +640,152 @@ int MurksWorld::advance(int ticks, double budget_ms) { return generated_ ? world
 int MurksWorld::get_time_minutes() const { return (int)world_.time_min; }
 String MurksWorld::get_time_string() const { return to_gd(world_.time_string()); }
 bool MurksWorld::is_night() const { return world_.is_night(); }
+
+// Weather: what the info window and the unit panel show.
+Dictionary MurksWorld::get_weather() const {
+    Dictionary d;
+    d["kind"] = (int)world_.weather;
+    d["name"] = String(murks::weather_name(world_.weather));
+    d["vis_km"] = world_.visibility_m / 1000.0;
+    d["sight_km"] = world_.sight_limit_hexes() * 0.5;           // nobody spots further than this now
+    d["temp_c"] = world_.temperature_c;                          // -99 unknown
+    d["cloud"] = (int)world_.cloud_eighths;                      // eighths, 9 unknown
+    d["real"] = world_.weather_real();                           // a 1989 station report
+    d["station_index"] = world_.weather_station;
+    d["station"] = world_.weather_station >= 0 ? String::utf8(murks::weather_station(world_.weather_station).name) : String();
+    d["wet"] = world_.ground_wet;
+    d["night"] = world_.is_night();
+    d["since_min"] = (int64_t)(world_.time_min - world_.weather_since);
+    // Off-road going on this ground, as a factor on the dry time.
+    d["mud_tracked"] = murks::mud_factor(murks::M_TRACKED, world_.ground_wet);
+    d["mud_wheeled"] = murks::mud_factor(murks::M_WHEELED, world_.ground_wet);
+    d["mud_foot"] = murks::mud_factor(murks::M_FOOT, world_.ground_wet);
+    return d;
+}
+
+void MurksWorld::set_weather(int kind, double wet) { world_.set_weather(kind, (float)wet); }
+void MurksWorld::set_weather_station(int station) { world_.set_weather_station(station); }
+
+static bool own_unit(const murks::World &w, int id);
+
+// Fire support requests and pools.
+Dictionary MurksWorld::call_for_fire(int id, Vector2i hex) {
+    Dictionary d;
+    std::string why;
+    const int r = own_unit(world_, id) ? world_.call_for_fire(id, {hex.x, hex.y}, &why) : -1;
+    d["id"] = r;
+    d["why"] = String::utf8(why.c_str());
+    return d;
+}
+
+Dictionary MurksWorld::order_blind_fire(int id, Vector2i hex) {
+    Dictionary d;
+    std::string why;
+    const int r = own_unit(world_, id) ? world_.order_blind_fire(id, {hex.x, hex.y}, &why) : -1;
+    d["id"] = r;
+    d["why"] = String::utf8(why.c_str());
+    return d;
+}
+
+bool MurksWorld::cancel_fire_request(int request_id) {
+    const murks::FireRequest *r = world_.fire_request(request_id);
+    if (!r || r->side != murks::SIDE_PLAYER) return false;
+    return world_.cancel_fire_request(request_id);
+}
+
+bool MurksWorld::prioritise_fire_request(int request_id) {
+    const murks::FireRequest *r = world_.fire_request(request_id);
+    if (!r || r->side != murks::SIDE_PLAYER) return false;
+    return world_.prioritise_fire_request(request_id);
+}
+
+void MurksWorld::set_fs_pool(int id, int pool) {
+    if (own_unit(world_, id)) world_.set_fs_pool(id, pool);
+}
+
+Dictionary MurksWorld::create_fire_plan(String name, int pool, Array targets, int cycles, int at_min) {
+    std::vector<murks::HexCoord> hs;
+    for (int i = 0; i < targets.size(); ++i) {
+        const Vector2i h = targets[i];
+        hs.push_back({h.x, h.y});
+    }
+    std::string why;
+    Dictionary d;
+    d["id"] = world_.create_fire_plan(name.utf8().get_data(), pool, hs, cycles, at_min, &why);
+    d["why"] = String::utf8(why.c_str());
+    return d;
+}
+
+int MurksWorld::fire_fire_plan(int plan_id) { return world_.fire_fire_plan(plan_id); }
+bool MurksWorld::delete_fire_plan(int plan_id) { return world_.delete_fire_plan(plan_id); }
+
+Array MurksWorld::get_fire_plans() const {
+    Array out;
+    for (const auto &fp : world_.fire_plans) {
+        Dictionary d;
+        d["id"] = fp.id;
+        d["name"] = String::utf8(fp.name.c_str());
+        d["pool"] = (int)fp.pool;
+        d["cycles"] = fp.cycles;
+        d["at"] = (int64_t)fp.at;
+        d["fired_at"] = (int64_t)fp.fired_at;
+        Array hexes, names;
+        for (const auto &h : fp.targets) {
+            hexes.append(Vector2i(h.col, h.row));
+            String nm = String::utf8(world_.place_name(h).c_str());
+            for (const auto &m : world_.markings)
+                if (m.kind == murks::MK_TRP && m.xy.size() >= 2 && murks::world_to_hex((double)m.xy[0], (double)m.xy[1]) == h)
+                    nm = String::utf8(m.name.c_str());
+            names.append(nm);
+        }
+        d["targets"] = hexes;
+        d["target_names"] = names;
+        out.append(d);
+    }
+    return out;
+}
+
+Array MurksWorld::get_fire_requests() const {
+    Array out;
+    for (const auto &r : world_.fire_requests) {
+        if (r.side != murks::SIDE_PLAYER) continue;
+        Dictionary d;
+        d["id"] = r.id;
+        d["caller"] = r.caller;
+        d["caller_name"] = r.caller >= 0 ? String::utf8(world_.units[r.caller].name.c_str()) : String("fire plan");
+        d["planned"] = r.planned;
+        d["pool"] = (int)r.pool;
+        d["hex"] = Vector2i(r.at.col, r.at.row);
+        const murks::Vec2 c = murks::hex_center(r.at);
+        d["pos"] = Vector2((float)c.x, (float)c.y);
+        d["target"] = r.target;
+        d["player"] = r.player;
+        d["blind"] = r.blind;
+        d["gun"] = r.gun;
+        d["gun_name"] = r.gun >= 0 ? String::utf8(world_.units[r.gun].name.c_str()) : String();
+        d["cycles_left"] = r.cycles_left;
+        d["danger_close"] = r.danger_close;
+        d["place"] = String::utf8(world_.place_name(r.at).c_str());
+        d["age_min"] = (int64_t)(world_.time_min - r.posted);
+        if (r.target >= 0) {
+            const murks::Unit &t = world_.units[r.target];
+            d["target_name"] = String::utf8((std::string(world_.side_word(t.side)) + " " + murks::unit_type_info(t.type).name).c_str());
+        } else {
+            d["target_name"] = r.blind ? String("the place (unobserved)") : String("the area");
+        }
+        String state = "waiting for guns";
+        if (r.gun >= 0) {
+            const murks::Unit &g = world_.units[r.gun];
+            if (world_.time_min < r.not_before) state = String("order on its way, ") + String::num_int64(r.not_before - world_.time_min) + " min";
+            else if (g.fs_mission == r.id && g.fire_cooldown <= 0 && g.last_fired >= world_.time_min - 1) state = "firing";
+            else if (g.fs_mission == r.id && world_.time_min - g.last_fired <= 6) state = "firing";
+            else state = "laying on";
+        }
+        d["state"] = state;
+        out.append(d);
+    }
+    return out;
+}
 bool MurksWorld::player_in_hot_zone() const { return world_.player_in_hot_zone(); }
 bool MurksWorld::player_in_contact() const { return world_.player_in_contact(); }
 
@@ -880,8 +1042,17 @@ Dictionary MurksWorld::get_unit_info(int id) const {
         d["suppression"] = u.suppression;
         d["pinned"] = u.pinned;
         d["engage_night"] = et.f_night;
-        static const char *kNoun[murks::U_TYPE_COUNT] = {"vehicles", "vehicles", "vehicles", "squads", "vehicles", "guns", "trucks"};
+        static const char *kNoun[murks::U_TYPE_COUNT] = {"vehicles", "vehicles", "vehicles", "squads", "vehicles", "guns", "trucks", "squads"};
         d["element_noun"] = kNoun[u.type < murks::U_TYPE_COUNT ? u.type : 0];
+    }
+    // Engineers: what they can build, and the work under way.
+    if (u.type == murks::U_ENGINEER && u.side == murks::SIDE_PLAYER) {
+        d["engineer"] = true;
+        if (u.build_kind) {
+            d["build_kind"] = (int)u.build_kind;
+            d["build_name"] = murks::holding_kind_name(u.build_kind);
+            d["build_left"] = (int)std::max<int64_t>(0, u.build_done - world_.time_min);
+        }
     }
     d["morale"] = u.morale;
     d["fuel"] = u.fuel;
@@ -894,7 +1065,7 @@ Dictionary MurksWorld::get_unit_info(int id) const {
     }
     d["location"] = to_gd(world_.place_name(u.pos));
     d["hex"] = Vector2i(u.pos.col, u.pos.row);
-    d["spot_range_km"] = ti.spot_range * 0.5 * (world_.is_night() ? 0.35 : 1.0);
+    d["spot_range_km"] = world_.effective_spot_range(u) * 0.5; // weather and night, and pinned
     d["weapon_range_km"] = murks::World::weapon_range(u) * 0.5;
     if (const murks::GunInfo *g = ti.indirect ? murks::gun_info(u.equipment) : nullptr) {
         d["gun_name"] = g->label;
@@ -907,6 +1078,8 @@ Dictionary MurksWorld::get_unit_info(int id) const {
     d["mode"] = (int)u.mode;
     d["mode_name"] = kModes[u.mode];
     d["roe"] = (int)u.roe;
+    d["fs_pool"] = (int)u.fs_pool;
+    d["moving"] = u.moving();
     d["roe_name"] = kRoe[u.roe];
     d["break_contact"] = (int)u.brk;
     d["break_contact_name"] = kBrk[u.brk];
@@ -944,6 +1117,22 @@ Dictionary MurksWorld::get_unit_info(int id) const {
         if (u.type == murks::U_HQ || (grouped && world_.groups[u.group].leader == u.id))
             d["own_zone_km"] = world_.command_zone(u) * 0.5;
         d["command_link"] = command_link(u, hq);
+        // Replacements (MRK-10): squads the company's pool could fill in this unit.
+        if (const int short_n = world_.squads_short(u); short_n > 0) {
+            d["squads_short"] = short_n;
+            d["replace_men"] = murks::World::men_per_squad(world_.units[world_.replacement_squads(u)]);
+            d["replace_per_hour"] = world_.replace_rate(u);
+            d["replacements_pool"] = world_.stock.replacements;
+            d["at_trains"] = world_.at_trains(u);
+            d["trains_km"] = murks::World::TRAINS_REACH * 0.5;
+        }
+        // Reinforcements (MRK-07): vehicles, guns or trucks the unit is short of, or the request on its way.
+        if (const int vs = world_.vehicles_short(u); vs > 0) d["vehicles_short"] = vs;
+        if (const murks::Reinforcement *rq = world_.reinforcement_for(u.id)) {
+            d["reinf_count"] = rq->count;
+            d["reinf_due_in"] = (int)std::max<int64_t>(0, rq->due - world_.time_min);
+            d["reinf_at_trains"] = world_.at_trains(u);
+        }
         // Mounted infantry.
         d["can_dismount"] = world_.can_dismount(u);
         d["can_mount"] = world_.can_mount(u);
@@ -1142,6 +1331,8 @@ int MurksWorld::order_hold(int id) {
 }
 
 int MurksWorld::order_rejoin(int id) { return own_unit(world_, id) ? world_.order_rejoin(id) : -1; }
+// Minutes until the reinforcements reach the trains, -1 if nothing could be asked (MRK-07).
+int MurksWorld::request_reinforcements(int id) { return own_unit(world_, id) ? world_.request_reinforcements(id) : -1; }
 
 int MurksWorld::create_group(const PackedInt32Array &ids, int leader) {
     std::vector<int> v;
@@ -1331,6 +1522,8 @@ Dictionary MurksWorld::get_stats() const {
     d["food_kg"] = world_.stock.food_kg;
     d["personnel"] = world_.stock.personnel;
     d["cash"] = world_.stock.cash;
+    d["wage_bill"] = world_.wage_bill();
+    d["days_cash"] = world_.days_of_cash();
     d["replacements"] = world_.stock.replacements;
     d["days_diesel"] = world_.days_of_diesel();
     d["days_ammo"] = world_.days_of_ammo();
@@ -1415,6 +1608,13 @@ Dictionary MurksWorld::get_holding(int hid) const {
     d["can_train"] = h.kind == murks::HK_TOWN && world_.militia_max_squads(h) > 0 && h.loyalty >= 25.0f &&
                      world_.militia_squads(h) < world_.militia_max_squads(h);
     d["train_days"] = murks::MILITIA_TRAIN_MIN / 1440;
+    d["built"] = murks::holding_is_built(h.kind);
+    if (h.kind == murks::HK_TOWN && own) {
+        d["engineer_squads"] = murks::ENGINEER_MILITIA_SQUADS;
+        d["engineer_hours"] = murks::ENGINEER_TRAIN_MIN / 60;
+        d["can_train_engineers"] = h.engineers_ready < 0 && world_.militia_squads(h) >= murks::ENGINEER_MILITIA_SQUADS;
+        if (h.engineers_ready >= 0) d["engineers_in"] = (int)std::max<int64_t>(0, h.engineers_ready - world_.time_min);
+    }
     d["squad_men"] = murks::MILITIA_SQUAD_MEN;
     d["can_levy"] = world_.can_levy(h, murks::SIDE_PLAYER) && (h.kind == murks::HK_TOWN || h.kind == murks::HK_FARM);
     Array levies;
@@ -1455,12 +1655,15 @@ Dictionary MurksWorld::get_holding(int hid) const {
 
 Array MurksWorld::get_holdings() const {
     Array out;
-    for (int i = 0; i < (int)world_.holdings.size(); ++i) out.push_back(get_holding(i));
+    for (int i = 0; i < (int)world_.holdings.size(); ++i)
+        if (!world_.holdings[i].wrecked) out.push_back(get_holding(i)); // a wrecked garage or depot is gone
     return out;
 }
 
 int MurksWorld::holding_at(Vector2i hex) const { return world_.holding_at({hex.x, hex.y}); }
 bool MurksWorld::set_training(int hid, bool on) { return world_.set_training(hid, on); }
+String MurksWorld::train_engineers(int hid) { return to_gd(world_.train_engineers(hid)); }
+String MurksWorld::build(int id, int kind) { return own_unit(world_, id) ? to_gd(world_.build(id, kind)) : String("not your unit"); }
 String MurksWorld::levy(int hid, int kind) { return to_gd(world_.levy(hid, kind)); }
 
 Dictionary MurksWorld::set_supply_route(int source, int dest) {

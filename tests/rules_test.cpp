@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -140,6 +141,7 @@ int main() {
             w.tick();
             if (w.units[bty].last_fired == w.time_min) fired = w.time_min;
         }
+        const int cycle_left = w.units[bty].fire_cooldown; // the fire cycle under way (4 min, rounded by chance)
         int tgt = w.units[bty].last_target, other = tgt == t1 ? t2 : t1;
         w.units[tgt].alive = false;
         w.units[tgt].elements = 0;
@@ -149,9 +151,11 @@ int main() {
             if (w.units[bty].last_fired == w.time_min && w.units[bty].last_target == other) shifted = w.time_min;
         }
         const float f = w.engagement_time(w.units[bty]).factor;
-        std::printf("     next round on the adjacent target %lld min after the last (cycle 4 + shift 2, x%.2f)\n",
-                    (long long)(shifted - fired), f);
-        check(shifted > 0 && shifted - fired <= (int)std::ceil(6 * f) + 1 && shifted - fired < 8 * f,
+        std::printf("     next round on the adjacent target %lld min after the last (cycle %d + shift 2, x%.2f)\n",
+                    (long long)(shifted - fired), cycle_left, f);
+        // After the cycle under way: about 2 minutes to shift (a tick to notice, 2 to lay on), where a new
+        // mission would take 4 or more.
+        check(shifted > 0 && shifted - fired - cycle_left <= (int)std::ceil(2 * f) + 2 && shifted - fired - cycle_left < 4 * f + 1,
               "shift fire to an adjacent target takes 2 min, not a new 4-min mission");
     }
 

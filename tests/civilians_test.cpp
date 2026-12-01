@@ -93,6 +93,7 @@ int main() {
         check(cid >= 0, "a vehicle on a longer trip");
         if (cid >= 0) {
             d.sandbox = true;
+            d.set_weather(W_CLEAR, 0.0f); // a firefight 2 km off needs the tanks to see each other (no fog)
             const HexCoord at = d.civilian(cid)->pos;
             const int h = d.sandbox_place(SIDE_HOSTILE, World::SB_TANK, {at.col + 1, at.row});
             const int o = d.sandbox_place(SIDE_PLAYER, World::SB_TANK, {at.col + 4, at.row});

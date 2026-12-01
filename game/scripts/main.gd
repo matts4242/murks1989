@@ -85,6 +85,7 @@ var groups_cache: Array = []       # own teams: {id, name, color, leader, units,
 var show_supply := false           # supply overlay (F3): routes and convoys
 var holdings: Array = []           # world.get_holdings(), refreshed with the HUD
 var routes: Array = []             # world.get_supply_routes(), refreshed with the HUD
+var fire_requests: Array = []      # world.get_fire_requests(): the company's calls for fire, refreshed with the HUD
 var selected_holding := -1         # holding shown in the panel (clears the unit selection)
 var show_cmd := false              # direct command overlay: every unit linked to its commander, zones, outlines
 var show_fs := false               # fire support overlay: the fire net, range rings, fire missions, outlines
@@ -159,6 +160,8 @@ func _ready() -> void:
 	hud.save_path = SAVE_FILE
 	hud.event_clicked.connect(func(p: Vector2) -> void: camera.position = p)
 	hud.oob_pick.connect(_on_oob_pick)
+	hud.fscc_action.connect(_on_fscc_action)
+	hud.plan_create.connect(_on_plan_create)
 	hud.oob_drop.connect(_on_oob_drop)
 
 	# Let the loading text draw before the heavy work starts.
@@ -196,6 +199,8 @@ func _start_world() -> void:
 	hud.set_toggle("Grid", map_view.show_grid)
 	hud.set_toggle("Detail", map_view.show_detail)
 	hud.set_toggle("Edges", map_view.natural_edges)
+	hud.set_toggle("Steps", map_view.show_steps)
+	hud.set_toggle("Tint", map_view.show_tint)
 	hud.set_toggle("Vehicles", overlay.show_vehicles)
 	hud.set_toggle("Civilians", show_civilians)
 	hud.set_toggle("Topo", map_view.show_topo)
@@ -301,7 +306,7 @@ func _sandbox_click(screen_pos: Vector2) -> void:
 		var id: int = world.sandbox_place(sbx_side, sbx_kind, hex)
 		if id < 0:
 			hud.show_toast("Nothing placed there (no free land near the click%s)." % (
-				", and hostile supply columns are not modelled" if sbx_side == 1 and sbx_kind == 6 else ""), 3.0)
+				", and hostile supply columns and engineers are not modelled" if sbx_side == 1 and sbx_kind >= 6 else ""), 3.0)
 		else:
 			if sbx_side == 0:
 				selected = [id]
@@ -422,7 +427,7 @@ func _process(delta: float) -> void:
 	_prune_selection()
 	_update_oob_under()
 	_update_los()
-	night_tint.color = Color(0.62, 0.66, 0.82) if world.is_night() else Color.WHITE
+	night_tint.color = _sky_tint()
 	map_view.update_view(camera.get_screen_center_position(), camera.zoom.x, get_viewport_rect().size)
 	overlay.queue_redraw()
 	tools.queue_redraw()
@@ -433,8 +438,11 @@ func _process(delta: float) -> void:
 		var stats: Dictionary = world.get_stats()
 		holdings = world.get_holdings()
 		routes = world.get_supply_routes()
+		fire_requests = world.get_fire_requests()
+		_refresh_fscc()
 		hud.refresh(world.get_time_string(), world.is_night(), stats, Engine.get_frames_per_second(),
 			"script %.1f ms · chunks %d" % [script_ms, map_view.chunks.size()])
+		_refresh_situation()
 		hud.set_speed(speed_index, eff != speed_index)
 		_refresh_selection_panel()
 		_refresh_oob()
@@ -535,11 +543,29 @@ func _update_orders_state() -> void:
 	var can_dis := false
 	var can_mnt := false
 	var detached := false
+	var can_reinforce := false
+	var can_build := false
 	for id in _own_selected():
 		var mi: Dictionary = world.get_unit_info(id)
 		can_dis = can_dis or bool(mi.get("can_dismount", false))
 		can_mnt = can_mnt or bool(mi.get("can_mount", false))
 		detached = detached or String(mi.get("group_role", "")) == "detached"
+		can_reinforce = can_reinforce or int(mi.get("vehicles_short", 0)) > 0
+		can_build = can_build or (mi.get("engineer", false) and not mi.has("build_kind"))
+	hud.set_reinforce_state(can_reinforce)
+	var fs_pool := 0
+	var has_guns := false
+	var has_callers := false
+	for id in _own_selected():
+		var fi: Dictionary = world.get_unit_info(id)
+		var pl := int(fi.get("fs_pool", 1))
+		fs_pool = pl if fs_pool == 0 else (fs_pool if fs_pool == pl else -1)
+		if int(fi.get("type", -1)) == 5: # U_ARTILLERY
+			has_guns = true
+		else:
+			has_callers = true
+	hud.set_fs_state(fs_pool, has_guns, has_callers)
+	hud.set_build_state(can_build)
 	hud.set_mount_state(can_dis, can_mnt)
 	hud.set_rejoin_state(detached)
 	var so := -2
@@ -800,6 +826,16 @@ func _on_toggle(name: String) -> void:
 		"Detail":
 			map_view.show_detail = not map_view.show_detail
 			hud.set_toggle(name, map_view.show_detail)
+		"Steps":
+			map_view.show_steps = not map_view.show_steps
+			hud.set_toggle(name, map_view.show_steps)
+			hud.show_toast("Elevation step lines: a line on the higher side of each hex edge where the ground steps up a band (25 m in flat country, up to 200 m in mountains)." if map_view.show_steps
+				else "Elevation step lines off.", 5.0)
+		"Tint":
+			map_view.show_tint = not map_view.show_tint
+			hud.set_toggle(name, map_view.show_tint)
+			hud.show_toast("Elevation tint: ground higher than the country around it is lighter, lower ground darker." if map_view.show_tint
+				else "Elevation tint off.", 5.0)
 		"Edges":
 			map_view.natural_edges = not map_view.natural_edges
 			hud.set_toggle(name, map_view.natural_edges)
@@ -837,6 +873,9 @@ func _on_toggle(name: String) -> void:
 			group_companies = not group_companies
 			hud.set_toggle(name, group_companies)
 			hud.show_toast("Theater map groups each company's nearby units into one counter." if group_companies else "Company grouping off: every platoon is shown.")
+		"FSCC":
+			hud.set_fscc_visible(not hud.fscc_panel.visible)
+			_refresh_fscc()
 		"OOB":
 			show_oob = not show_oob
 			hud.set_oob_visible(show_oob)
@@ -857,7 +896,7 @@ func _on_toggle(name: String) -> void:
 		"Fire support":
 			show_fs = not show_fs
 			hud.set_toggle(name, show_fs)
-			hud.show_toast("Fire support net (its own radio band): guns ringed thick with their range, observers (HQ and recon) linked to the guns they reach, other units dashed to the observer who relays their calls (+2 min). Grey dashes: cut off, nobody can pass on their calls. Guns only fire on what someone on the net can see." if show_fs else "Fire support overlay off.", 9.0)
+			hud.show_toast("Fire support net (its own radio band): guns ringed thick with their range, observers (HQ and recon) linked to the guns they reach, other units dashed to the observer who relays their calls (+2 min). Grey dashes: cut off, nobody can pass on their calls. Red crosses: calls for fire (Shift+I lists them)." if show_fs else "Fire support overlay off.", 9.0)
 
 
 # --- Menus ------------------------------------------------------------------------------
@@ -1428,6 +1467,28 @@ func _on_command(name: String) -> void:
 	elif name == "holding_centre":
 		if selected_holding >= 0:
 			camera.position = world.get_holding(selected_holding).get("pos", camera.position)
+	elif name.begins_with("holding_engineers_"):
+		var why: String = world.train_engineers(name.substr(18).to_int())
+		if why == "":
+			hud.show_toast("Engineer course started: the platoon joins in 24 hours if the town is held.", 5.0)
+		else:
+			hud.show_toast("No engineer course: %s." % why, 5.0)
+	elif name.begins_with("build_"):
+		var kind := name.substr(6).to_int()
+		var started := 0
+		var why := ""
+		for id in _own_selected():
+			if not world.get_unit_info(id).get("engineer", false):
+				continue
+			var w: String = world.build(id, kind)
+			if w == "":
+				started += 1
+			else:
+				why = w
+		if started > 0:
+			hud.show_toast("Building a %s: ready in 24 hours if the engineers stay put." % ("field garage" if kind == 4 else "supply depot"), 5.0)
+		else:
+			hud.show_toast("Nothing built: %s." % (why if why != "" else "select engineers"), 5.0)
 	elif name.begins_with("holding_train_"):
 		var hid := name.substr(14).to_int()
 		var hd: Dictionary = world.get_holding(hid)
@@ -1465,6 +1526,25 @@ func _on_command(name: String) -> void:
 			_select_company_of(selected[0])
 	elif name == "hold":
 		_order_hold()
+	elif name == "call_fire" or name == "blind_fire":
+		_fire_order(name == "blind_fire", world.world_to_hex(menu_world_pos))
+	elif name.begins_with("fs_pool_"):
+		var pool := name.substr(8).to_int()
+		for id in _own_selected():
+			world.set_fs_pool(id, pool)
+		hud.show_toast("Fire support pool %d: calls for fire go there, and guns in it take only calls made there." % pool, 5.0)
+	elif name == "reinforce":
+		var asked := 0
+		var shortest := 1 << 30
+		for id in _own_selected():
+			var d: int = world.request_reinforcements(id)
+			if d >= 0:
+				asked += 1
+				shortest = mini(shortest, d)
+		if asked > 0:
+			hud.show_toast("Reinforcements requested for %d unit%s: at the trains in about %s." % [asked, "" if asked == 1 else "s", hud._wait_text(shortest)], 5.0)
+		else:
+			hud.show_toast("Nothing to ask for: select vehicle, gun or truck units that have lost some, with no request already on its way.")
 	elif name == "rejoin":
 		var n := 0
 		var lo := 1 << 30
@@ -2171,6 +2251,168 @@ func _run_uitest() -> void:
 	await _frames(2)
 	check.call(not hud.title_screen.visible and not hud.is_modal(), "New campaign leaves the title screen")
 
+	# The situation window: time, nearest major town, weather and visibility.
+	await _frames(8)
+	var wx0: Dictionary = world.get_weather()
+	check.call(hud.situation_panel.visible and hud.sit_time.text == "06:00" and hud.sit_date.text == "Friday 14 April 1989",
+		"the situation window shows the time and date (%s, %s)" % [hud.sit_time.text, hud.sit_date.text])
+	check.call(hud.sit_place.text.contains("Sulechów"), "it names the major town nearest the view (%s)" % hud.sit_place.text)
+	check.call(hud.sit_weather.text.begins_with(String(wx0["name"]).capitalize()) and hud.sit_weather.text.contains("visibility"),
+		"it gives the weather and visibility (%s)" % hud.sit_weather.text)
+	var wx_was := int(wx0["kind"])
+	var wet_was := float(wx0["wet"])
+	check.call(bool(wx0.get("real", false)) and String(wx0.get("station", "")) == "Zielona Góra" and hud.sit_ground.text.contains("Zielona Góra, 1989 report"),
+		"the weather is the real 1989 report from Zielona Góra (%s)" % hud.sit_ground.text.replace("\n", " / "))
+	check.call(int(wx0["kind"]) == 0 and float(wx0["vis_km"]) >= 15.0, "14 April 1989, 06:00: clear, %.0f km" % float(wx0["vis_km"]))
+	world.set_weather(3, 0.8) # fog on sodden ground
+	await _frames(8)
+	check.call(hud.sit_weather.text.begins_with("Fog") and hud.sit_weather.text.contains("very poor"), "fog: visibility very poor (%s)" % hud.sit_weather.text)
+	check.call(hud.sit_ground.text.begins_with("Ground sodden") and hud.sit_ground.text.contains("wheels +"), "sodden ground and what it costs off-road (%s)" % hud.sit_ground.text)
+	check.call(night_tint.color != Color.WHITE, "the map is greyed under fog")
+	var spot_fog := float(world.get_unit_info(_own_selected_or_first()).get("spot_range_km", 0.0))
+	world.set_weather(0, 0.0)
+	await _frames(4)
+	var spot_clear := float(world.get_unit_info(_own_selected_or_first()).get("spot_range_km", 0.0))
+	check.call(spot_fog > 0.0 and spot_fog < spot_clear * 0.3, "the unit panel's spotting range falls in fog (%.1f km vs %.1f km)" % [spot_fog, spot_clear])
+	world.set_weather(wx_was, wet_was)
+	world.set_weather_station(int(wx0.get("station_index", -1)))
+	await _frames(2)
+
+	# Fire support: a call for fire from the recon section, blind fire from the battery, pools.
+	var rc := -1
+	var bty := -1
+	for i in snapshot.size() / stride:
+		if int(snapshot[i * stride + 1]) != 0:
+			continue
+		var tp := int(snapshot[i * stride + 2])
+		if tp == 4 and rc < 0: rc = int(snapshot[i * stride])
+		if tp == 5 and bty < 0: bty = int(snapshot[i * stride])
+	var xf := get_viewport().get_canvas_transform()
+	var rc_hex: Vector2i = world.get_unit_info(rc)["hex"]
+	var aim := rc_hex + Vector2i(2, 0)
+	selected = [rc]
+	_refresh_selection_panel()
+	await _frames(2)
+	_push_click(MOUSE_BUTTON_RIGHT, xf * world.hex_to_world(aim))
+	await _frames(3)
+	var fs_sub := _submenu_of(hud.order_popup, "Fire support")
+	check.call(fs_sub != null and _menu_pick(fs_sub, "Call for fire here"), "the order menu has Fire support > Call for fire here")
+	hud.order_popup.hide()
+	await _frames(2)
+	var call_ok := false
+	for q in world.get_fire_requests():
+		if int(q["caller"]) == rc and q["player"] and Vector2i(q["hex"]) == aim:
+			call_ok = true
+	check.call(call_ok, "the recon section's call for fire is in the pool")
+	selected = [bty]
+	_refresh_selection_panel()
+	await _frames(2)
+	var far := Vector2i(world.get_unit_info(bty)["hex"]) + Vector2i(8, 0)
+	_push_click(MOUSE_BUTTON_RIGHT, xf * world.hex_to_world(far))
+	await _frames(3)
+	fs_sub = _submenu_of(hud.order_popup, "Fire support")
+	check.call(fs_sub != null and _menu_pick(fs_sub, "Fire here blind (guns)"), "with the battery selected: Fire here blind (guns)")
+	hud.order_popup.hide()
+	await _frames(2)
+	var blind_ok := false
+	for q in world.get_fire_requests():
+		if int(q["gun"]) == bty and q["blind"]:
+			blind_ok = true
+	check.call(blind_ok, "blind fire goes straight to the battery")
+	fire_requests = world.get_fire_requests()
+	await _frames(2)
+	check.call(not fire_requests.is_empty(), "the calls are drawn on the map (%d)" % fire_requests.size())
+	selected = [rc]
+	_refresh_selection_panel()
+	await _frames(2)
+	_push_click(MOUSE_BUTTON_RIGHT, xf * world.hex_to_world(aim))
+	await _frames(3)
+	var st_sub := _submenu_of(hud.order_popup, "Standing orders")
+	var pool_sub := _submenu_of(st_sub, "Fire support pool") if st_sub != null else null
+	check.call(pool_sub != null and _menu_pick(pool_sub, "Pool 2") and int(world.get_unit_info(rc).get("fs_pool", 0)) == 2,
+		"Standing orders > Fire support pool > Pool 2 moves the recon section to pool 2")
+	hud.order_popup.hide()
+	world.set_fs_pool(rc, 1)
+	# No-fire areas: offered under Mark here, armed with Shift+F; a call into one is refused.
+	selected = [rc]
+	_refresh_selection_panel()
+	_push_click(MOUSE_BUTTON_RIGHT, xf * world.hex_to_world(aim))
+	await _frames(3)
+	var here_sub := _submenu_of(hud.order_popup, "Map here")
+	var nfa_menu := _submenu_of(here_sub, "Mark here") if here_sub != null else null
+	var has_nfa := false
+	if nfa_menu != null:
+		for k in nfa_menu.item_count:
+			if nfa_menu.get_item_text(k) == "No-fire area": has_nfa = true
+	check.call(has_nfa, "Mark here offers No-fire area")
+	hud.order_popup.hide()
+	_push_shift_key(KEY_F)
+	await _frames(2)
+	check.call(tools.tool == "mark_4", "Shift+F arms a no-fire area")
+	tools.cancel()
+	var nfa_i: int = world.add_marking(4, "NFA test", PackedVector2Array([world.hex_to_world(aim)]))
+	tools.refresh_marks()
+	await _frames(2)
+	_push_click(MOUSE_BUTTON_RIGHT, xf * world.hex_to_world(aim))
+	await _frames(3)
+	fs_sub = _submenu_of(hud.order_popup, "Fire support")
+	if fs_sub != null:
+		_menu_pick(fs_sub, "Call for fire here")
+	hud.order_popup.hide()
+	await _frames(2)
+	check.call(hud.toast.text.contains("no-fire area"), "a call into the no-fire area is refused (%s)" % hud.toast.text)
+	world.remove_marking(nfa_i)
+	tools.refresh_marks()
+	# The FSCC panel (Shift+I): the battery and the calls; Cancel from the panel.
+	_push_shift_key(KEY_I)
+	await _frames(4)
+	check.call(hud.fscc_panel.visible and hud.fscc_text.text.contains(String(world.get_unit_info(bty)["name"])),
+		"Shift+I opens the FSCC panel with the battery")
+	var call_id := -1
+	for q in world.get_fire_requests():
+		if q["blind"]:
+			call_id = int(q["id"])
+	check.call(call_id > 0 and hud.fscc_text.text.contains("cancel_%d" % call_id), "it lists the blind fire call with a Cancel link")
+	hud.fscc_action.emit("cancel_%d" % call_id)
+	await _frames(2)
+	var still := false
+	for q in world.get_fire_requests():
+		if int(q["id"]) == call_id: still = true
+	check.call(not still, "Cancel in the panel drops the call")
+	# Fire plans: a TRP, New fire plan from the panel, create, fire, delete.
+	var trp_i: int = world.add_marking(2, "TRP 01", PackedVector2Array([world.hex_to_world(Vector2i(world.get_unit_info(bty)["hex"]) + Vector2i(10, 2))]))
+	tools.refresh_marks()
+	hud.fscc_action.emit("newplan")
+	await _frames(3)
+	check.call(hud.plan_dialog.visible and hud.plan_trps.get_child_count() >= 1 and hud.is_modal(), "New fire plan opens the dialog with the TRPs ticked")
+	hud.plan_name.text = "Plan Test"
+	hud._on_plan_create()
+	await _frames(3)
+	var plans: Array = world.get_fire_plans()
+	check.call(not hud.plan_dialog.visible and plans.size() == 1 and String(plans[0]["name"]) == "Plan Test" and (plans[0]["targets"] as Array).size() >= 1,
+		"Create plan makes it, on call, on the TRP")
+	_refresh_fscc()
+	await _frames(2)
+	var pid := int(plans[0]["id"]) if plans.size() > 0 else -1
+	check.call(hud.fscc_text.text.contains("planfire_%d" % pid), "the panel lists the plan with Fire now")
+	hud.fscc_action.emit("planfire_%d" % pid)
+	await _frames(2)
+	var planned := false
+	for q in world.get_fire_requests():
+		if q.get("planned", false): planned = true
+	check.call(planned, "Fire now calls the plan's fire into the pool")
+	hud.fscc_action.emit("plandel_%d" % pid)
+	await _frames(2)
+	check.call(world.get_fire_plans().is_empty(), "Delete removes the plan")
+	world.remove_marking(trp_i)
+	tools.refresh_marks()
+	_push_shift_key(KEY_I)
+	await _frames(2)
+	check.call(not hud.fscc_panel.visible, "Shift+I closes it")
+	for q in world.get_fire_requests():
+		world.cancel_fire_request(int(q["id"]))
+	await _frames(2)
+
 	# Right-click a hex with the whole company selected: the order menu opens; pick Road march here.
 	_select_company_of(0)
 	var own := _own_selected()
@@ -2275,9 +2517,50 @@ func _run_uitest() -> void:
 	_on_toggle("Edges")
 	await _frames(2)
 	check.call(map_view.natural_edges and float(tmat.get_shader_parameter("edge_noise")) > 0.0, "natural edges back on")
+	check.call(float(tmat.get_shader_parameter("step_alpha")) > 0.0, "elevation step lines show at 40 px per hex")
+	await RenderingServer.frame_post_draw
+	var stepped := get_viewport().get_texture().get_image()
+	view.show_popup()
+	await _frames(2)
+	check.call(_menu_pick(view.get_popup(), "Elevation step lines"), "View menu has Elevation step lines")
+	view.get_popup().hide()
+	await _frames(3)
+	check.call(not map_view.show_steps and float(tmat.get_shader_parameter("step_alpha")) == 0.0, "step lines off on request")
+	await RenderingServer.frame_post_draw
+	var unstepped := get_viewport().get_texture().get_image()
+	var step_px := 0
+	for y in range(120, 780, 3):
+		for x in range(40, 1560, 3):
+			if absf(stepped.get_pixel(x, y).v - unstepped.get_pixel(x, y).v) > 0.03:
+				step_px += 1
+	check.call(step_px > 20, "the step lines mark hex edges where the height band changes (%d sampled pixels)" % step_px)
+	_on_toggle("Steps")
+	await _frames(2)
+	# Elevation tint: on by default, View menu entry, and it changes the picture.
+	check.call(map_view.show_tint and float(tmat.get_shader_parameter("tint_alpha")) > 0.0 and tmat.get_shader_parameter("height_avg") != null,
+		"the elevation tint is on, with the local average height loaded")
+	await RenderingServer.frame_post_draw
+	var tint_on_img := get_viewport().get_texture().get_image()
+	view.show_popup()
+	await _frames(2)
+	check.call(_menu_pick(view.get_popup(), "Elevation tint (higher ground lighter)"), "View menu has Elevation tint")
+	view.get_popup().hide()
+	await _frames(3)
+	check.call(not map_view.show_tint and float(tmat.get_shader_parameter("tint_alpha")) == 0.0, "elevation tint off on request")
+	await RenderingServer.frame_post_draw
+	var untinted := get_viewport().get_texture().get_image()
+	var tint_px := 0
+	for y in range(120, 780, 6):
+		for x in range(40, 1560, 6):
+			if absf(tint_on_img.get_pixel(x, y).v - untinted.get_pixel(x, y).v) > 0.02:
+				tint_px += 1
+	check.call(tint_px > 500, "the tint lightens and darkens the ground with its height (%d of 27,940 sampled pixels)" % tint_px)
+	_on_toggle("Tint")
+	await _frames(2)
 	camera.zoom = Vector2.ONE * 0.02   # 10 px per hex
 	await _frames(2)
 	check.call(float(tmat.get_shader_parameter("grid_alpha")) == 0.0 and map_view.chunk_root.visible, "no grid at 10 px per hex; roads still drawn")
+	check.call(map_view.show_steps and float(tmat.get_shader_parameter("step_alpha")) == 0.0, "no step lines at 10 px per hex")
 	camera.zoom = zoom_was
 	await _frames(2)
 	view.show_popup()
@@ -2296,21 +2579,26 @@ func _run_uitest() -> void:
 	await _frames(2)
 	check.call(not hud.legend_panel.visible and not hud.pause_screen.visible, "Esc closes the legend without opening the pause menu")
 
-	# Counters: a fixed share of the hex at every zoom the hex can hold one, each showing
-	# its unit's most important vehicle; F7 switches to NATO symbols and back.
+	# Counters: a fixed share of the hex once the hex is big enough, never smaller than a
+	# readable minimum, each showing its unit's most important vehicle; F7 switches to NATO
+	# symbols and back.
 	var fits := true
+	var readable := true
 	for z in [0.03, 0.06, 0.12, 0.3]:
 		camera.zoom = Vector2.ONE * float(z)
 		await _frames(1)
 		var hex_w: float = 500.0 * float(z)
-		# A square of side a fits a pointy-top hex of width w up to a = 0.732 w.
-		if overlay.counter_size() > hex_w * 0.732:
-			fits = false
-		if z >= 0.06 and absf(overlay.counter_size() / hex_w - 0.52) > 0.01:
-			fits = false
+		var cs: float = overlay.counter_size()
+		if cs < overlay.MIN_COUNTER - 0.01:
+			readable = false
+		if hex_w * 0.52 >= overlay.MIN_COUNTER:
+			# A square of side a fits a pointy-top hex of width w up to a = 0.732 w.
+			if cs > hex_w * 0.732 or absf(cs / hex_w - 0.52) > 0.01:
+				fits = false
 	camera.zoom = zoom_was
 	await _frames(2)
-	check.call(fits, "counters fit inside their hex from 15 to 150 px per hex, at 52% of its width once above the minimum")
+	check.call(readable, "counters never shrink below %d px, so the symbol and strength stay readable" % int(overlay.MIN_COUNTER))
+	check.call(fits, "close in (60 and 150 px per hex) a counter is 52% of its hex's width and fits inside it")
 	check.call(Overlay.classify_equipment("4x T-55A") == "tank" and Overlay.classify_equipment("UAZ-469, R-145 radio") == "jeep"
 		and Overlay.classify_equipment("3x BMP-1") == "ifv" and Overlay.classify_equipment("3x BTR-60PB") == "apc_w"
 		and Overlay.classify_equipment("4x 2S1 Gvozdika") == "spg" and Overlay.classify_equipment("6x Ural-375D") == "truck"
@@ -2404,12 +2692,55 @@ func _run_uitest() -> void:
 	await _frames(3)
 	var place_sub := _submenu_of(hud.order_popup, "Requisition")
 	check.call(hud.order_popup.visible and place_sub != null, "right-click in the town offers Requisition")
+	# Replacements (MRK-10): requisition the town's men into the pool; they fill squads at the trains.
+	var men_item := -1
+	if place_sub != null:
+		for i in place_sub.item_count:
+			if place_sub.get_item_text(i).begins_with("Men"):
+				men_item = i
+	check.call(men_item >= 0 and place_sub.get_item_tooltip(men_item).contains("fill knocked-out infantry squads at the trains"),
+		"Requisition > Men says the men fill squads at the trains")
 	hud.order_popup.hide()
+	var rifle := -1
+	for id in _all_own_ids():
+		var ri: Dictionary = world.get_unit_info(id)
+		if int(ri["type"]) == 3 and not ri.has("carrier_name") and int(ri["elements_active"]) == int(ri["elements_max"]):
+			rifle = id
+	check.call(rifle >= 0 and not world.get_unit_info(rifle).has("squads_short") and hud._replacements_line(world.get_unit_info(rifle)) == "",
+		"a rifle platoon at full strength shows no replacements line")
+	var short_line: String = hud._replacements_line({"squads_short": 2, "replace_men": 12, "replacements_pool": 40,
+		"replace_per_hour": 1.0, "at_trains": true, "trains_km": 1.5})
+	check.call(short_line.contains("2 squads short (12 men each)") and short_line.contains("filling at the trains, 1 squad an hour"),
+		"a platoon short of squads at the trains reads: filling, 1 squad an hour")
 	var rlist: Array = world.get_supply_routes()
 	_on_command("cancel_route_%d" % (int(rlist[0]["id"]) if not rlist.is_empty() else 0))
 	rlist = world.get_supply_routes()
 	check.call(not rlist.is_empty() and not rlist[0]["active"] and String(rlist[0].get("state_name", "")).begins_with("Returning"),
 		"the route can be cancelled: the column returns")
+	# Requisition needs a unit halted in the place: bring the HQ into town, then Requisition > Men.
+	var hq_id := -1
+	for id in _all_own_ids():
+		if int(world.get_unit_info(id)["type"]) == 0:
+			hq_id = id
+	world.order_move(hq_id, world.get_holding(home_id)["hex"], 0)
+	for i in 48:
+		if world.get_holding(home_id).get("can_levy", false):
+			break
+		world.advance(10, 500.0)
+	await _frames(2)
+	_push_click(MOUSE_BUTTON_RIGHT, get_viewport_rect().size * 0.5)
+	await _frames(3)
+	place_sub = _submenu_of(hud.order_popup, "Requisition")
+	var pool_before := int(world.get_stats().get("replacements", 0))
+	var picked := false
+	if place_sub != null and hud.order_popup.visible:
+		for i in place_sub.item_count:
+			if place_sub.get_item_text(i).begins_with("Men") and not picked:
+				picked = _menu_pick(place_sub, place_sub.get_item_text(i))
+	await _frames(2)
+	var pool_after := int(world.get_stats().get("replacements", 0))
+	check.call(picked and pool_after > pool_before, "Requisition > Men puts the town's volunteers in the replacement pool (%d men)" % pool_after)
+	hud.order_popup.hide()
 	camera.zoom = Vector2.ONE * 0.03
 
 	# Right-click menu with nothing selected: map commands only (a frame after the last menu closed).
@@ -2828,9 +3159,9 @@ func _run_uitest() -> void:
 	if moves_ok:
 		_push_click(MOUSE_BUTTON_RIGHT, row_pos.call(2))
 		await _frames(2)
-		var picked := hud.oob_menu.visible and _menu_pick(hud.oob_menu, "Back under the company HQ")
+		var picked_back := hud.oob_menu.visible and _menu_pick(hud.oob_menu, "Back under the company HQ")
 		await _frames(2)
-		check.call(picked and oob_parent.call(2) == 0, "OOB: right-click > Back under the company HQ")
+		check.call(picked_back and oob_parent.call(2) == 0, "OOB: right-click > Back under the company HQ")
 		await _push_drag(row_pos.call(2), row_pos.call(1))
 		await _frames(2)
 		var g1 := int(world.get_unit_info(1).get("group_id", -1))
@@ -2984,6 +3315,78 @@ func _run_uitest() -> void:
 	help.get_popup().hide()
 	if show_zones != zones_was:
 		_on_toggle("Zones")
+	# Wages (MRK-07): the stock bar says how many days the cash pays the men, once it is short,
+	# and the tooltip gives the wage bill; both come from the rule's own figures.
+	var wage_stats: Dictionary = world.get_stats()
+	check.call(float(wage_stats.get("wage_bill", 0.0)) > 0.0 and float(wage_stats.get("days_cash", 0.0)) > 1.0,
+		"the stats give the wage bill (%d DM a day) and the days of cash (%.1f)" % [int(wage_stats.get("wage_bill", 0.0)), float(wage_stats.get("days_cash", 0.0))])
+	wage_stats["days_cash"] = 2.5
+	hud.refresh(world.get_time_string(), world.is_night(), wage_stats, 60, "")
+	check.call(hud.stock_label.text.ends_with(" DM (2.5 d)"), "short cash shows its days on the stock bar: \"%s\"" % hud.stock_label.text.right(24))
+	check.call(hud.stock_label.tooltip_text.contains("a day at 06:00") and hud.stock_label.tooltip_text.contains("2.5 d of cash"), "the tooltip gives the wage bill and the days of cash")
+	wage_stats["days_cash"] = 6.8
+	hud.refresh(world.get_time_string(), world.is_night(), wage_stats, 60, "")
+	check.call(hud.stock_label.text.ends_with(" DM"), "cash for a week adds nothing to the bar (only under 3 days is shown)")
+	# Reinforcements (MRK-07): the panel line and the command, with a tank platoon that loses a vehicle in a
+	# sandbox fight; the rules themselves are checked by reinforcements_test.
+	check.call(hud._reinforcement_line({}) == "" and hud._reinforcement_line({"vehicles_short": 2}).contains("2 vehicles lost")
+		and hud._reinforcement_line({"vehicles_short": 2}).contains("request reinforcements"), "a unit short of vehicles says to request reinforcements")
+	var rq_line: String = hud._reinforcement_line({"reinf_count": 2, "reinf_due_in": 3000, "reinf_at_trains": false})
+	check.call(rq_line.contains("2 vehicles on the way") and rq_line.contains("2 d 2 h"), "a request on its way reads: 2 vehicles, 2 d 2 h")
+	check.call(hud._reinforcement_line({"reinf_count": 1, "reinf_due_in": 0, "reinf_at_trains": false}).contains("waiting at the trains"), "arrived reinforcements wait at the trains for a unit that is away")
+	var tank_at: Vector2i = world.get_holding(home_id)["hex"] + Vector2i(6, 4)
+	var own_tank: int = world.sandbox_place(0, 1, tank_at)
+	world.sandbox_place(1, 1, tank_at + Vector2i(3, 0))
+	world.sandbox_place(1, 1, tank_at + Vector2i(3, 1))
+	for i in 120:
+		if int(world.get_unit_info(own_tank).get("vehicles_short", 0)) > 0 or not world.get_unit_info(own_tank)["alive"]:
+			break
+		world.advance(5, 500.0)
+	var tank_info: Dictionary = world.get_unit_info(own_tank)
+	check.call(own_tank >= 0 and int(tank_info.get("vehicles_short", 0)) > 0, "a tank platoon in a sandbox fight loses a vehicle (%d short)" % int(tank_info.get("vehicles_short", 0)))
+	selected = [own_tank]
+	_on_command("reinforce")
+	tank_info = world.get_unit_info(own_tank)
+	check.call(hud.toast.text.begins_with("Reinforcements requested for 1 unit") and int(tank_info.get("reinf_count", 0)) > 0
+		and int(tank_info.get("reinf_due_in", 0)) >= 2 * 1440 and not tank_info.has("vehicles_short"),
+		"Request reinforcements asks for the lost vehicles: \"%s\"" % hud.toast.text)
+	check.call(hud._reinforcement_line(tank_info).contains("on the way, at the trains in about 2 d") or hud._reinforcement_line(tank_info).contains("on the way, at the trains in about 3 d"),
+		"the unit panel says when they should arrive")
+	_on_command("reinforce")
+	check.call(hud.toast.text.begins_with("Nothing to ask for"), "a second request while one is on its way is refused")
+	# Engineers: placed in the sandbox, they build a field garage through the order menu's command;
+	# the home town's panel offers to train them from its militia.
+	var eng: int = world.sandbox_place(0, 7, world.get_holding(home_id)["hex"] + Vector2i(-8, 6))
+	check.call(eng >= 0 and world.get_unit_info(eng).get("engineer", false), "engineers can be placed in the sandbox")
+	selected = [eng]
+	selected_holding = -1
+	await _frames(3)
+	check.call(hud.ord.get("can_build", false), "with engineers selected, the order menu offers to build")
+	_on_command("build_4")
+	var ei: Dictionary = world.get_unit_info(eng)
+	check.call(hud.toast.text.begins_with("Building a field garage") and int(ei.get("build_kind", 0)) == 4,
+		"Build a field garage here starts the work: \"%s\"" % hud.toast.text)
+	check.call(hud._build_line(ei).contains("Building a field garage") and hud._build_line(ei).contains("ready in about"), "the unit panel shows the work and the time left")
+	var places_before := world.get_holdings().size()
+	var until := int(world.get_time_minutes()) + 24 * 60 + 61
+	for i in 400:   # advance stops at pause-worthy events: run until the day is out
+		if int(world.get_time_minutes()) >= until:
+			break
+		world.advance(mini(60, until - int(world.get_time_minutes())), 5000.0)
+	var garage := {}
+	for hd in world.get_holdings():
+		if int(hd["kind"]) == 4:
+			garage = hd
+	check.call(world.get_holdings().size() == places_before + 1 and not garage.is_empty() and garage.get("own", false),
+		"a day later the company has a field garage (%s)" % String(garage.get("name", "none")))
+	selected.clear()
+	selected_holding = home_id
+	await _frames(3)
+	check.call(hud.engineers_button.visible, "the home town's panel has Train engineers")
+	_on_command("holding_engineers_%d" % home_id)
+	check.call(hud.toast.text.begins_with("Engineer course started") or hud.toast.text.begins_with("No engineer course"),
+		"Train engineers starts a course or says why not: \"%s\"" % hud.toast.text)
+	selected_holding = -1
 	print("UITEST done: %d passed, %d failed" % [res[0], res[1]])
 	get_tree().quit(1 if res[1] > 0 else 0)
 
@@ -3214,7 +3617,7 @@ func _run_views() -> void:
 	sm.set_shader_parameter("metres_per_pixel", 10.0)
 	rect.material = sm
 	layer.add_child(rect)
-	for code in [0, 1, 2, 3, 11, 4, 5, 13]:
+	for code in [0, 1, 2, 3, 11, 4, 5, 13, 6]:
 		sm.set_shader_parameter("swatch", code)
 		for i in 2:
 			await get_tree().process_frame
@@ -3500,6 +3903,42 @@ func _run_autotest() -> void:
 	show_zones = false
 	await _shot("06_battle_close", focus, 0.09)
 	await _shot_fire("06b_fire_effects", 0.07)
+	# Fire support coordination: a call made yours with Priority, the FSCC panel (Shift+I) and
+	# the fire support overlay.
+	var fs_focus := focus
+	var fs_bty := -1
+	for i in snapshot.size() / stride:
+		var o := i * stride
+		if int(snapshot[o + 1]) == 0 and int(snapshot[o + 2]) == 5 and fs_bty < 0:
+			fs_bty = int(snapshot[o])
+	# A call of yours (blind fire from the battery), cancelled after the shot so the battle the
+	# later shots show plays out as before.
+	var shot_call := -1
+	if fs_bty >= 0:
+		var far: Vector2i = Vector2i(world.get_unit_info(fs_bty)["hex"]) + Vector2i(12, 0)
+		shot_call = int(world.order_blind_fire(fs_bty, far).get("id", -1))
+		fs_focus = (world.hex_to_world(far) + display_position(fs_bty)) * 0.5
+	var shot_trp := -1
+	var shot_plan := -1
+	if fs_bty >= 0:
+		var trp_at: Vector2i = Vector2i(world.get_unit_info(fs_bty)["hex"]) + Vector2i(14, -4)
+		shot_trp = world.add_marking(2, "TRP 07", PackedVector2Array([world.hex_to_world(trp_at)]))
+		tools.refresh_marks()
+		shot_plan = int(world.create_fire_plan("Plan A", 1, [trp_at], 2, -1).get("id", -1))
+	fire_requests = world.get_fire_requests()
+	if not show_fs:
+		_on_toggle("Fire support")
+	hud.set_fscc_visible(true)
+	_refresh_fscc()
+	await _shot("52_fscc_panel", fs_focus, 0.05)
+	world.cancel_fire_request(shot_call)
+	world.delete_fire_plan(shot_plan)
+	if shot_trp >= 0:
+		world.remove_marking(shot_trp)
+		tools.refresh_marks()
+	fire_requests = world.get_fire_requests()
+	hud.set_fscc_visible(false)
+	_on_toggle("Fire support")
 
 	# Theater map: companies grouped, whole company selected (double-click / K).
 	_select_company_of(0)
@@ -3600,6 +4039,172 @@ func _shot_fire(name: String, zoom: float) -> void:
 
 
 ## `before_capture`, if given, runs once the view has settled (e.g. to open a menu).
+## The FSCC panel's lists: every own gun unit and its state, and the company's calls for fire.
+func _refresh_fscc() -> void:
+	if not hud.fscc_panel.visible:
+		return
+	var guns := []
+	for i in snapshot.size() / stride:
+		var o := i * stride
+		if int(snapshot[o + 1]) != 0 or int(snapshot[o + 2]) != 5: # own artillery
+			continue
+		var id := int(snapshot[o])
+		var gi: Dictionary = world.get_unit_info(id)
+		if not gi.get("alive", false):
+			continue
+		var state := "ready"
+		for q in fire_requests:
+			if int(q["gun"]) == id:
+				state = "%s: %s, %s" % [String(q["state"]), String(q["target_name"]), String(q["place"])]
+		if state == "ready":
+			if float(gi.get("ammo", 100.0)) <= 0.0: state = "out of ammunition"
+			elif gi.get("moving", false): state = "on the move: takes no calls"
+			elif int(gi.get("roe", 0)) != 0: state = "ready (only your calls: not firing at will)"
+		guns.append({"id": id, "name": String(gi.get("name", "?")), "pool": int(gi.get("fs_pool", 1)),
+			"elems": int(gi.get("elements_active", 0)), "elems_max": int(gi.get("elements_max", 0)), "ammo": float(gi.get("ammo", 0.0)),
+			"range_km": float(gi.get("weapon_range_km", 0.0)), "state": state})
+	hud.set_fscc(guns, fire_requests, world.get_fire_plans(), int(world.get_time_minutes()))
+
+
+func _on_fscc_action(meta: String) -> void:
+	if meta == "newplan":
+		var trps := []
+		for i in tools.marks.size():
+			if int(tools.marks[i]["kind"]) == MapTools.MK_TRP:
+				trps.append({"i": i, "name": String(tools.marks[i]["name"])})
+		hud.open_plan_dialog(trps, "Plan %s" % char(65 + world.get_fire_plans().size() % 26))
+		return
+	var parts := meta.split("_")
+	if parts.size() != 2:
+		return
+	var n := parts[1].to_int()
+	match parts[0]:
+		"planfire":
+			var made: int = world.fire_fire_plan(n)
+			hud.show_toast(("Fire plan fired: %d target%s called; the pool's guns take them first." % [made, "" if made == 1 else "s"]) if made > 0
+				else "The plan called nothing: its targets are in no-fire areas, under own troops or out of range.", 5.0)
+		"plandel":
+			if world.delete_fire_plan(n):
+				hud.show_toast("Fire plan deleted.", 3.0)
+		"unit":
+			selected = [n]
+			camera.position = display_position(n)
+		"at":
+			for q in fire_requests:
+				if int(q["id"]) == n:
+					camera.position = q["pos"]
+		"prio":
+			if world.prioritise_fire_request(n):
+				hud.show_toast("Priority: the call goes ahead of the units' own calls, like one of yours.", 4.0)
+		"cancel":
+			if world.cancel_fire_request(n):
+				hud.show_toast("Call for fire cancelled.", 3.0)
+	fire_requests = world.get_fire_requests()
+	_refresh_fscc()
+
+
+## New fire plan dialog: the chosen TRPs' hexes, and the next time of day given (or on call).
+func _on_plan_create(spec: Dictionary) -> void:
+	var hexes := []
+	for i in spec["trps"]:
+		if int(i) < tools.marks.size():
+			var pts: PackedVector2Array = tools.marks[int(i)]["points"]
+			hexes.append(world.world_to_hex(pts[0]))
+	var at := -1
+	var t := String(spec["at"])
+	if t != "":
+		var hm := t.split(":")
+		if hm.size() != 2 or not hm[0].is_valid_int() or not hm[1].is_valid_int() or hm[0].to_int() > 23 or hm[1].to_int() > 59:
+			hud.show_toast("No plan: give the time as HH:MM.", 4.0)
+			return
+		var now := int(world.get_time_minutes())
+		at = now - now % 1440 + hm[0].to_int() * 60 + hm[1].to_int()
+		if at <= now:
+			at += 1440 # the next time that clock time comes round
+	var res: Dictionary = world.create_fire_plan(String(spec["name"]), int(spec["pool"]), hexes, int(spec["cycles"]), at)
+	if int(res.get("id", -1)) > 0:
+		hud.plan_dialog.visible = false
+		hud.show_toast("Fire plan %s made: %d target%s, %s." % [spec["name"], hexes.size(), "" if hexes.size() == 1 else "s",
+			"fire it from the FSCC panel" if at < 0 else "it fires at %s" % t], 5.0)
+		_refresh_fscc()
+	else:
+		hud.show_toast("No plan: %s." % String(res.get("why", "")), 5.0)
+
+
+## Calls for fire (observed: the first selected unit that has a spotter for the place) or
+## blind fire (every selected gun unit).
+func _fire_order(blind: bool, hex: Vector2i) -> void:
+	var why := ""
+	var done := 0
+	for id in _own_selected():
+		var is_gun := int(world.get_unit_info(id).get("type", -1)) == 5 # U_ARTILLERY
+		if is_gun != blind:
+			continue
+		var res: Dictionary = world.order_blind_fire(id, hex) if blind else world.call_for_fire(id, hex)
+		if int(res.get("id", -1)) > 0:
+			done += 1
+			if not blind:
+				break # one call is enough: any guns in the pool may take it
+		else:
+			why = String(res.get("why", ""))
+	if done > 0:
+		hud.show_toast(("Blind fire ordered: the guns fire when the order reaches them, unadjusted." if blind
+			else "Call for fire made: the first free guns in the pool take it before the units' own calls."), 5.0)
+	else:
+		hud.show_toast(("No blind fire: " if blind else "No call for fire: ") + (why if why != "" else "select a unit"), 6.0)
+
+
+## Some own unit to read figures from in the UI test.
+func _own_selected_or_first() -> int:
+	for i in snapshot.size() / stride:
+		if int(snapshot[i * stride + 1]) == 0:
+			return int(snapshot[i * stride])
+	return 0
+
+
+## The map's colour under the sky: bluer and darker at night, greyer in rain and snow,
+## paler in fog. Multiplies everything drawn on the map, not the panels.
+func _sky_tint() -> Color:
+	var c := Color.WHITE
+	match int(world.get_weather().get("kind", 0)):
+		2: c = Color(0.86, 0.89, 0.94)   # rain
+		3: c = Color(0.90, 0.91, 0.93)   # fog
+		5: c = Color(0.94, 0.95, 0.96)   # mist
+		4: c = Color(0.95, 0.96, 1.0)    # snow
+		1: c = Color(0.95, 0.96, 0.97)   # overcast
+	if world.is_night():
+		c *= Color(0.62, 0.66, 0.82)
+	return c
+
+
+const MAJOR_TOWN := 10000   # the situation window names the nearest place at least this big
+
+## The situation window: time, the major town nearest the middle of the view, the weather.
+func _refresh_situation() -> void:
+	var centre := camera.get_screen_center_position()
+	var best := -1
+	var best_d := INF
+	for i in overlay.town_pos.size():
+		if int(overlay.town_pop[i]) < MAJOR_TOWN:
+			continue
+		var d: float = (overlay.town_pos[i] as Vector2).distance_squared_to(centre)
+		if d < best_d:
+			best_d = d
+			best = i
+	var place := ""
+	if best >= 0:
+		var tname: String = overlay.town_names[best]
+		var off: Vector2 = centre - (overlay.town_pos[best] as Vector2)
+		var km := off.length() / 1000.0
+		if km < 1.5:
+			place = tname
+		else:
+			var dirs := ["E", "NE", "N", "NW", "W", "SW", "S", "SE"]
+			var ang := rad_to_deg(atan2(-off.y, off.x))
+			place = "%d km %s of %s" % [roundi(km), dirs[int(floor((ang + 360.0 + 22.5) / 45.0)) % 8], tname]
+	hud.set_situation(int(world.get_time_minutes()), place, world.get_weather())
+
+
 func _shot(name: String, pos: Vector2, zoom: float, before_capture := Callable()) -> void:
 	camera.position = pos
 	camera.zoom = Vector2.ONE * zoom
@@ -3608,6 +4213,7 @@ func _shot(name: String, pos: Vector2, zoom: float, before_capture := Callable()
 		map_view.update_view(camera.get_screen_center_position(), camera.zoom.x, get_viewport_rect().size)
 		overlay.queue_redraw()
 		hud.refresh(world.get_time_string(), world.is_night(), world.get_stats(), Engine.get_frames_per_second(), "chunks %d" % map_view.chunks.size())
+		_refresh_situation()
 		_refresh_selection_panel()
 		_refresh_oob()
 		await get_tree().process_frame
