@@ -1,0 +1,154 @@
+// Two players on the real server (MRK-46): seats, fog of war, orders through the command
+// delay, the real-time clock, and the AI taking over a seat that is left.
+//   npm test          (starts its own server on a free port)
+
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
+import type { ServerMessage, View } from '../shared/protocol.ts';
+
+const webDir = fileURLToPath(new URL('..', import.meta.url));
+const PORT = 18000 + Math.floor(Math.random() * 1000);
+let failures = 0;
+function check(ok: boolean, what: string): void {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
+  if (!ok) failures++;
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// node itself (not npx) so that stopping it stops the server.
+const server = spawn(process.execPath, ['--import', 'tsx', 'server/src/main.ts'], {
+  cwd: webDir, env: { ...process.env, PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'inherit'],
+});
+await new Promise<void>((resolve, reject) => {
+  server.stdout!.on('data', (d) => { if (String(d).includes('server on')) resolve(); });
+  server.on('exit', (c) => reject(new Error(`server exited ${c}`)));
+});
+
+class Client {
+  ws: WebSocket;
+  view: View | null = null;
+  views = 0; // views received so far
+  messages: ServerMessage[] = [];
+  constructor(readonly name: string) {
+    this.ws = new WebSocket(`ws://localhost:${PORT}/ws`);
+    this.ws.on('message', (d) => {
+      const m = JSON.parse(String(d)) as ServerMessage;
+      if (m.t === 'view') {
+        this.view = m.view;
+        this.views++;
+      } else {
+        this.messages.push(m);
+      }
+    });
+  }
+  open(): Promise<void> {
+    return new Promise((r) => this.ws.once('open', () => r()));
+  }
+  send(m: object): void {
+    this.ws.send(JSON.stringify(m));
+  }
+  async waitFor(pred: (m: ServerMessage) => boolean, ms = 10000): Promise<ServerMessage> {
+    const t = Date.now();
+    for (;;) {
+      const m = this.messages.find(pred);
+      if (m) {
+        this.messages.splice(this.messages.indexOf(m), 1);
+        return m;
+      }
+      if (Date.now() - t > ms) throw new Error(`${this.name}: timed out`);
+      await sleep(20);
+    }
+  }
+  // The latest view (while paused, views only come after a change).
+  async currentView(): Promise<View> {
+    return this.viewAfter(0);
+  }
+  // The first view after `mark` views (take the mark before sending what should change it).
+  async viewAfter(mark: number, ms = 10000): Promise<View> {
+    const t = Date.now();
+    while (this.views <= mark) {
+      if (Date.now() - t > ms) throw new Error(`${this.name}: no view`);
+      await sleep(20);
+    }
+    return this.view!;
+  }
+  freshView(): Promise<View> {
+    return this.viewAfter(this.views);
+  }
+}
+
+try {
+  const a = new Client('company'), b = new Client('opposing');
+  await Promise.all([a.open(), b.open()]);
+  await a.waitFor((m) => m.t === 'hello');
+  a.send({ t: 'join', seat: 0, name: 'Anna', version: 1 });
+  await a.waitFor((m) => m.t === 'welcome');
+  b.send({ t: 'join', seat: 0, name: 'Boris', version: 1 });
+  const taken = await b.waitFor((m) => m.t === 'error');
+  check((taken as { text: string }).text.includes('taken'), 'a taken seat cannot be joined');
+  b.send({ t: 'join', seat: 1, name: 'Boris', version: 1 });
+  await b.waitFor((m) => m.t === 'welcome');
+
+  // Fog of war: each side gets its own units, and of the enemy only what it has seen.
+  const va = await a.currentView(), vb = await b.currentView();
+  const ownA = va.units.filter((u) => u.own), ownB = vb.units.filter((u) => u.own);
+  check(ownA.length > 0 && ownA.every((u) => u.side === 0), `company sees its own ${ownA.length} units`);
+  check(ownB.length > 0 && ownB.every((u) => u.side === 1), `opposing force sees its own ${ownB.length} units`);
+  check(va.units.filter((u) => !u.own).length === 0, 'at the start the company sees no enemy (they are far off)');
+  check(vb.units.filter((u) => !u.own).length === 0, 'at the start the opposing force sees no company unit');
+  check(va.units.every((u) => u.own || (u.strength === undefined && u.equipment === undefined)), 'no enemy strength or equipment in a view');
+
+  // Orders: only your own units, and they arrive after the command delay.
+  const tank = ownA.find((u) => u.type === 1)!;
+  b.send({ t: 'move', unit: tank.id, col: tank.col + 2, row: tank.row, mode: 0 });
+  const refused = (await b.waitFor((m) => m.t === 'order')) as { error?: string };
+  check(refused.error === 'Not your unit.', "the opposing force cannot order the company's tank");
+  const mark = a.views;
+  a.send({ t: 'move', unit: tank.id, col: tank.col + 6, row: tank.row, mode: 0 });
+  const order = (await a.waitFor((m) => m.t === 'order')) as { delay: number; error?: string };
+  check(!order.error && order.delay > 0, `move order accepted, command delay ${order.delay} min`);
+  const v1 = await a.viewAfter(mark);
+  const t1 = v1.units.find((u) => u.id === tank.id)!;
+  check(t1.order_in !== undefined && t1.order_in > 0 && t1.col === tank.col, `the order is on its way (${t1.order_in} min), the tank has not moved`);
+
+  // The real-time clock: 5 game minutes per real second.
+  const before = (await a.currentView()).time;
+  a.send({ t: 'speed', index: 2 });
+  const clockMsg = (await b.waitFor((m) => m.t === 'clock' && m.by !== 'server')) as { speed: number; by: string };
+  check(clockMsg.speed === 2 && clockMsg.by === 'Anna', 'the other player is told who changed the speed');
+  const wallStart = Date.now();
+  await sleep(4000);
+  const after = (await a.freshView()).time;
+  const expected = ((Date.now() - wallStart) / 1000) * 5;
+  check(Math.abs(after - before - expected) <= 4, `clock kept real time: ${after - before} game minutes in ${((Date.now() - wallStart) / 1000).toFixed(1)} s (expected ~${expected.toFixed(0)})`);
+
+  // Faster until the order has arrived and the tank is under way.
+  a.send({ t: 'speed', index: 4 });
+  let moved = false;
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    const v = await a.freshView();
+    const t = v.units.find((u) => u.id === tank.id)!;
+    if (t.col !== tank.col || t.row !== tank.row) {
+      moved = true;
+      check(v.time - before >= order.delay, `the tank moved only after the delay (${v.time - before} min after the order)`);
+      break;
+    }
+  }
+  check(moved, 'the tank moves once the order arrives');
+  a.send({ t: 'speed', index: 0 });
+
+  // Leaving a seat hands it to the AI.
+  b.ws.close();
+  const left = (await a.waitFor((m) => m.t === 'notice' && m.text.includes('AI takes over'))) as { text: string };
+  check(!!left, `seat left: "${left.text}"`);
+  a.ws.close();
+} catch (e) {
+  console.error(e);
+  failures++;
+} finally {
+  server.kill('SIGTERM');
+}
+console.log(failures ? `${failures} FAILED` : 'all passed');
+process.exit(failures ? 1 : 0);

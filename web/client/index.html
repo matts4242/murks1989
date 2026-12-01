@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Murks 1989</title>
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <canvas id="map"></canvas>
+
+  <header id="bar">
+    <span class="title">MURKS 1989</span>
+    <span id="clock">--</span>
+    <span id="weather"></span>
+    <span id="speeds"></span>
+    <span id="contact" class="hidden">CONTACT: speed held at 5 min/s</span>
+    <span class="spacer"></span>
+    <span id="seats"></span>
+    <span id="conn" class="bad">offline</span>
+  </header>
+
+  <aside id="units" class="panel hidden">
+    <h2 id="side-name">Your units</h2>
+    <ol id="unit-list"></ol>
+  </aside>
+
+  <aside id="detail" class="panel hidden"></aside>
+
+  <section id="reports" class="panel hidden">
+    <h2>Reports</h2>
+    <ol id="report-list"></ol>
+  </section>
+
+  <footer id="status"></footer>
+
+  <div id="overlay">
+    <div class="card">
+      <h1>Murks 1989</h1>
+      <p class="sub">Web trial: two players, one map, real time.</p>
+      <div id="join" class="hidden">
+        <label>Your name <input id="name" maxlength="24" value="Player"></label>
+        <div id="seat-buttons"></div>
+        <p class="hint">An empty seat is played by the computer.</p>
+      </div>
+      <p id="loading">Connecting to the server</p>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

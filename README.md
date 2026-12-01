@@ -122,6 +122,18 @@ The map is baked from real data by `tools/bake_region.py` (see "The real map" be
 
 ![Holding panel](docs/screenshots/26_holding_panel.png)
 
+## On the web (trial, MRK-46)
+
+The same simulation also runs on a game server for browsers: two players, one map, real time,
+with fog of war kept on the server. See [web/README.md](web/README.md). Short version:
+`cd web && npm install && npm run build && npm start`, then open http://localhost:8089 twice.
+
+![Web trial: the company at Sulechów with a move order on its way](docs/screenshots/70_web_company_order.png)
+
+![Web trial: the opposing force's player sees only their own side](docs/screenshots/71_web_opposing_force.png)
+
+![Web trial: the whole map in the browser](docs/screenshots/72_web_whole_map.png)
+
 
 ## Run it (Windows)
 
@@ -303,6 +315,8 @@ core/         Pure C++17 simulation (no Godot code): hex maths, map (+ file form
 extension/    GDExtension binding: one class, MurksWorld, with coarse calls (whole chunks, snapshots, many ticks)
 game/         Godot project: scripts/main.gd (input, clock), map_view.gd (ground and line streaming), overlay.gd (symbols), hud.gd; shaders/terrain.gdshader (the painted ground)
 game/data/    Baked real map (.murkz = zlib-compressed MURKSMAP)
+core/wasm/    murks_api.cpp: C interface to the simulation for WebAssembly; build.sh: compiles core/ to web/server/murks.wasm with wasi-sdk
+web/          The web version (trial): Node game server, browser client, shared protocol; see web/README.md
 tools/        bake_region.py (real-data pipeline), finish_map.cpp (adds local roads), bake_contours.py (height raster, height figures and spot heights for the topographic mode)
 tests/        core_bench.cpp: headless run of map + sim with timings; hq_loss_test.cpp: checks the HQ-loss rules; rules_test.cpp: checks the Historical Values rules; fire_support_test.cpp: checks gun ranges and the fire support net; fire_request_test.cpp: checks calls for fire, pools, spotters, blind fire, no-fire areas, danger close and fire plans; dismount_test.cpp: checks mounted infantry; suppression_test.cpp: checks suppression; team_detach_test.cpp: checks detaching and rejoining team members; route_test.cpp: checks waypoint routes and route edits; sandbox_test.cpp: checks the sandbox (placing, removing, start time, hostile AI off, no outcome, save/load); three_way_test.cpp: checks the three-way scenario (setup, hostiles and rivals fighting each other, kills and reports, hunters' targets, holdings, outcome, save/load and replay); seat_test.cpp: checks the seat of the company (the command post after six hours halted, starting again on moving off, quicker orders and longer radio reach there and only while the HQ is there, the base with depot, garage, militia and loyalty 60 and its faster recovery, loyalty kept down to 50, falling back when the depot is wrecked, the HQ lost or the town lost and retaken, the reports and the diary, save/load and replay); diary_test.cpp: checks the war diary (nothing before the clock moves, the opening entry, one entry a day at 06:00, quiet days, contacts, kills and losses with our lost units named, a depot finished and a town taken noted, the town's loyalty against yesterday, the sphere of influence in the test scenario only, dates and weekdays, save/load and replay); test_scenario_test.cpp: checks the test scenario (the four platoons and nothing else, no enemy, sandbox on and no outcome, the engineers building where they start, placed hostiles fighting, the sphere of influence: hourly points, recon watching farther, held ground fading after a day, the home town holding its ground with every unit gone and more of it the more loyal it is, an independent town holding nothing until taken, a depot holding 1 km round it until wrecked, contested ground, no water, the 06:00 report, save/load and replay); civilians_test.cpp: checks civilians (traffic, services, danger, congestion, no damage, separate dice, save/load); holdings_test.cpp: checks holdings, capture, loyalty, requisition, militia, supply routes and convoys; planning_test.cpp: checks the planning map and tools against the rules (going against move_cost, line of sight against the spotting model, tints and keys, the ruler's route and time against a unit ordered there, the profile's sight line, grid references, markings through save/load); attrition_test.cpp: kill-rate harness (`attrition_test calibrate`); playtest.cpp: real-map 4-day scripted runs over many seeds (`playtest game/data/poland_1989.murkz 4 active 1989 12`, add `three-way` for the 1v1v1, needs zlib; set MURKS_NO_CIVILIANS=1 to run without civilians); render_shot.cpp: draws flat-coloured hexes with the road, river and rail meshes to an image without Godot and times the chunk builds (`render_shot game/data/poland_1989.murkz shot.ppm 470 860 40`, or `... bench`, needs zlib)
 SConstruct    Builds the extension into game/bin/

@@ -1,0 +1,545 @@
+// The map view: terrain in cached tiles, then towns, routes and unit counters on top.
+//
+// Terrain tiles are drawn per pixel (each pixel takes the colour of the hex under it), so
+// hexes stay crisp with no blending across edges, at four levels of detail. Each hex is
+// shaded by its slope (light from the north-west), and where the ground crosses a 10 m
+// contour the hex border between the two hexes is drawn darker: the contours follow the hex
+// borders, as in the Godot terrain (user's design rule). Rivers, roads and rails are drawn
+// into the tiles from the map's network edges.
+
+import {
+  CORNER_X, CORNER_Y, EDGE_CORNERS, F_MAJOR_RIVER, F_MAJOR_ROAD, HEX_WIDTH, HexGrid, ROW_SPACING,
+  hexCenterX, hexCenterY, neighborCol, neighborRow, worldToHex, type Hex, Terrain,
+} from '../../shared/hex.ts';
+import type { MapInfo, UnitView } from '../../shared/protocol.ts';
+import { drawCounter } from './symbols.ts';
+
+// Levels of detail: pixels per hex, and how many hexes a tile spans (tiles stay ~512 px).
+const LODS = [
+  { pp: 2, span: 256 },
+  { pp: 6, span: 64 },
+  { pp: 16, span: 32 },
+  { pp: 32, span: 16 },
+];
+const TILE_CACHE_BYTES = 192 * 1024 * 1024;
+const TILE_BUDGET_MS = 24;     // tile drawing per frame
+const MIN_PX_PER_HEX = 0.5;
+const MAX_PX_PER_HEX = 72;
+const CONTOUR_M = 10;
+const INDEX_CONTOUR = 5;       // every 5th contour (50 m) is drawn heavier
+const BACKGROUND = '#1b1f22';
+
+// Flat terrain colours, from the Godot terrain shader (FLAT_*).
+const TERRAIN_RGB: number[][] = [
+  [102, 143, 179], // water
+  [126, 140, 82],  // open
+  [136, 138, 87],  // fields
+  [58, 91, 47],    // forest
+  [118, 137, 109], // wetland
+  [130, 128, 89],  // urban
+  [112, 126, 72],  // mixed
+];
+const FOREST_DENSE = [44, 72, 40];
+const TOWN_DENSE = [140, 128, 111];
+
+// Light from the north-west, as in the terrain shader.
+const LIGHT = (() => {
+  const v = [-0.55, -0.55, 0.63];
+  const n = Math.hypot(v[0], v[1], v[2]);
+  return v.map((c) => c / n);
+})();
+const EXAGGERATION = 6;
+
+interface Tile {
+  canvas: HTMLCanvasElement;
+  bytes: number;
+  used: number;
+}
+
+export interface Camera {
+  x: number;     // world point at the centre of the screen (metres)
+  y: number;
+  scale: number; // pixels per metre
+}
+
+export class MapRenderer {
+  readonly camera: Camera = { x: 0, y: 0, scale: 24 / HEX_WIDTH };
+  private readonly g: CanvasRenderingContext2D;
+  private readonly tiles = new Map<string, Tile>();
+  private tileBytes = 0;
+  frame = 0; // frames drawn (tests wait for the next one)
+  private pendingTiles = 0;
+  private readonly tmp: Hex = { col: 0, row: 0 };
+  private readonly townsBySize: MapInfo['towns'];
+  width = 0;
+  height = 0;
+  dpr = 1;
+
+  constructor(readonly canvas: HTMLCanvasElement, readonly grid: HexGrid, readonly info: MapInfo) {
+    this.g = canvas.getContext('2d')!;
+    this.townsBySize = [...info.towns].sort((a, b) => b.pop - a.pop);
+  }
+
+  resize(w: number, h: number, dpr: number): void {
+    this.width = w;
+    this.height = h;
+    this.dpr = dpr;
+    this.canvas.width = Math.round(w * dpr);
+    this.canvas.height = Math.round(h * dpr);
+    this.canvas.style.width = `${w}px`;
+    this.canvas.style.height = `${h}px`;
+  }
+
+  pxPerHex(): number {
+    return this.camera.scale * HEX_WIDTH;
+  }
+  toScreenX(wx: number): number {
+    return (wx - this.camera.x) * this.camera.scale + this.width / 2;
+  }
+  toScreenY(wy: number): number {
+    return (wy - this.camera.y) * this.camera.scale + this.height / 2;
+  }
+  toWorldX(sx: number): number {
+    return (sx - this.width / 2) / this.camera.scale + this.camera.x;
+  }
+  toWorldY(sy: number): number {
+    return (sy - this.height / 2) / this.camera.scale + this.camera.y;
+  }
+  hexAt(sx: number, sy: number): Hex | null {
+    const h = worldToHex(this.toWorldX(sx), this.toWorldY(sy), { col: 0, row: 0 });
+    return this.grid.inBounds(h.col, h.row) ? h : null;
+  }
+  centerOn(col: number, row: number): void {
+    this.camera.x = hexCenterX(col, row);
+    this.camera.y = hexCenterY(row);
+  }
+  zoomAt(sx: number, sy: number, factor: number): void {
+    const wx = this.toWorldX(sx), wy = this.toWorldY(sy);
+    const pp = Math.max(MIN_PX_PER_HEX, Math.min(MAX_PX_PER_HEX, this.pxPerHex() * factor));
+    this.camera.scale = pp / HEX_WIDTH;
+    // Keep the world point under the cursor where it was.
+    this.camera.x = wx - (sx - this.width / 2) / this.camera.scale;
+    this.camera.y = wy - (sy - this.height / 2) / this.camera.scale;
+  }
+  setPxPerHex(pp: number): void {
+    this.camera.scale = Math.max(MIN_PX_PER_HEX, Math.min(MAX_PX_PER_HEX, pp)) / HEX_WIDTH;
+  }
+  // True while terrain tiles are still being drawn (keep redrawing).
+  busy(): boolean {
+    return this.pendingTiles > 0;
+  }
+
+  // ---- terrain tiles ----------------------------------------------------------------------
+
+  private hexColour(c: number, r: number): [number, number, number] {
+    const grid = this.grid;
+    const t = grid.terrain(c, r);
+    let rgb = TERRAIN_RGB[t] ?? TERRAIN_RGB[1];
+    const cover = grid.cover(c, r);
+    if (t === Terrain.Forest && cover >= 18) rgb = FOREST_DENSE;
+    if (t === Terrain.Urban && cover >= 12) rgb = TOWN_DENSE;
+    if (t === Terrain.Water) return [rgb[0], rgb[1], rgb[2]];
+    const e = grid.elev(c, r);
+    const el = (d: number) => {
+      const nc = neighborCol(c, r, d), nr = neighborRow(r, d);
+      return grid.inBounds(nc, nr) && grid.terrain(nc, nr) !== Terrain.Water ? grid.elev(nc, nr) : e;
+    };
+    const gx = (el(0) - el(3)) / (2 * HEX_WIDTH);
+    const gy = (el(4) + el(5) - el(1) - el(2)) / (4 * ROW_SPACING);
+    const nx = -gx * EXAGGERATION, ny = -gy * EXAGGERATION;
+    const nl = Math.hypot(nx, ny, 1);
+    const lam = (nx * LIGHT[0] + ny * LIGHT[1] + LIGHT[2]) / nl;
+    const shade = Math.max(0.55, Math.min(1.35, 1 + 1.6 * (lam - LIGHT[2])));
+    return [rgb[0] * shade, rgb[1] * shade, rgb[2] * shade];
+  }
+
+  private drawTile(lod: number, tx: number, ty: number): HTMLCanvasElement {
+    const { pp, span } = LODS[lod];
+    const s = pp / HEX_WIDTH; // tile pixels per metre
+    const x0 = tx * span * HEX_WIDTH, y0 = ty * span * ROW_SPACING;
+    const w = span * pp, h = Math.ceil(span * ROW_SPACING * s);
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const g = canvas.getContext('2d')!;
+    const img = g.createImageData(w, h);
+    const px = img.data;
+    const grid = this.grid;
+
+    // Colours of the hexes this tile can touch.
+    const c0 = tx * span - 2, r0 = ty * span - 2, nc = span + 5, nr = span + 5;
+    const colours = new Uint8ClampedArray(nc * nr * 4);
+    for (let r = 0; r < nr; r++) {
+      for (let c = 0; c < nc; c++) {
+        const k = (r * nc + c) * 4;
+        if (!grid.inBounds(c0 + c, r0 + r)) {
+          colours[k] = 0x1b; colours[k + 1] = 0x1f; colours[k + 2] = 0x22; colours[k + 3] = 255;
+          continue;
+        }
+        const rgb = this.hexColour(c0 + c, r0 + r);
+        colours[k] = rgb[0]; colours[k + 1] = rgb[1]; colours[k + 2] = rgb[2]; colours[k + 3] = 255;
+      }
+    }
+    const hx = this.tmp;
+    let o = 0;
+    for (let y = 0; y < h; y++) {
+      const wy = y0 + (y + 0.5) / s;
+      for (let x = 0; x < w; x++) {
+        worldToHex(x0 + (x + 0.5) / s, wy, hx);
+        const lc = hx.col - c0, lr = hx.row - r0;
+        if (lc >= 0 && lr >= 0 && lc < nc && lr < nr) {
+          const k = (lr * nc + lc) * 4;
+          px[o] = colours[k]; px[o + 1] = colours[k + 1]; px[o + 2] = colours[k + 2];
+        } else {
+          px[o] = 0x1b; px[o + 1] = 0x1f; px[o + 2] = 0x22;
+        }
+        px[o + 3] = 255;
+        o += 4;
+      }
+    }
+    g.putImageData(img, 0, 0);
+
+    // Lines: world metres -> tile pixels.
+    g.setTransform(s, 0, 0, s, -x0 * s, -y0 * s);
+    const unit = 1 / s; // one tile pixel in metres
+    const rc0 = tx * span - 1, rr0 = ty * span - 1, rc1 = rc0 + span + 3, rr1 = rr0 + span + 3;
+    const each = (fn: (c: number, r: number) => void) => {
+      for (let r = Math.max(0, rr0); r < Math.min(grid.rows, rr1); r++)
+        for (let c = Math.max(0, rc0); c < Math.min(grid.cols, rc1); c++) fn(c, r);
+    };
+    const edge = (c: number, r: number, d: number) => {
+      const cx = hexCenterX(c, r), cy = hexCenterY(r);
+      const [a, b] = EDGE_CORNERS[d];
+      g.moveTo(cx + CORNER_X[a], cy + CORNER_Y[a]);
+      g.lineTo(cx + CORNER_X[b], cy + CORNER_Y[b]);
+    };
+
+    // Hex grid and contours on the hex borders.
+    if (pp >= 16) {
+      g.beginPath();
+      each((c, r) => {
+        for (let d = 0; d < 3; d++) edge(c, r, d);
+      });
+      g.strokeStyle = 'rgba(0,0,0,0.10)';
+      g.lineWidth = unit;
+      g.stroke();
+    }
+    if (pp >= 6) {
+      const minor = new Path2D(), major = new Path2D();
+      const band = (e: number) => Math.floor(e / CONTOUR_M);
+      each((c, r) => {
+        if (grid.terrain(c, r) === Terrain.Water) return;
+        const b = band(grid.elev(c, r));
+        for (let d = 0; d < 3; d++) {
+          const n = neighborCol(c, r, d), m = neighborRow(r, d);
+          if (!grid.inBounds(n, m) || grid.terrain(n, m) === Terrain.Water) continue;
+          const bn = band(grid.elev(n, m));
+          if (bn === b) continue;
+          const lo = Math.min(b, bn), hi = Math.max(b, bn);
+          // Index contour if any 50 m line lies between the two bands.
+          const idx = Math.floor(hi / INDEX_CONTOUR) * INDEX_CONTOUR > lo;
+          if (pp < 16 && !idx) continue;
+          const cx = hexCenterX(c, r), cy = hexCenterY(r);
+          const [a, bb] = EDGE_CORNERS[d];
+          const path = idx ? major : minor;
+          path.moveTo(cx + CORNER_X[a], cy + CORNER_Y[a]);
+          path.lineTo(cx + CORNER_X[bb], cy + CORNER_Y[bb]);
+        }
+      });
+      g.strokeStyle = 'rgba(74,52,24,0.38)';
+      g.lineWidth = unit * Math.max(1, pp / 16);
+      g.stroke(minor);
+      g.strokeStyle = 'rgba(74,52,24,0.6)';
+      g.lineWidth = unit * Math.max(1.2, pp / 11);
+      g.stroke(major);
+    }
+
+    // Networks: rivers, then roads (cased), then rails.
+    const links = (net: number, test: (f: number) => boolean) => {
+      const p = new Path2D();
+      each((c, r) => {
+        const f = grid.features(c, r);
+        if (!test(f)) return;
+        for (let d = 0; d < 3; d++) {
+          if (!grid.linked(c, r, d, net)) continue;
+          const n = neighborCol(c, r, d), m = neighborRow(r, d);
+          if (!grid.inBounds(n, m)) continue;
+          p.moveTo(hexCenterX(c, r), hexCenterY(r));
+          p.lineTo(hexCenterX(n, m), hexCenterY(m));
+        }
+      });
+      return p;
+    };
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    const majorRiver = links(2, (f) => (f & F_MAJOR_RIVER) !== 0);
+    g.strokeStyle = '#4f86b5';
+    g.lineWidth = Math.max(unit * 1.2, 70);
+    g.stroke(majorRiver);
+    if (pp >= 6) {
+      const river = links(2, (f) => (f & F_MAJOR_RIVER) === 0);
+      g.lineWidth = Math.max(unit, 30);
+      g.stroke(river);
+      const minorRoads = links(0, (f) => (f & F_MAJOR_ROAD) === 0);
+      const majorRoads = links(0, (f) => (f & F_MAJOR_ROAD) !== 0);
+      const rails = links(1, () => true);
+      g.strokeStyle = '#3b2e22';
+      g.lineWidth = Math.max(unit * 1.6, 70);
+      g.stroke(minorRoads);
+      g.lineWidth = Math.max(unit * 2.4, 110);
+      g.stroke(majorRoads);
+      g.strokeStyle = '#e6dcc0';
+      g.lineWidth = Math.max(unit * 0.8, 36);
+      g.stroke(minorRoads);
+      g.strokeStyle = '#e0a447';
+      g.lineWidth = Math.max(unit * 1.4, 64);
+      g.stroke(majorRoads);
+      g.strokeStyle = '#2a2a2a';
+      g.lineWidth = Math.max(unit, 24);
+      if (pp >= 16) g.setLineDash([60, 40]);
+      g.stroke(rails);
+      g.setLineDash([]);
+    } else {
+      const majorRoads = links(0, (f) => (f & F_MAJOR_ROAD) !== 0);
+      g.strokeStyle = 'rgba(224,164,71,0.8)';
+      g.lineWidth = unit;
+      g.stroke(majorRoads);
+    }
+    return canvas;
+  }
+
+  private tile(lod: number, tx: number, ty: number, allowDraw: () => boolean): HTMLCanvasElement | null {
+    const key = `${lod}:${tx}:${ty}`;
+    const t = this.tiles.get(key);
+    if (t) {
+      t.used = this.frame;
+      return t.canvas;
+    }
+    if (!allowDraw()) return null;
+    const canvas = this.drawTile(lod, tx, ty);
+    const bytes = canvas.width * canvas.height * 4;
+    this.tiles.set(key, { canvas, bytes, used: this.frame });
+    this.tileBytes += bytes;
+    this.evict();
+    return canvas;
+  }
+
+  private evict(): void {
+    if (this.tileBytes <= TILE_CACHE_BYTES) return;
+    const old = [...this.tiles.entries()].sort((a, b) => a[1].used - b[1].used);
+    for (const [k, t] of old) {
+      if (this.tileBytes <= TILE_CACHE_BYTES * 0.8 || t.used >= this.frame - 1) break;
+      this.tiles.delete(k);
+      this.tileBytes -= t.bytes;
+    }
+  }
+
+  private drawTerrain(): void {
+    const g = this.g;
+    const want = this.pxPerHex() * this.dpr;
+    let lod = LODS.length - 1;
+    for (let i = 0; i < LODS.length; i++) if (LODS[i].pp >= want * 0.85) { lod = i; break; }
+    const start = performance.now();
+    const allow = () => performance.now() - start < TILE_BUDGET_MS;
+    this.pendingTiles = 0;
+    const draw = (l: number, onlyCached: boolean, x0: number, y0: number, x1: number, y1: number): boolean => {
+      const { span } = LODS[l];
+      const tw = span * HEX_WIDTH, th = span * ROW_SPACING;
+      let complete = true;
+      for (let ty = Math.max(0, Math.floor(y0 / th)); ty <= Math.floor(y1 / th); ty++) {
+        if (ty * th > this.grid.heightM()) break;
+        for (let tx = Math.max(0, Math.floor(x0 / tw)); tx <= Math.floor(x1 / tw); tx++) {
+          if (tx * tw > this.grid.widthM()) break;
+          const c = this.tile(l, tx, ty, onlyCached ? () => false : allow);
+          if (!c) {
+            complete = false;
+            if (!onlyCached) this.pendingTiles++;
+            // A coarser cached tile stands in until this one is drawn.
+            for (let k = l - 1; k >= 0; k--) if (this.drawCovering(k, tx * tw, ty * th, tw, th)) break;
+            continue;
+          }
+          const sx = this.toScreenX(tx * tw), sy = this.toScreenY(ty * th);
+          g.drawImage(c, sx, sy, tw * this.camera.scale + 0.5, th * this.camera.scale + 0.5);
+        }
+      }
+      return complete;
+    };
+    const x0 = this.toWorldX(0), y0 = this.toWorldY(0), x1 = this.toWorldX(this.width), y1 = this.toWorldY(this.height);
+    g.imageSmoothingEnabled = want < LODS[lod].pp;
+    draw(lod, false, x0, y0, x1, y1);
+  }
+
+  // Draws the part of a cached tile at level `l` that covers a world rectangle; false if none.
+  private drawCovering(l: number, wx: number, wy: number, ww: number, wh: number): boolean {
+    const { span, pp } = LODS[l];
+    const tw = span * HEX_WIDTH, th = span * ROW_SPACING;
+    const tx = Math.floor(wx / tw), ty = Math.floor(wy / th);
+    const t = this.tiles.get(`${l}:${tx}:${ty}`);
+    if (!t) return false;
+    t.used = this.frame;
+    const s = pp / HEX_WIDTH;
+    this.g.drawImage(t.canvas, (wx - tx * tw) * s, (wy - ty * th) * s, ww * s, wh * s,
+      this.toScreenX(wx), this.toScreenY(wy), ww * this.camera.scale + 0.5, wh * this.camera.scale + 0.5);
+    return true;
+  }
+
+  // ---- the frame --------------------------------------------------------------------------
+
+  draw(units: UnitView[], selected: number, hover: Hex | null, mySide: number): void {
+    this.frame++;
+    const g = this.g;
+    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    g.fillStyle = BACKGROUND;
+    g.fillRect(0, 0, this.width, this.height);
+    this.drawTerrain();
+    this.drawTowns();
+    if (hover && this.pxPerHex() >= 8) this.outlineHex(hover.col, hover.row, 'rgba(255,255,255,0.7)', 1.5);
+    this.drawRoutes(units, selected);
+    this.drawUnits(units, selected, mySide);
+  }
+
+  private outlineHex(c: number, r: number, style: string, width: number): void {
+    const g = this.g;
+    const cx = this.toScreenX(hexCenterX(c, r)), cy = this.toScreenY(hexCenterY(r));
+    const k = this.camera.scale;
+    g.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const x = cx + CORNER_X[i] * k, y = cy + CORNER_Y[i] * k;
+      if (i === 0) g.moveTo(x, y);
+      else g.lineTo(x, y);
+    }
+    g.closePath();
+    g.strokeStyle = style;
+    g.lineWidth = width;
+    g.stroke();
+  }
+
+  private drawTowns(): void {
+    const g = this.g;
+    const pp = this.pxPerHex();
+    const minPop = pp < 1 ? 150000 : pp < 2.5 ? 50000 : pp < 6 ? 15000 : pp < 14 ? 3000 : pp < 28 ? 500 : 0;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.lineJoin = 'round';
+    const placed: { x: number; y: number; w: number }[] = [];
+    for (const t of this.townsBySize) {
+      if (t.pop < minPop) break;
+      const x = this.toScreenX(hexCenterX(t.col, t.row)), y = this.toScreenY(hexCenterY(t.row));
+      if (x < -100 || y < -30 || x > this.width + 100 || y > this.height + 30) continue;
+      const size = t.pop >= 100000 ? 15 : t.pop >= 20000 ? 13 : t.pop >= 5000 ? 12 : 11;
+      g.font = `${t.pop >= 20000 ? 'bold ' : ''}${size}px system-ui, sans-serif`;
+      const w = g.measureText(t.name).width;
+      // Above the town's built-up area, so the counters in the town stay clear of the name.
+      const ly = y - Math.max(12, (t.radius + 0.9) * ROW_SPACING * this.camera.scale);
+      if (placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 + 4 && Math.abs(p.y - ly) < size + 2)) continue;
+      placed.push({ x, y: ly, w });
+      g.strokeStyle = 'rgba(20,20,20,0.85)';
+      g.lineWidth = 3;
+      g.strokeText(t.name, x, ly);
+      g.fillStyle = '#f2ead7';
+      g.fillText(t.name, x, ly);
+    }
+  }
+
+  private drawRoutes(units: UnitView[], selected: number): void {
+    const g = this.g;
+    g.save();
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    for (const u of units) {
+      if (!u.own) continue;
+      const sel = u.id === selected;
+      if (u.path && u.path.length >= 2 && (sel || this.pxPerHex() >= 10)) {
+        g.beginPath();
+        g.moveTo(this.toScreenX(hexCenterX(u.col, u.row)), this.toScreenY(hexCenterY(u.row)));
+        for (let i = 0; i < u.path.length; i += 2) {
+          g.lineTo(this.toScreenX(hexCenterX(u.path[i], u.path[i + 1])), this.toScreenY(hexCenterY(u.path[i + 1])));
+        }
+        g.strokeStyle = sel ? 'rgba(255,225,74,0.9)' : 'rgba(128,192,255,0.6)';
+        g.lineWidth = sel ? 3 : 2;
+        g.stroke();
+      }
+      if (u.order_in !== undefined && u.order_col !== undefined && u.order_row !== undefined) {
+        const x0 = this.toScreenX(hexCenterX(u.col, u.row)), y0 = this.toScreenY(hexCenterY(u.row));
+        const x1 = this.toScreenX(hexCenterX(u.order_col, u.order_row)), y1 = this.toScreenY(hexCenterY(u.order_row));
+        g.setLineDash([6, 5]);
+        g.strokeStyle = 'rgba(255,176,32,0.9)';
+        g.lineWidth = 2;
+        g.beginPath();
+        g.moveTo(x0, y0);
+        g.lineTo(x1, y1);
+        g.stroke();
+        g.setLineDash([]);
+        g.beginPath();
+        g.arc(x1, y1, 5, 0, Math.PI * 2);
+        g.stroke();
+        if (sel || this.pxPerHex() >= 14) {
+          const label = `order in ${u.order_in} min`;
+          g.font = 'bold 12px system-ui, sans-serif';
+          g.textAlign = 'left';
+          g.textBaseline = 'middle';
+          g.lineWidth = 3;
+          g.strokeStyle = 'rgba(0,0,0,0.8)';
+          g.strokeText(label, x1 + 8, y1);
+          g.fillStyle = '#ffb020';
+          g.fillText(label, x1 + 8, y1);
+        }
+      }
+    }
+    g.restore();
+  }
+
+  // Counters keep inside their hex when the hexes are big enough to see; below that they
+  // become small markers so the company can still be found on the map.
+  counterSize(): number {
+    const pp = this.pxPerHex();
+    return pp >= 18 ? pp * 0.74 : 12;
+  }
+
+  private drawUnits(units: UnitView[], selected: number, mySide: number): void {
+    const g = this.g;
+    const size = this.counterSize();
+    const stack = new Map<string, number>();
+    const order = [...units].sort((a, b) => Number(a.own ?? false) - Number(b.own ?? false) || Number(b.ghost ?? false) - Number(a.ghost ?? false));
+    for (const u of order) {
+      const key = `${u.col},${u.row}`;
+      const n = stack.get(key) ?? 0;
+      stack.set(key, n + 1);
+      const off = Math.min(n, 4) * Math.max(3, size * 0.12);
+      const x = this.toScreenX(hexCenterX(u.col, u.row)) + off;
+      const y = this.toScreenY(hexCenterY(u.row)) - off;
+      if (x < -size || y < -size || x > this.width + size || y > this.height + size) continue;
+      drawCounter(g, u.type, x, y, size, {
+        friendly: u.side === mySide,
+        militia: u.militia,
+        ghost: u.ghost,
+        selected: u.id === selected,
+        strength: u.own ? u.strength : undefined,
+        pending: u.order_in !== undefined,
+      });
+      if (u.firing && !u.ghost) {
+        g.fillStyle = '#fff3a0';
+        g.beginPath();
+        g.arc(x + size * 0.5, y - size * 0.35, Math.max(2, size * 0.12), 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+  }
+
+  // The unit under a screen point: own units first, the top of a stack first.
+  unitAt(units: UnitView[], sx: number, sy: number): UnitView | null {
+    const size = this.counterSize();
+    let best: UnitView | null = null;
+    let bestD = Infinity;
+    for (const u of units) {
+      const x = this.toScreenX(hexCenterX(u.col, u.row)), y = this.toScreenY(hexCenterY(u.row));
+      const d = Math.hypot(sx - x, sy - y);
+      const bias = u.own ? 0 : 4;
+      if (d <= size * 0.6 + 4 && d + bias < bestD) {
+        best = u;
+        bestD = d + bias;
+      }
+    }
+    return best;
+  }
+}

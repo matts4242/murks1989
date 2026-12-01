@@ -1,0 +1,199 @@
+// One game: the simulation, its real-time clock and the players in its seats (MRK-46).
+//
+// The clock runs SPEEDS[speed] game minutes per real second. Any seated player may pause or
+// change the speed (who may, is an open question on MRK-46); while the company is in contact
+// it runs no faster than SPEEDS[CONTACT_CAP]. An empty seat is played by the simulation's AI:
+// a human in the opposing-force seat switches the hostile AI off.
+
+import type { WebSocket } from 'ws';
+import { MurksSim, MoveMode } from '../../shared/murks.ts';
+import {
+  CONTACT_CAP, SEAT_COUNT, SEAT_NAMES, SPEEDS,
+  type ClientMessage, type SeatInfo, type ServerMessage,
+} from '../../shared/protocol.ts';
+
+const LOOP_MS = 100;          // clock resolution
+const VIEW_MS = 250;          // views go out at most this often
+const TICK_BUDGET_MS = 60;    // simulation time allowed per loop; the clock slips if it runs over
+const SEAT_SIDES = [0, 1];    // seat -> simulation side (SIDE_PLAYER, SIDE_HOSTILE)
+
+export interface Player {
+  ws: WebSocket;
+  name: string;
+  seat: number; // -1 until joined
+}
+
+export class Room {
+  readonly players = new Set<Player>();
+  private readonly seats: (Player | null)[] = new Array(SEAT_COUNT).fill(null);
+  speed = 0;                 // start paused
+  private carry = 0;         // fraction of a game minute owed to the clock
+  private lastLoop = performance.now();
+  private lastView = 0;
+  private viewDirty = true;
+  private eventSeq = 0;
+  private timer: NodeJS.Timeout | null = null;
+  slipMs = 0;                // real time the simulation could not keep up with (for the log)
+
+  constructor(readonly sim: MurksSim, readonly mapName: string, readonly scenario: string) {}
+
+  start(): void {
+    this.eventSeq = this.sim.events(0).next; // setup chatter is not news
+    this.lastLoop = performance.now();
+    this.timer = setInterval(() => {
+      try {
+        this.loop();
+      } catch (e) {
+        console.error('clock loop failed, game paused:', e);
+        this.setSpeed(0, 'server');
+      }
+    }, LOOP_MS);
+  }
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  seatInfo(): SeatInfo[] {
+    return this.seats.map((p, i) => ({ taken: p !== null, name: p ? p.name : SEAT_NAMES[i] }));
+  }
+
+  // ---- connections ------------------------------------------------------------------------
+
+  connect(ws: WebSocket): Player {
+    const p: Player = { ws, name: 'Player', seat: -1 };
+    this.players.add(p);
+    this.send(p, { t: 'hello', seats: this.seatInfo(), map: this.mapName, scenario: this.scenario, version: 1 });
+    return p;
+  }
+
+  disconnect(p: Player): void {
+    this.players.delete(p);
+    if (p.seat >= 0 && this.seats[p.seat] === p) {
+      this.seats[p.seat] = null;
+      if (SEAT_SIDES[p.seat] === 1) this.sim.setHostileAi(true);
+      this.broadcast({ t: 'notice', text: `${p.name} left. The AI takes over ${SEAT_NAMES[p.seat]}.` });
+      this.broadcast({ t: 'seats', seats: this.seatInfo() });
+      if (this.seats.every((s) => s === null)) this.setSpeed(0, 'server'); // nobody watching
+    }
+  }
+
+  handle(p: Player, msg: ClientMessage): void {
+    switch (msg.t) {
+      case 'join': return this.join(p, msg.seat, msg.name);
+      case 'move': return this.orderMove(p, msg.unit, msg.col, msg.row, msg.mode);
+      case 'hold': return this.orderHold(p, msg.unit);
+      case 'speed':
+        if (p.seat < 0) return this.send(p, { t: 'error', text: 'Take a seat first.' });
+        return this.setSpeed(msg.index, p.name);
+    }
+  }
+
+  private join(p: Player, seat: number, name: string): void {
+    if (p.seat >= 0) return this.send(p, { t: 'error', text: 'Already seated.' });
+    if (!(seat >= 0 && seat < SEAT_COUNT)) return this.send(p, { t: 'error', text: 'No such seat.' });
+    if (this.seats[seat]) return this.send(p, { t: 'error', text: `${SEAT_NAMES[seat]} is taken.` });
+    p.name = (name || 'Player').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 24) || 'Player';
+    p.seat = seat;
+    this.seats[seat] = p;
+    if (SEAT_SIDES[seat] === 1) this.sim.setHostileAi(false);
+    this.send(p, { t: 'welcome', seat, side: SEAT_SIDES[seat], map: this.mapName, speeds: SPEEDS });
+    this.broadcast({ t: 'seats', seats: this.seatInfo() });
+    this.broadcast({ t: 'notice', text: `${p.name} took ${SEAT_NAMES[seat]}.` });
+    this.send(p, this.clockMessage('server'));
+    this.sendView(p);
+  }
+
+  private orderMove(p: Player, unit: number, col: number, row: number, mode: number): void {
+    if (p.seat < 0) return;
+    const m = mode === MoveMode.Careful || mode === MoveMode.Assault || mode === MoveMode.Road ? mode : MoveMode.Hasty;
+    const delay = this.sim.orderMove(SEAT_SIDES[p.seat], unit | 0, col | 0, row | 0, m);
+    this.send(p, {
+      t: 'order', unit, delay,
+      error: delay === -2 ? 'Not your unit.' : delay < 0 ? 'No route there.' : undefined,
+    });
+    this.viewDirty = true;
+  }
+
+  private orderHold(p: Player, unit: number): void {
+    if (p.seat < 0) return;
+    const delay = this.sim.orderHold(SEAT_SIDES[p.seat], unit | 0);
+    this.send(p, { t: 'order', unit, delay, error: delay < 0 ? 'Not possible.' : undefined });
+    this.viewDirty = true;
+  }
+
+  // ---- clock ------------------------------------------------------------------------------
+
+  private capped(): boolean {
+    return this.speed > CONTACT_CAP && this.sim.inContact();
+  }
+  pace(): number {
+    return SPEEDS[this.capped() ? CONTACT_CAP : this.speed];
+  }
+  private clockMessage(by: string): ServerMessage {
+    return { t: 'clock', speed: this.speed, pace: this.pace(), capped: this.capped(), by };
+  }
+
+  setSpeed(index: number, by: string): void {
+    const i = Math.max(0, Math.min(SPEEDS.length - 1, index | 0));
+    if (i === this.speed) return;
+    this.speed = i;
+    this.carry = 0;
+    this.broadcast(this.clockMessage(by));
+    this.viewDirty = true;
+  }
+
+  private loop(): void {
+    const now = performance.now();
+    const dt = (now - this.lastLoop) / 1000;
+    this.lastLoop = now;
+    if (this.speed > 0) {
+      this.carry += this.pace() * dt;
+      let due = Math.floor(this.carry);
+      const start = performance.now();
+      while (due > 0 && performance.now() - start < TICK_BUDGET_MS) {
+        this.sim.tick(1);
+        this.carry -= 1;
+        due -= 1;
+        this.viewDirty = true;
+      }
+      if (due > 0) {
+        // Could not keep up: drop what is owed instead of running ever further behind.
+        this.slipMs += (due / this.pace()) * 1000;
+        this.carry -= due;
+      }
+      this.flushEvents();
+    }
+    if (this.viewDirty && now - this.lastView >= VIEW_MS) {
+      this.lastView = now;
+      this.viewDirty = false;
+      for (const p of this.players) if (p.seat >= 0) this.sendView(p);
+    }
+  }
+
+  // The company's reports (per-side reports are MRK-47).
+  private flushEvents(): void {
+    const batch = this.sim.events(this.eventSeq);
+    this.eventSeq = batch.next;
+    if (batch.events.length === 0) return;
+    const company = this.seats[0];
+    if (company) this.send(company, { t: 'events', events: batch.events });
+  }
+
+  private sendView(p: Player): void {
+    const side = SEAT_SIDES[p.seat];
+    // The view is already JSON: wrap it without parsing it again.
+    const head = `{"t":"view","speed":${this.speed},"pace":${this.pace()},"capped":${this.capped()},"view":`;
+    if (p.ws.readyState === p.ws.OPEN) p.ws.send(head + this.sim.viewText(side) + '}');
+  }
+
+  // ---- sending ----------------------------------------------------------------------------
+
+  send(p: Player, msg: ServerMessage): void {
+    if (p.ws.readyState === p.ws.OPEN) p.ws.send(JSON.stringify(msg));
+  }
+  broadcast(msg: ServerMessage): void {
+    const text = JSON.stringify(msg);
+    for (const p of this.players) if (p.ws.readyState === p.ws.OPEN) p.ws.send(text);
+  }
+}

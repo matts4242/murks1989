@@ -1,0 +1,170 @@
+// The simulation (core/, compiled to murks.wasm by core/wasm/build.sh) behind a small class.
+// Runs the same in Node (the server) and in the browser (the client reads the map with it).
+// The module needs seven WASI calls; the few it uses are answered here, the rest refuse.
+
+import type { MapInfo, View, EventBatch } from './protocol.ts';
+
+interface Exports {
+  memory: WebAssembly.Memory;
+  _initialize(): void;
+  mk_alloc(n: number): number;
+  mk_free(p: number): void;
+  mk_text(): number;
+  mk_text_len(): number;
+  mk_load_map(p: number, n: number): number;
+  mk_generate(seed: number, cx: number, cy: number): void;
+  mk_setup(kind: number, extra: number): void;
+  mk_set_hostile_ai(on: number): void;
+  mk_tick(n: number): number;
+  mk_time(): number;
+  mk_in_contact(): number;
+  mk_order_move(side: number, unit: number, col: number, row: number, mode: number): number;
+  mk_order_hold(side: number, unit: number): number;
+  mk_map_info(): number;
+  mk_hexes(): number;
+  mk_hex_count(): number;
+  mk_view(side: number): number;
+  mk_events(since: number): number;
+  mk_save(): number;
+  mk_save_ptr(): number;
+  mk_load(p: number, n: number): number;
+}
+
+export enum Scenario { Contract = 0, ThreeWay = 1, Test = 2 }
+export enum MoveMode { Hasty = 0, Road = 1, Careful = 2, Assault = 3 }
+
+const ERRNO_BADF = 8;
+
+function wasiImports(getMemory: () => WebAssembly.Memory, log: (line: string) => void) {
+  const decoder = new TextDecoder();
+  let pending = '';
+  const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  return {
+    wasi_snapshot_preview1: {
+      fd_write(fd: number, iovs: number, iovsLen: number, nwritten: number): number {
+        const mem = getMemory();
+        const dv = new DataView(mem.buffer);
+        let total = 0;
+        for (let i = 0; i < iovsLen; i++) {
+          const ptr = dv.getUint32(iovs + i * 8, true);
+          const len = dv.getUint32(iovs + i * 8 + 4, true);
+          pending += decoder.decode(new Uint8Array(mem.buffer, ptr, len));
+          total += len;
+        }
+        let nl: number;
+        while ((nl = pending.indexOf('\n')) >= 0) {
+          log((fd === 2 ? '[sim stderr] ' : '[sim] ') + pending.slice(0, nl));
+          pending = pending.slice(nl + 1);
+        }
+        dv.setUint32(nwritten, total, true);
+        return 0;
+      },
+      fd_close: () => 0,
+      fd_seek: () => ERRNO_BADF,
+      fd_prestat_get: () => ERRNO_BADF, // no preopened directories: the simulation opens no files
+      fd_prestat_dir_name: () => ERRNO_BADF,
+      clock_time_get(id: number, _precision: bigint, out: number): number {
+        const ns = id === 0 ? BigInt(Date.now()) * 1000000n : BigInt(Math.round(now() * 1e6));
+        new DataView(getMemory().buffer).setBigUint64(out, ns, true);
+        return 0;
+      },
+      proc_exit(code: number): never {
+        throw new Error(`simulation exited with code ${code}`);
+      },
+    },
+  };
+}
+
+export class MurksSim {
+  private readonly x: Exports;
+  private readonly decoder = new TextDecoder();
+
+  private constructor(instance: WebAssembly.Instance) {
+    this.x = instance.exports as unknown as Exports;
+    this.x._initialize();
+  }
+
+  // `module` from WebAssembly.compile, so a server can start many games from one compile.
+  static async create(module: WebAssembly.Module, log: (line: string) => void = console.log): Promise<MurksSim> {
+    let memory: WebAssembly.Memory | null = null;
+    const instance = await WebAssembly.instantiate(module, wasiImports(() => memory!, log));
+    memory = instance.exports.memory as WebAssembly.Memory;
+    return new MurksSim(instance);
+  }
+
+  private text(len: number): string {
+    return this.decoder.decode(new Uint8Array(this.x.memory.buffer, this.x.mk_text(), len));
+  }
+  private withBytes<T>(bytes: Uint8Array, fn: (p: number, n: number) => T): T {
+    const p = this.x.mk_alloc(bytes.length);
+    new Uint8Array(this.x.memory.buffer, p, bytes.length).set(bytes);
+    try {
+      return fn(p, bytes.length);
+    } finally {
+      this.x.mk_free(p);
+    }
+  }
+
+  // Raw MURKSMAP bytes (a .murkz is "MURKSZ01", a u64 size, then zlib: inflate it first).
+  loadMap(raw: Uint8Array): boolean {
+    return this.withBytes(raw, (p, n) => this.x.mk_load_map(p, n)) === 1;
+  }
+  generate(seed: number, chunksX: number, chunksY: number): void {
+    this.x.mk_generate(seed >>> 0, chunksX, chunksY);
+  }
+  setup(kind: Scenario, extraHostileGroups: number): void {
+    this.x.mk_setup(kind, extraHostileGroups);
+  }
+  setHostileAi(on: boolean): void {
+    this.x.mk_set_hostile_ai(on ? 1 : 0);
+  }
+  tick(minutes: number): number {
+    return this.x.mk_tick(minutes);
+  }
+  time(): number {
+    return this.x.mk_time();
+  }
+  inContact(): boolean {
+    return this.x.mk_in_contact() === 1;
+  }
+  // Delay in minutes; -1 not possible; -2 not that side's unit.
+  orderMove(side: number, unit: number, col: number, row: number, mode: MoveMode): number {
+    return this.x.mk_order_move(side, unit, col, row, mode);
+  }
+  orderHold(side: number, unit: number): number {
+    return this.x.mk_order_hold(side, unit);
+  }
+  mapInfo(): MapInfo {
+    return JSON.parse(this.text(this.x.mk_map_info()));
+  }
+  // A copy of the map's hexes (8 bytes each, chunk-major).
+  hexes(): Uint8Array {
+    const n = this.x.mk_hex_count() * 8;
+    return new Uint8Array(this.x.memory.buffer, this.x.mk_hexes(), n).slice();
+  }
+  viewText(side: number): string {
+    return this.text(this.x.mk_view(side));
+  }
+  view(side: number): View {
+    return JSON.parse(this.viewText(side));
+  }
+  events(since: number): EventBatch {
+    return JSON.parse(this.text(this.x.mk_events(since)));
+  }
+  save(): Uint8Array {
+    const n = this.x.mk_save();
+    return new Uint8Array(this.x.memory.buffer, this.x.mk_save_ptr(), n).slice();
+  }
+  load(bytes: Uint8Array): boolean {
+    return this.withBytes(bytes, (p, n) => this.x.mk_load(p, n)) === 1;
+  }
+}
+
+// Splits a .murkz into its header size and the zlib stream (inflate the stream yourself:
+// zlib.inflateSync on Node, DecompressionStream('deflate') in the browser).
+export function murkzStream(file: Uint8Array): { size: number; zlib: Uint8Array } {
+  const magic = new TextDecoder().decode(file.subarray(0, 8));
+  if (magic !== 'MURKSZ01') throw new Error('not a .murkz map file');
+  const size = Number(new DataView(file.buffer, file.byteOffset + 8, 8).getBigUint64(0, true));
+  return { size, zlib: file.subarray(16) };
+}
