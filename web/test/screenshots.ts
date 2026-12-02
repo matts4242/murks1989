@@ -32,7 +32,12 @@ async function open(query: string): Promise<Page> {
 
 // Waits until the terrain tiles are all drawn.
 async function settle(page: Page): Promise<void> {
-  const from = await page.evaluate(() => (window as any).murks.renderer?.frame ?? 0);
+  // Ask for a frame, then wait for it and for every terrain tile.
+  const from = await page.evaluate(() => {
+    const m = (window as any).murks;
+    m.dirty = true;
+    return m.renderer?.frame ?? 0;
+  });
   await page.waitForFunction((from) => {
     const m = (window as any).murks;
     return m.renderer && m.renderer.frame > from && !m.renderer.busy();

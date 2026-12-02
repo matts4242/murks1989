@@ -122,11 +122,17 @@ The map is baked from real data by `tools/bake_region.py` (see "The real map" be
 
 ![Holding panel](docs/screenshots/26_holding_panel.png)
 
-## On the web (trial, MRK-46)
+## On the web (trial MRK-46, alpha MRK-50)
 
-The same simulation also runs on a game server for browsers: two players, one map, real time,
-with fog of war kept on the server. See [web/README.md](web/README.md). Short version:
-`cd web && npm install && npm run build && npm start`, then open http://localhost:8089 twice.
+The same simulation also runs in the browser. Multiplayer: a game server for two players, one
+map, real time, with fog of war kept on the server (`cd web && npm install && npm run build &&
+npm start`, then open http://localhost:8089 twice). Single-player alpha: the simulation runs in
+the page against the computer, from plain static files (`npm run build:alpha`, then put
+`web/client/dist-alpha` on any web host). See [web/README.md](web/README.md).
+
+![Web alpha: the contract briefing](docs/screenshots/73_web_alpha_title.png)
+
+![Web alpha on a phone: press and hold to move](docs/screenshots/74_web_alpha_phone.png)
 
 ![Web trial: the company at Sulechów with a move order on its way](docs/screenshots/70_web_company_order.png)
 

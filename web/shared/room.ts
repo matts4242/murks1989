@@ -1,24 +1,31 @@
 // One game: the simulation, its real-time clock and the players in its seats (MRK-46).
+// Runs on the game server (players on WebSockets) or inside the page for the single-player
+// alpha (MRK-50, one local player): a player is anything that can take a JSON text.
 //
 // The clock runs SPEEDS[speed] game minutes per real second. Any seated player may pause or
 // change the speed (who may, is an open question on MRK-46); while the company is in contact
 // it runs no faster than SPEEDS[CONTACT_CAP]. An empty seat is played by the simulation's AI:
 // a human in the opposing-force seat switches the hostile AI off.
 
-import type { WebSocket } from 'ws';
-import { MurksSim, MoveMode } from '../../shared/murks.ts';
+import { MurksSim, MoveMode } from './murks.ts';
 import {
   CONTACT_CAP, SEAT_COUNT, SEAT_NAMES, SPEEDS,
   type ClientMessage, type SeatInfo, type ServerMessage,
-} from '../../shared/protocol.ts';
+} from './protocol.ts';
 
 const LOOP_MS = 100;          // clock resolution
 const VIEW_MS = 250;          // views go out at most this often
 const TICK_BUDGET_MS = 60;    // simulation time allowed per loop; the clock slips if it runs over
 const SEAT_SIDES = [0, 1];    // seat -> simulation side (SIDE_PLAYER, SIDE_HOSTILE)
 
+// The way to one player: a WebSocket on the server, a function call in the page.
+export interface Link {
+  send(text: string): void;
+  isOpen(): boolean;
+}
+
 export interface Player {
-  ws: WebSocket;
+  link: Link;
   name: string;
   seat: number; // -1 until joined
 }
@@ -32,7 +39,7 @@ export class Room {
   private lastView = 0;
   private viewDirty = true;
   private eventSeq = 0;
-  private timer: NodeJS.Timeout | null = null;
+  private timer: ReturnType<typeof setInterval> | null = null;
   slipMs = 0;                // real time the simulation could not keep up with (for the log)
 
   constructor(readonly sim: MurksSim, readonly mapName: string, readonly scenario: string) {}
@@ -60,8 +67,8 @@ export class Room {
 
   // ---- connections ------------------------------------------------------------------------
 
-  connect(ws: WebSocket): Player {
-    const p: Player = { ws, name: 'Player', seat: -1 };
+  connect(link: Link): Player {
+    const p: Player = { link, name: 'Player', seat: -1 };
     this.players.add(p);
     this.send(p, { t: 'hello', seats: this.seatInfo(), map: this.mapName, scenario: this.scenario, version: 1 });
     return p;
@@ -184,16 +191,16 @@ export class Room {
     const side = SEAT_SIDES[p.seat];
     // The view is already JSON: wrap it without parsing it again.
     const head = `{"t":"view","speed":${this.speed},"pace":${this.pace()},"capped":${this.capped()},"view":`;
-    if (p.ws.readyState === p.ws.OPEN) p.ws.send(head + this.sim.viewText(side) + '}');
+    if (p.link.isOpen()) p.link.send(head + this.sim.viewText(side) + '}');
   }
 
   // ---- sending ----------------------------------------------------------------------------
 
   send(p: Player, msg: ServerMessage): void {
-    if (p.ws.readyState === p.ws.OPEN) p.ws.send(JSON.stringify(msg));
+    if (p.link.isOpen()) p.link.send(JSON.stringify(msg));
   }
   broadcast(msg: ServerMessage): void {
     const text = JSON.stringify(msg);
-    for (const p of this.players) if (p.ws.readyState === p.ws.OPEN) p.ws.send(text);
+    for (const p of this.players) if (p.link.isOpen()) p.link.send(text);
   }
 }

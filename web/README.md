@@ -1,18 +1,40 @@
-# Murks 1989 on the web (work board MRK-46)
+# Murks 1989 on the web (work board MRK-46, MRK-50)
 
-The trial of the web version: the same C++ simulation as the Godot game, compiled to
-WebAssembly, running on a Node server; browsers draw what their side knows and send orders.
-Two players, one map, real time.
+The same C++ simulation as the Godot game, compiled to WebAssembly, played in a browser two ways:
+
+- **Multiplayer trial (MRK-46):** the simulation runs on a Node server; browsers draw what
+  their side knows and send orders. Two players, one map, real time.
+- **Single-player alpha (MRK-50):** the simulation runs in the page itself and the computer
+  plays the opposing force. A folder of static files, no server: it works from any web host.
+
+## Single-player alpha
+
+```
+cd web
+npm install
+npm run build:alpha       # client/dist-alpha: index.html, assets/, murks.wasm, poland_1989.map.json
+npm run alpha             # any static file server will do; this one serves http://localhost:8090
+```
+
+Copy `client/dist-alpha` to any web host (spiralnet.io, a claude.ai artifact, GitHub Pages)
+and open `index.html`. The map goes as `poland_1989.map.json` (the .murkz in base64) because some
+static hosts only serve known file types. The page needs a current desktop browser; phones
+work with touch (tap to select, press and hold to move, drag, pinch). The contract: break the
+7th Guards Remnant before the company stops being combat effective; Play again restarts.
+
+`npm run test:alpha` plays it in headless Chrome from static files: the title, a mouse order
+through the command delay, the clock, a contract to its end, and a phone with touch.
 
 ```
 web/
-  shared/      code used by both sides: the simulation wrapper (murks.ts), hex maths, the protocol
+  shared/      code used by both: the simulation wrapper (murks.ts), the game room with its
+               real-time clock (room.ts, on the server or in the page), hex maths, the protocol
   server/      the game server (Node + TypeScript) and murks.wasm, the compiled simulation
-  client/      the browser client (TypeScript, Vite, canvas)
-  test/        two-player server test, headless Chrome screenshots, a speed check
+  client/      the browser client (TypeScript, Vite, canvas); local.ts runs the alpha in the page
+  test/        two-player server test, alpha play-through, headless Chrome screenshots, speed
 ```
 
-## Run it
+## Multiplayer trial
 
 Needs Node 20 or later.
 

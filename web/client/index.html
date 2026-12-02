@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Murks 1989</title>
-  <link rel="stylesheet" href="/src/style.css">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
   <canvas id="map"></canvas>
@@ -14,8 +15,10 @@
     <span id="clock">--</span>
     <span id="weather"></span>
     <span id="speeds"></span>
-    <span id="contact" class="hidden">CONTACT: speed held at 5 min/s</span>
+    <span id="contact" class="hidden"></span>
     <span class="spacer"></span>
+    <button id="btn-units" class="fold">Units</button>
+    <button id="btn-reports" class="fold">Reports</button>
     <span id="seats"></span>
     <span id="conn" class="bad">offline</span>
   </header>
@@ -37,16 +40,36 @@
   <div id="overlay">
     <div class="card">
       <h1>Murks 1989</h1>
-      <p class="sub">Web trial: two players, one map, real time.</p>
+      <p class="sub" id="subtitle">Two players, one map, real time.</p>
+      <div id="briefing" class="hidden">
+        <p>Company Murks is billeted at <b class="home">Sulechów</b>, 14 April 1989. The <b class="foe">7th Guards Remnant</b>
+          is coming for you from the east. Break it: none of its fighting platoons left at 30% strength or more.
+          Keep three of your own platoons fighting, and guard the HQ: without it orders crawl and supplies slow to half.</p>
+        <p class="hint">Orders go down the chain of command, so they arrive after a delay; the clock runs in real time
+          and you set its speed. The computer plays the opposing force and the bands roaming the country.</p>
+        <table class="keys">
+          <tr><td>Select a unit</td><td>left-click <span class="touch">· tap</span></td></tr>
+          <tr><td>Move it there</td><td>right-click <span class="touch">· press and hold</span></td></tr>
+          <tr><td>Careful, assault, road march</td><td>Shift, Ctrl, Alt + right-click</td></tr>
+          <tr><td>Pan, zoom</td><td>drag, wheel <span class="touch">· drag, pinch</span></td></tr>
+          <tr><td>Hold, pause, speed</td><td>H, Space, 1-4</td></tr>
+        </table>
+        <button id="start" class="primary" disabled>Loading</button>
+      </div>
       <div id="join" class="hidden">
         <label>Your name <input id="name" maxlength="24" value="Player"></label>
         <div id="seat-buttons"></div>
         <p class="hint">An empty seat is played by the computer.</p>
       </div>
+      <div id="outcome" class="hidden">
+        <p id="outcome-text"></p>
+        <button id="again" class="primary">Play again</button>
+        <button id="look" class="plain">Look at the map</button>
+      </div>
       <p id="loading">Connecting to the server</p>
     </div>
   </div>
 
-  <script type="module" src="/src/main.ts"></script>
+  <script type="module" src="./src/main.ts"></script>
 </body>
 </html>

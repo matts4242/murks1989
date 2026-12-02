@@ -6,17 +6,18 @@
   --accent: #ffe14a;
   --friend: #80c0ff;
   --foe: #ff8080;
+  --bar-h: 36px;
   font: 13px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
   color: var(--text);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #1b1f22; }
-canvas#map { position: fixed; inset: 0; display: block; cursor: crosshair; }
+canvas#map { position: fixed; inset: 0; display: block; cursor: crosshair; touch-action: none; }
 .hidden { display: none !important; }
 
 #bar {
-  position: fixed; top: 0; left: 0; right: 0; height: 36px;
-  display: flex; align-items: center; gap: 14px; padding: 0 12px;
+  position: fixed; top: 0; left: 0; right: 0; min-height: 36px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 4px 12px;
   background: var(--panel); border-bottom: 1px solid var(--line); z-index: 2;
 }
 #bar .title { font-weight: 700; letter-spacing: 0.12em; color: var(--accent); }
@@ -41,7 +42,7 @@ canvas#map { position: fixed; inset: 0; display: block; cursor: crosshair; }
 .panel h2 { margin: 0; padding: 6px 10px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); border-bottom: 1px solid var(--line); }
 .panel ol { list-style: none; margin: 0; padding: 0; }
 
-#units { top: 44px; left: 8px; width: 250px; max-height: calc(100vh - 290px); }
+#units { top: calc(var(--bar-h) + 8px); left: 8px; width: 250px; max-height: calc(100vh - var(--bar-h) - 254px); }
 #unit-list li { padding: 4px 10px; cursor: pointer; display: flex; gap: 6px; border-bottom: 1px solid #262d32; }
 #unit-list li:hover { background: #2a3238; }
 #unit-list li.sel { background: #3d3a1c; }
@@ -49,7 +50,7 @@ canvas#map { position: fixed; inset: 0; display: block; cursor: crosshair; }
 #unit-list .st { color: var(--dim); margin-left: auto; font-size: 11px; white-space: nowrap; }
 #unit-list .st.pend { color: #ffb020; }
 
-#detail { top: 44px; right: 8px; width: 270px; padding: 8px 12px; }
+#detail { top: calc(var(--bar-h) + 8px); right: 8px; width: 270px; padding: 8px 12px; }
 #detail h3 { margin: 0 0 2px; font-size: 14px; }
 #detail .eq { color: var(--dim); margin-bottom: 6px; }
 #detail table { width: 100%; border-collapse: collapse; }
@@ -88,3 +89,41 @@ canvas#map { position: fixed; inset: 0; display: block; cursor: crosshair; }
 #seat-buttons small { display: block; font-weight: 400; color: var(--dim); }
 #overlay .hint { color: var(--dim); font-size: 12px; }
 #loading { color: var(--dim); }
+
+button.fold { display: none; }
+button.fold, #outcome button, #start {
+  font: inherit; color: var(--text); background: #2a3136; border: 1px solid var(--line); border-radius: 3px;
+  padding: 3px 10px; cursor: pointer;
+}
+button.fold.news { border-color: #ffb38a; color: #ffb38a; }
+button.primary { background: var(--accent) !important; color: #111 !important; border-color: var(--accent) !important; font-weight: 700 !important; padding: 9px 18px !important; margin-top: 12px; }
+button.primary:disabled { opacity: 0.6; cursor: default; }
+button.plain { margin: 12px 0 0 8px; padding: 9px 14px !important; }
+#briefing p { max-width: 520px; line-height: 1.5; }
+#briefing .home { color: #ffd98a; }
+#briefing .foe { color: #ff9a80; }
+table.keys { border-collapse: collapse; margin: 10px 0 4px; }
+table.keys td { padding: 3px 14px 3px 0; color: var(--dim); }
+table.keys td:last-child { color: var(--text); }
+#outcome-text { max-width: 480px; font-size: 15px; line-height: 1.5; }
+#overlay .card { max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow: auto; }
+#detail.empty { opacity: 0.9; }
+
+/* Narrow screens and phones: the panels fold behind buttons in the bar. */
+@media (max-width: 760px) {
+  :root { font-size: 13px; }
+  #bar { gap: 4px 8px; padding: 4px 8px; }
+  #bar .title, #weather, #seats { display: none; }
+  #clock { min-width: 0; }
+  #speeds button { padding: 4px 7px; margin-right: 2px; }
+  #speeds .u { display: none; }
+  button.fold { display: inline-block; padding: 4px 10px; }
+  #units, #reports { display: none; }
+  #units.open, #reports.open {
+    display: block; left: 8px; right: 8px; width: auto; top: calc(var(--bar-h) + 6px); bottom: auto;
+    max-height: calc(100vh - var(--bar-h) - 180px); height: auto;
+  }
+  #detail { top: auto; bottom: 30px; left: 8px; right: 8px; width: auto; max-height: 32vh; padding: 6px 10px; }
+  #detail.empty { display: none; }
+  #overlay .card { padding: 16px; min-width: 0; }
+}

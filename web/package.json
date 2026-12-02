@@ -6,11 +6,14 @@
   "scripts": {
     "wasm": "bash ../core/wasm/build.sh",
     "build": "vite build --config client/vite.config.ts",
+    "build:alpha": "vite build --config client/vite.config.ts --mode alpha",
     "start": "tsx server/src/main.ts",
     "dev": "vite --config client/vite.config.ts",
     "typecheck": "tsc --noEmit -p .",
     "test": "tsx test/two_players.test.ts",
-    "shots": "tsx test/screenshots.ts"
+    "shots": "tsx test/screenshots.ts",
+    "alpha": "npx --yes serve -l 8090 client/dist-alpha",
+    "test:alpha": "tsx test/alpha.ts"
   },
   "dependencies": {
     "ws": "^8.18.0"

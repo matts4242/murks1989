@@ -18,7 +18,7 @@ import { inflateSync } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import { MurksSim, Scenario, murkzStream } from '../../shared/murks.ts';
 import type { ClientMessage } from '../../shared/protocol.ts';
-import { Room } from './room.ts';
+import { Room } from '../../shared/room.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webDir = join(here, '..', '..');
@@ -62,7 +62,7 @@ async function main(): Promise<void> {
   const server = createServer((req, res) => serve(req, res, mapName, mapFile, generatedHexes, info));
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
   wss.on('connection', (ws) => {
-    const player = room.connect(ws);
+    const player = room.connect({ send: (t) => ws.send(t), isOpen: () => ws.readyState === ws.OPEN });
     ws.on('message', (data) => {
       let msg: ClientMessage;
       try {
