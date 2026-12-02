@@ -68,6 +68,7 @@ export interface CounterStyle {
   selected?: boolean;
   strength?: number; // 0-100, own units: a bar under the counter
   pending?: boolean; // an order on its way
+  team?: string;     // own units in a team: the team's colour, as a tab on the counter
 }
 
 // A counter centred at (cx, cy), `size` pixels wide.
@@ -96,6 +97,13 @@ export function drawCounter(g: CanvasRenderingContext2D, type: number, cx: numbe
       g.stroke();
     }
     branch(g, type, cx - w / 2, cy - h / 2, w, h);
+    if (s.team && size >= 14) { // the team's colour, a tab across the top
+      g.fillStyle = s.team;
+      g.fillRect(cx - w / 2, cy - h / 2 - Math.max(3, h * 0.16), w, Math.max(3, h * 0.16));
+      g.lineWidth = 1;
+      g.strokeStyle = INK;
+      g.strokeRect(cx - w / 2, cy - h / 2 - Math.max(3, h * 0.16), w, Math.max(3, h * 0.16));
+    }
   } else {
     const r = size * 0.62;
     g.beginPath();

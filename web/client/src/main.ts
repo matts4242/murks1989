@@ -1,61 +1,39 @@
 // Murks 1989 in the browser. Two ways to play, one page:
 //  - with a game server (MRK-46): it runs the simulation; the page draws what your side knows
 //    and sends your orders;
-//  - the single-player alpha (MRK-50, `npm run build:alpha`): the simulation runs in the page
-//    and the computer plays the opposing force.
+//  - the single-player alpha (MRK-50, `npm run build:alpha` / `build:site`): the simulation
+//    runs in the page and the computer plays the opposing force.
+// Two layouts (MRK-51): phones and tablets get the mobile one (mobile.ts), desktops keep theirs
+// (desktop.ts). Both share the state and orders in app.ts; this file starts the game, carries
+// the messages, and turns pointer and keys into map moves, taps and orders.
 //
-// Mouse: left-click a unit to select it, drag to pan, wheel to zoom.
-//        Right-click: move the selected unit there. Shift: careful. Ctrl: assault. Alt: road march.
-// Touch: tap selects, drag pans, pinch zooms, press and hold moves the selected unit there.
-// Keys:  H hold, Space pause/resume, 1-4 speed, arrows/WASD pan, +/- zoom, C centre on selection.
-// URL:   ?seat=0&name=Anna joins at once (tests); &zoom=32 pixels per hex; &at=col,row.
-//        In the alpha, ?start begins at once.
+// URL: ?seat=0&name=Anna joins at once (server tests); ?start starts the alpha at once;
+//      &zoom=32 pixels per hex; &at=col,row; &ui=mobile or desktop forces a layout.
 
-import { hexCenterX, hexCenterY, Terrain, type Hex } from '../../shared/hex.ts';
-import { MoveMode } from '../../shared/murks.ts';
-import {
-  CONTACT_CAP, MODE_NAMES, ORDER_NAMES, PROTOCOL_VERSION, SEAT_NAMES, SPEEDS, UNIT_TYPE_NAMES,
-  type ClientMessage, type GameEvent, type SeatInfo, type ServerMessage, type UnitView, type View,
-} from '../../shared/protocol.ts';
+import { PROTOCOL_VERSION, SEAT_NAMES, SPEEDS, type ServerMessage } from '../../shared/protocol.ts';
+import { TEAM_COLOURS, escapeHtml, orderUnit, selectionIds, send, sendHold, state, teamOf, togglePause, unitById, type Report } from './app.ts';
+import { desktopUi } from './desktop.ts';
+import { registerWorker, watchInstall } from './install.ts';
 import { startLocal } from './local.ts';
-import { loadServerMap, type LoadedMap } from './mapdata.ts';
+import { loadServerMap } from './mapdata.ts';
+import { mobileUi } from './mobile.ts';
 import { MapRenderer } from './render.ts';
+import type { Ui } from './ui.ts';
 
 const SITE = import.meta.env.MODE === 'site'; // the alpha on spiralnet.io
 const LOCAL = import.meta.env.MODE === 'alpha' || SITE;
-const VERSION = 'alpha 0.1';
-const WEATHER = ['clear', 'overcast', 'rain', 'fog', 'snow', 'mist'];
-const TERRAIN = ['water', 'open', 'fields', 'forest', 'wetland', 'town', 'farmland with hedges'];
-const HOLD_MS = 450;          // press and hold on a touch screen gives the move order
+const VERSION = 'alpha 0.2';
 const OUT_VICTORY = 1;
 const params = new URLSearchParams(location.search);
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const touchScreen = matchMedia('(pointer: coarse)').matches;
-
-const state = {
-  send: (_m: ClientMessage) => {},
-  seats: [] as SeatInfo[],
-  seat: -1,
-  side: -1,
-  mapFile: '',
-  map: null as LoadedMap | null,
-  renderer: null as MapRenderer | null,
-  view: null as View | null,
-  speed: 0,
-  pace: 0,
-  capped: false,
-  selected: -1,
-  hover: null as Hex | null,
-  dirty: true,
-  lastSpeed: 2,
-  centred: false,
-  outcomeShown: false,
-  game: null as Awaited<ReturnType<typeof startLocal>> | null, // the alpha's local game (tests)
-};
+const MOBILE = params.get('ui') === 'mobile' || (params.get('ui') !== 'desktop' && (touchScreen || Math.min(innerWidth, innerHeight) < 600));
+const ui: Ui = MOBILE ? mobileUi({ local: LOCAL, site: SITE, version: VERSION }) : desktopUi();
 (window as unknown as { murks: typeof state }).murks = state; // for tests and the console
 
-function send(msg: ClientMessage): void {
-  state.send(msg);
+if (SITE) {
+  watchInstall();
+  registerWorker();
 }
 
 // ---- server mode -------------------------------------------------------------------------
@@ -82,7 +60,8 @@ function setConn(ok: boolean, text: string): void {
 async function startAlpha(): Promise<void> {
   $('subtitle').textContent = `${VERSION} · single player · the simulation runs in your browser`;
   $('briefing').classList.remove('hidden');
-  for (const el of document.querySelectorAll<HTMLElement>('.touch')) el.classList.toggle('hidden', !touchScreen);
+  for (const el of document.querySelectorAll<HTMLElement>('.touch')) el.classList.toggle('hidden', !MOBILE);
+  for (const el of document.querySelectorAll<HTMLElement>('.mouse')) el.classList.toggle('hidden', MOBILE);
   setConn(true, VERSION);
   $('home-link').classList.toggle('hidden', !SITE);
   const loading = $('loading');
@@ -107,6 +86,10 @@ async function startAlpha(): Promise<void> {
 }
 
 // ---- messages ----------------------------------------------------------------------------
+
+function report(r: Report): void {
+  ui.report(r);
+}
 
 async function onMessage(m: ServerMessage): Promise<void> {
   switch (m.t) {
@@ -143,7 +126,7 @@ async function onMessage(m: ServerMessage): Promise<void> {
       if (!LOCAL && m.by !== 'server' && state.seat >= 0) {
         report({ text: m.speed === 0 ? `${m.by} paused the game.` : `${m.by} set the speed to ${SPEEDS[m.speed]} min/s.`, notice: true });
       }
-      showClock();
+      if (state.renderer) ui.onClock();
       break;
     case 'view':
       state.view = m.view;
@@ -151,22 +134,25 @@ async function onMessage(m: ServerMessage): Promise<void> {
       state.pace = m.pace;
       state.capped = m.capped;
       if (!state.centred && state.renderer) centreOnOwn();
-      showClock();
-      showUnits();
-      showDetail();
+      if (state.renderer) ui.onView();
       showOutcome();
       state.dirty = true;
       break;
     case 'events':
       for (const e of m.events) report(e);
       break;
-    case 'order':
-      if (m.error) report({ text: m.error, notice: true });
-      else {
-        const u = unitById(m.unit);
-        report({ text: `${u?.name ?? 'Unit'}: order sent, arrives in ${m.delay} min.`, notice: true });
+    case 'order': {
+      if (m.error) {
+        report({ text: m.error, notice: true });
+        break;
       }
+      const u = unitById(m.unit);
+      const t = teamOf(u);
+      const who = u && t && u.leader && m.kind !== 'follow' ? t.name : u?.name ?? 'Unit';
+      const what = m.kind === 'follow' ? `will follow ${unitById(m.target ?? -1)?.name ?? 'them'}` : m.kind === 'hold' ? 'told to hold' : 'order sent';
+      report({ text: `${who}: ${what}, arrives in ${m.delay} min.`, notice: true, unit: m.unit });
       break;
+    }
     case 'notice':
       if (!LOCAL) report({ text: m.text, notice: true });
       break;
@@ -201,7 +187,7 @@ function join(seat: number, name: string): void {
 }
 
 function showSeats(): void {
-  if (LOCAL) return;
+  if (LOCAL || MOBILE) return;
   $('seats').innerHTML = state.seats
     .map((s, i) => `<span class="${i === state.seat ? 'me' : ''}">${SEAT_NAMES[i]}: ${s.taken ? escapeHtml(s.name) : 'computer'}</span>`)
     .join('');
@@ -220,8 +206,10 @@ function startMap(): void {
     state.dirty = true;
   };
   window.addEventListener('resize', fit);
+  window.visualViewport?.addEventListener('resize', fit);
+  ui.start();
   fit();
-  r.setPxPerHex(Number(params.get('zoom') ?? 32));
+  r.setPxPerHex(Number(params.get('zoom') ?? (MOBILE ? 40 : 32)));
   const at = params.get('at');
   if (at) {
     const [c, rr] = at.split(',').map(Number);
@@ -232,21 +220,10 @@ function startMap(): void {
   }
   $('overlay').classList.add('hidden');
   $('briefing').classList.add('hidden');
-  for (const id of ['units', 'detail', 'reports']) $(id).classList.remove('hidden');
-  $('side-name').textContent = SEAT_NAMES[state.seat];
-  if (state.seat !== 0) $('reports').querySelector('h2')!.textContent = 'Messages';
-  for (const [btn, panel] of [['btn-units', 'units'], ['btn-reports', 'reports']]) {
-    $(btn).onclick = () => {
-      $(btn).classList.remove('news');
-      const open = !$(panel).classList.contains('open');
-      for (const p of ['units', 'reports']) $(p).classList.remove('open');
-      $(panel).classList.toggle('open', open);
-    };
-  }
   showSeats();
-  showSpeedButtons();
   bindInput(canvas, r);
-  if (LOCAL) report({ text: 'The clock is paused. Give your first orders, then press Space or a speed button.', notice: true });
+  if (state.view) ui.onView();
+  if (LOCAL) report({ text: MOBILE ? 'The clock is paused. Give your first orders, then press play.' : 'The clock is paused. Give your first orders, then press Space or a speed button.', notice: true });
   requestAnimationFrame(frame);
 }
 
@@ -263,26 +240,30 @@ function frame(): void {
   const r = state.renderer!;
   if (state.dirty || r.busy()) {
     state.dirty = false;
-    r.draw(state.view?.units ?? [], state.selected, state.hover, state.side);
+    const sel = new Set(selectionIds());
+    if (state.inspect >= 0) sel.add(state.inspect);
+    const ou = orderUnit();
+    const follow = state.followTarget >= 0 ? unitById(state.followTarget) : undefined;
+    r.draw(state.view?.units ?? [], sel, state.hover, state.side, {
+      dest: state.pending && ou ? { from: ou, col: state.pending.col, row: state.pending.row, mode: state.pending.mode } : undefined,
+      follow: follow && ou ? { from: ou, to: follow } : undefined,
+      teamColour: (u) => {
+        const t = teamOf(u);
+        return t ? TEAM_COLOURS[t.color % 8] : undefined;
+      },
+    });
   }
   requestAnimationFrame(frame);
-}
-
-function unitById(id: number): UnitView | undefined {
-  return state.view?.units.find((u) => u.id === id && !u.ghost);
 }
 
 // ---- input: mouse, touch and pen through pointer events -----------------------------------
 
 function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
   const pointers = new Map<number, { x: number; y: number }>();
-  let press: { id: number; x: number; y: number; camX: number; camY: number; moved: boolean; done: boolean; timer: number } | null = null;
+  let press: { id: number; x: number; y: number; camX: number; camY: number; moved: boolean; touch: boolean } | null = null;
   let pinch: { d0: number; pp0: number; wx: number; wy: number } | null = null;
+  let lastTap = { t: 0, x: 0, y: 0 };
 
-  const endPress = () => {
-    if (press) clearTimeout(press.timer);
-    press = null;
-  };
   const midpoint = () => {
     const [a, b] = [...pointers.values()];
     return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
@@ -291,24 +272,16 @@ function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse' && e.button === 2) {
-      orderAt(e.clientX, e.clientY, e);
+      ui.secondary?.(e.clientX, e.clientY, e);
       return;
     }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
-      press = { id: e.pointerId, x: e.clientX, y: e.clientY, camX: r.camera.x, camY: r.camera.y, moved: false, done: false, timer: 0 };
-      if (e.pointerType !== 'mouse') {
-        const p = press;
-        p.timer = window.setTimeout(() => {
-          if (press !== p || p.moved) return;
-          p.done = true;
-          if (orderAt(p.x, p.y, null)) navigator.vibrate?.(25);
-        }, HOLD_MS);
-      }
+      press = { id: e.pointerId, x: e.clientX, y: e.clientY, camX: r.camera.x, camY: r.camera.y, moved: false, touch: e.pointerType !== 'mouse' };
     } else if (pointers.size === 2) {
-      endPress();
+      press = null;
       const m = midpoint();
       pinch = { d0: Math.max(10, m.d), pp0: r.pxPerHex(), wx: r.toWorldX(m.x), wy: r.toWorldY(m.y) };
     }
@@ -323,10 +296,7 @@ function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
       state.dirty = true;
     } else if (press && e.pointerId === press.id) {
       const dx = e.clientX - press.x, dy = e.clientY - press.y;
-      if (!press.moved && Math.abs(dx) + Math.abs(dy) > (e.pointerType === 'mouse' ? 4 : 10)) {
-        press.moved = true;
-        clearTimeout(press.timer);
-      }
+      if (!press.moved && Math.abs(dx) + Math.abs(dy) > (press.touch ? 10 : 4)) press.moved = true;
       if (press.moved) {
         r.camera.x = press.camX - dx / r.camera.scale;
         r.camera.y = press.camY - dy / r.camera.scale;
@@ -338,22 +308,27 @@ function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
       if (h?.col !== state.hover?.col || h?.row !== state.hover?.row) {
         state.hover = h;
         state.dirty = true;
-        showStatus();
+        ui.hover?.(h);
       }
     }
   });
   const up = (e: PointerEvent) => {
-    if (press && e.pointerId === press.id && !press.moved && !press.done && e.type === 'pointerup') {
-      const u = r.unitAt(state.view?.units ?? [], e.clientX, e.clientY);
-      select(u ? u.id : -1);
-      if (e.pointerType !== 'mouse') {
-        state.hover = r.hexAt(e.clientX, e.clientY);
-        showStatus();
+    if (press && e.pointerId === press.id && !press.moved && e.type === 'pointerup') {
+      // Two quick taps on open map zoom in there (touch); a single tap goes to the layout.
+      const now = performance.now();
+      const dbl = press.touch && now - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30 &&
+        !state.pending && state.followTarget < 0 && !r.unitAt(state.view?.units ?? [], e.clientX, e.clientY);
+      lastTap = { t: dbl ? 0 : now, x: e.clientX, y: e.clientY };
+      if (dbl) {
+        r.zoomAt(e.clientX, e.clientY, 1.8);
+        state.dirty = true;
+      } else {
+        ui.tap(e.clientX, e.clientY, press.touch);
       }
     }
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinch = null;
-    if (!press || e.pointerId === press.id || pointers.size === 0) endPress();
+    if (!press || e.pointerId === press.id || pointers.size === 0) press = null;
   };
   canvas.addEventListener('pointerup', up);
   canvas.addEventListener('pointercancel', up);
@@ -372,11 +347,9 @@ function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
       case 'ArrowDown': case 's': case 'S': r.camera.y += step; break;
       case '+': case '=': r.zoomAt(r.width / 2, r.height / 2, 1.25); break;
       case '-': r.zoomAt(r.width / 2, r.height / 2, 0.8); break;
-      case 'h': case 'H':
-        if (state.selected >= 0) send({ t: 'hold', unit: state.selected });
-        break;
+      case 'h': case 'H': sendHold(); break;
       case 'c': case 'C': {
-        const u = unitById(state.selected);
+        const u = orderUnit();
         if (u) r.centerOn(u.col, u.row);
         break;
       }
@@ -387,134 +360,17 @@ function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
       case '1': case '2': case '3': case '4':
         send({ t: 'speed', index: Number(e.key) });
         break;
-      case 'Escape': select(-1); break;
+      case 'Escape':
+        state.selected = -1;
+        state.pending = null;
+        state.followTarget = -1;
+        state.inspect = -1;
+        ui.onSelection();
+        break;
       default: return;
     }
     state.dirty = true;
   });
-}
-
-function togglePause(): void {
-  if (state.speed > 0) {
-    state.lastSpeed = state.speed;
-    send({ t: 'speed', index: 0 });
-  } else {
-    send({ t: 'speed', index: state.lastSpeed });
-  }
-}
-
-// A move order for the selected unit to the hex under a screen point. True if one was sent.
-function orderAt(sx: number, sy: number, e: MouseEvent | null): boolean {
-  const r = state.renderer!;
-  const u = unitById(state.selected);
-  if (!u || !u.own) return false;
-  if (u.militia) {
-    report({ text: `${u.name} hold their town and take no orders.`, notice: true });
-    return false;
-  }
-  const h = r.hexAt(sx, sy);
-  if (!h) return false;
-  const mode = !e ? MoveMode.Hasty : e.shiftKey ? MoveMode.Careful : e.ctrlKey ? MoveMode.Assault : e.altKey ? MoveMode.Road : MoveMode.Hasty;
-  send({ t: 'move', unit: u.id, col: h.col, row: h.row, mode });
-  return true;
-}
-
-function select(id: number): void {
-  state.selected = id;
-  state.dirty = true;
-  showUnits();
-  showDetail();
-}
-
-// ---- panels ------------------------------------------------------------------------------
-
-function showClock(): void {
-  const v = state.view;
-  if (v) {
-    $('clock').textContent = v.clock + (v.night ? '  night' : '');
-    $('weather').textContent = `${WEATHER[v.weather] ?? ''}, visibility ${(v.visibility_m / 1000).toFixed(1)} km`;
-  }
-  $('contact').classList.toggle('hidden', !state.capped);
-  $('contact').textContent = `Contact: held at ${SPEEDS[CONTACT_CAP]} min/s`;
-  document.querySelectorAll<HTMLButtonElement>('#speeds button').forEach((b, i) => b.classList.toggle('on', i === state.speed));
-}
-
-function showSpeedButtons(): void {
-  const box = $('speeds');
-  box.innerHTML = '';
-  SPEEDS.forEach((s, i) => {
-    const b = document.createElement('button');
-    b.innerHTML = i === 0 ? 'Pause' : `${s}<span class="u"> min/s</span>`;
-    b.title = i === 0 ? 'Pause (Space)' : `${s} game minutes a second (key ${i})`;
-    b.onclick = () => send({ t: 'speed', index: i });
-    box.appendChild(b);
-  });
-  showClock();
-}
-
-function unitState(u: UnitView): { text: string; pending: boolean } {
-  if (u.order_in !== undefined) return { text: `order in ${u.order_in} min`, pending: true };
-  if (u.militia) return { text: 'garrison', pending: false };
-  if (u.moving) return { text: MODE_NAMES[u.mode ?? 0].toLowerCase(), pending: false };
-  return { text: ORDER_NAMES[u.order ?? 0].toLowerCase(), pending: false };
-}
-
-let lastUnitList = '';
-function showUnits(): void {
-  const own = (state.view?.units ?? []).filter((u) => u.own);
-  const html = own
-    .map((u) => {
-      const s = unitState(u);
-      return `<li data-id="${u.id}" class="${u.id === state.selected ? 'sel' : ''}"><span class="ty">${UNIT_TYPE_NAMES[u.type]}</span><span>${escapeHtml(u.name ?? '')}</span><span class="st${s.pending ? ' pend' : ''}">${s.text}</span></li>`;
-    })
-    .join('');
-  if (html === lastUnitList) return;
-  lastUnitList = html;
-  const list = $('unit-list');
-  list.innerHTML = html;
-  list.querySelectorAll('li').forEach((li) => {
-    li.addEventListener('click', () => {
-      const id = Number(li.dataset.id);
-      select(id);
-      const u = unitById(id);
-      if (u && state.renderer) state.renderer.centerOn(u.col, u.row);
-      $('units').classList.remove('open');
-    });
-  });
-}
-
-const HOW = touchScreen
-  ? 'Tap a unit to select it. Press and hold the map to move it there. Drag to pan, pinch to zoom.'
-  : 'Right-click to move. Shift careful, Ctrl assault, Alt road march. H holds.';
-
-function showDetail(): void {
-  const el = $('detail');
-  const u = unitById(state.selected);
-  if (!u) {
-    el.classList.add('empty');
-    el.innerHTML = `<div class="hint">${touchScreen ? 'Tap a unit to select it.' : 'Left-click a unit to select it.'} Orders travel down the chain of command, so they arrive after the command delay.</div>`;
-    return;
-  }
-  el.classList.remove('empty');
-  const pct = (v?: number) => (v === undefined ? '-' : `${Math.round(v)}%`);
-  if (!u.own) {
-    el.innerHTML = `<h3 class="foe">${escapeHtml(u.name ?? 'Enemy')}</h3>
-      <div class="eq">${UNIT_TYPE_NAMES[u.type]}, ${u.moving ? 'moving' : 'stationary'}${u.firing ? ', firing' : ''}</div>
-      <div class="hint">Seen now. Strength and orders are not known.</div>`;
-    return;
-  }
-  const s = unitState(u);
-  el.innerHTML = `<h3>${escapeHtml(u.name ?? '')}</h3>
-    <div class="eq">${escapeHtml(u.equipment ?? '')}</div>
-    <table>
-      <tr><td>Elements</td><td>${u.elements} of ${u.elements_max}</td></tr>
-      <tr><td>Strength</td><td>${pct(u.strength)}</td></tr>
-      <tr><td>Morale</td><td>${pct(u.morale)}</td></tr>
-      <tr><td>Fuel / ammo</td><td>${pct(u.fuel)} / ${pct(u.ammo)}</td></tr>
-      <tr><td>Doing</td><td>${s.text}</td></tr>
-      <tr><td>Command delay now</td><td>${u.delay} min</td></tr>
-    </table>
-    <div class="hint">${u.militia ? 'Militia hold their town and take no orders.' : HOW}</div>`;
 }
 
 // The contract is won or lost: say so once, and stop the clock in the alpha.
@@ -534,44 +390,6 @@ function showOutcome(): void {
   $('again').onclick = () => location.reload();
   $('look').onclick = () => $('overlay').classList.add('hidden');
   report({ text: v.outcome_text, notice: true });
-}
-
-function showStatus(): void {
-  const h = state.hover;
-  const m = state.map;
-  if (!h || !m) return;
-  const g = m.grid;
-  const t = g.terrain(h.col, h.row);
-  const town = nearestTown(h);
-  $('status').textContent = `${TERRAIN[t] ?? ''}${t === Terrain.Water ? '' : `, ${g.elev(h.col, h.row)} m`}` +
-    `   hex ${h.col},${h.row}${town ? `   ${town}` : ''}`;
-}
-
-function nearestTown(h: Hex): string {
-  const m = state.map!;
-  const x = hexCenterX(h.col, h.row), y = hexCenterY(h.row);
-  let best = '', bd = Infinity;
-  for (const t of m.info.towns) {
-    const d = Math.hypot(hexCenterX(t.col, t.row) - x, hexCenterY(t.row) - y);
-    if (d < bd) { bd = d; best = t.name; }
-  }
-  if (bd > 15000) return '';
-  return bd < 1000 ? `in ${best}` : `${(bd / 1000).toFixed(0)} km from ${best}`;
-}
-
-function report(e: Partial<GameEvent> & { text: string; notice?: boolean }): void {
-  const list = $('report-list');
-  const li = document.createElement('li');
-  if (e.notice) li.className = 'notice';
-  else if (e.pause) li.className = 'pause';
-  li.innerHTML = `${e.clock ? `<span class="t">${escapeHtml(e.clock.slice(-5))}</span>` : ''}${escapeHtml(e.text)}`;
-  list.prepend(li);
-  while (list.children.length > 200) list.lastChild?.remove();
-  if (e.pause) $('btn-reports').classList.add('news');
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
 if (LOCAL) startAlpha();

@@ -132,7 +132,15 @@ the page against the computer, from plain static files (`npm run build:alpha`, t
 
 ![Web alpha: the contract briefing](docs/screenshots/73_web_alpha_title.png)
 
-![Web alpha on a phone: press and hold to move](docs/screenshots/74_web_alpha_phone.png)
+Phones and tablets get their own layout (MRK-51): tap a unit, tap the map, pick the kind of
+move, Send; or tap another of your units to follow it in formation. The spiralnet.io copy
+installs as a full-screen app and plays offline.
+
+![Web alpha on a phone: a move waiting for Send](docs/screenshots/75_web_phone_send.png)
+
+![Web alpha on a phone: follow another unit in formation](docs/screenshots/76_web_phone_follow.png)
+
+![Web alpha on a phone held sideways](docs/screenshots/77_web_phone_landscape.png)
 
 ![Web trial: the company at Sulechów with a move order on its way](docs/screenshots/70_web_company_order.png)
 

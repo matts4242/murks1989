@@ -2,15 +2,21 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#1b1f22">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Murks 1989">
   <title>Murks 1989</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./src/style.css">
+  <link rel="stylesheet" href="./src/mobile.css">
 </head>
 <body>
   <canvas id="map"></canvas>
 
-  <header id="bar">
+  <header id="bar" class="hidden">
     <span class="title">MURKS 1989</span>
     <span id="clock">--</span>
     <span id="weather"></span>
@@ -36,7 +42,7 @@
     <ol id="report-list"></ol>
   </section>
 
-  <footer id="status"></footer>
+  <footer id="status" class="hidden"></footer>
 
   <div id="overlay">
     <div class="card">
@@ -48,13 +54,20 @@
           Keep three of your own platoons fighting, and guard the HQ: without it orders crawl and supplies slow to half.</p>
         <p class="hint">Orders go down the chain of command, so they arrive after a delay; the clock runs in real time
           and you set its speed. The computer plays the opposing force and the bands roaming the country.</p>
-        <table class="keys">
-          <tr><td>Select a unit</td><td>left-click <span class="touch">· tap</span></td></tr>
-          <tr><td>Move it there</td><td>right-click <span class="touch">· press and hold</span></td></tr>
+        <table class="keys mouse">
+          <tr><td>Select a unit</td><td>left-click</td></tr>
+          <tr><td>Move it there</td><td>right-click</td></tr>
           <tr><td>Careful, assault, road march</td><td>Shift, Ctrl, Alt + right-click</td></tr>
-          <tr><td>Pan, zoom</td><td>drag, wheel <span class="touch">· drag, pinch</span></td></tr>
+          <tr><td>Follow another unit in formation</td><td>right-click that unit</td></tr>
+          <tr><td>Pan, zoom</td><td>drag, wheel</td></tr>
           <tr><td>Hold, pause, speed</td><td>H, Space, 1-4</td></tr>
         </table>
+        <ol class="steps touch hidden">
+          <li><b>Tap a unit.</b> A platoon in a team brings its whole team.</li>
+          <li><b>Tap the map</b>, pick Move, Careful, Assault or Road march, and <b>Send</b>.</li>
+          <li><b>Or tap another of your units</b> to follow it in formation.</li>
+          <li><b>Press play</b> when your orders are out. Drag to pan, pinch to zoom.</li>
+        </ol>
         <button id="start" class="primary" disabled>Loading</button>
       </div>
       <div id="join" class="hidden">

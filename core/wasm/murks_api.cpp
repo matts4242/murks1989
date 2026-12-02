@@ -150,7 +150,11 @@ void write_unit(Json &j, const murks::World &w, const murks::Unit &u, int side, 
         j.kv("mode", (int)u.mode);
         j.kv("militia", u.militia);
         j.kv("group", u.group);
+        const bool in_team = u.group >= 0 && u.group < (int)w.groups.size() && w.groups[u.group].alive;
+        j.kv("leader", in_team && w.groups[u.group].leader == u.id);
+        j.kv("follow", in_team && u.follow);
         j.kv("delay", w.command_delay(u));
+        j.kv("move_delay", w.order_delay(u, murks::O_MOVE, murks::MV_HASTY)); // what a Move order would take now
         if (u.pending.active) {
             j.kv("order_in", (int64_t)(u.pending.activates_at - now));
             j.kv("order_col", u.pending.target.col);
@@ -237,6 +241,18 @@ MK_EXPORT(mk_order_move) int mk_order_move(int side, int unit_id, int col, int r
     return w.order_move(unit_id, {col, row}, (murks::MoveMode)mode);
 }
 
+// Follow in formation (MRK-51): `side`'s unit (its whole team if it leads one) joins the team
+// of another of its units. The command delay, -1 when not possible, -2 when not that side's.
+MK_EXPORT(mk_order_follow) int mk_order_follow(int side, int unit_id, int target_id) {
+    murks::World &w = W();
+    for (int id : {unit_id, target_id}) {
+        if (id < 0 || id >= (int)w.units.size()) return -2;
+        const murks::Unit &u = w.units[id];
+        if (u.side != side || !u.alive || u.removed || u.militia) return -2;
+    }
+    return w.order_join(unit_id, target_id);
+}
+
 MK_EXPORT(mk_order_hold) int mk_order_hold(int side, int unit_id) {
     murks::World &w = W();
     if (unit_id < 0 || unit_id >= (int)w.units.size()) return -2;
@@ -311,6 +327,25 @@ MK_EXPORT(mk_view) int mk_view(int side) {
         } else if (now - u.last_seen[side] <= GHOST_MIN) {
             write_unit(j, w, u, side, false, true);
         }
+    }
+    j.close_arr();
+    // The side's teams (leader first), for the unit list and the selection.
+    j.open_arr("teams");
+    for (size_t i = 0; i < w.groups.size(); ++i) {
+        const auto &g = w.groups[i];
+        if (!g.alive || g.side != side) continue;
+        j.open_obj();
+        j.kv("id", (int)i);
+        j.kv("name", g.name);
+        j.kv("color", (int)g.color);
+        j.kv("leader", g.leader);
+        j.open_arr("members");
+        for (int m : g.members) {
+            j.comma();
+            j.num(m);
+        }
+        j.close_arr();
+        j.close_obj();
     }
     j.close_arr();
     j.open_arr("formations");

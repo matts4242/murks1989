@@ -20,6 +20,7 @@ interface Exports {
   mk_in_contact(): number;
   mk_order_move(side: number, unit: number, col: number, row: number, mode: number): number;
   mk_order_hold(side: number, unit: number): number;
+  mk_order_follow(side: number, unit: number, target: number): number;
   mk_map_info(): number;
   mk_hexes(): number;
   mk_hex_count(): number;
@@ -133,6 +134,10 @@ export class MurksSim {
   }
   orderHold(side: number, unit: number): number {
     return this.x.mk_order_hold(side, unit);
+  }
+  // Follow in formation: the unit (its team, if it leads one) joins the target's team.
+  orderFollow(side: number, unit: number, target: number): number {
+    return this.x.mk_order_follow(side, unit, target);
   }
   mapInfo(): MapInfo {
     return JSON.parse(this.text(this.x.mk_map_info()));

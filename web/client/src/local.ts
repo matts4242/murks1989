@@ -19,11 +19,13 @@ export interface LocalGame {
 
 export async function startLocal(onMessage: (m: ServerMessage) => void, status: Status): Promise<LocalGame> {
   // Relative paths: the alpha is a folder of static files that can live anywhere.
-  const sim = await loadSim('murks.wasm', status);
+  // The version keeps an installed app's cache from serving an older simulation or map.
+  const v = __FILES_V__ ? `?v=${__FILES_V__}` : '';
+  const sim = await loadSim(`murks.wasm${v}`, status);
   let map: LoadedMap | null = null;
   for (const file of MAP_FILES) {
     try {
-      map = await loadMapInto(sim, file, status);
+      map = await loadMapInto(sim, file.endsWith('.murkz') ? file + v : file, status);
       break;
     } catch (err) {
       if (file === MAP_FILES[MAP_FILES.length - 1]) throw err;

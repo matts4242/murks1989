@@ -3276,25 +3276,7 @@ int World::create_group(const std::vector<int> &ids, int leader) {
         if (units[id].side != units[leader].side || units[id].formation != units[leader].formation) return -1;
     }
     // Units leave any team they were in; a team losing its leader this way is disbanded.
-    for (int id : ids) {
-        int og = units[id].group;
-        if (og < 0 || og >= (int)groups.size() || !groups[og].alive) continue;
-        Group &o = groups[og];
-        if (o.leader == id) {
-            disband_group(og);
-            continue;
-        }
-        for (size_t k = 0; k < o.members.size(); ++k) {
-            if (o.members[k] != id) continue;
-            o.members.erase(o.members.begin() + k);
-            o.keep_dx.erase(o.keep_dx.begin() + k);
-            o.keep_dy.erase(o.keep_dy.begin() + k);
-            break;
-        }
-        units[id].group = -1;
-        units[id].follow = false;
-        if (o.members.empty()) disband_group(og);
-    }
+    for (int id : ids) leave_group(id);
     int gid = -1;
     for (int i = 0; i < (int)groups.size(); ++i)
         if (!groups[i].alive) {
@@ -3333,6 +3315,103 @@ int World::create_group(const std::vector<int> &ids, int leader) {
     }
     groups[gid] = g;
     return gid;
+}
+
+void World::leave_group(int id) {
+    if (id < 0 || id >= (int)units.size()) return;
+    int og = units[id].group;
+    if (og < 0 || og >= (int)groups.size() || !groups[og].alive) return;
+    Group &o = groups[og];
+    if (o.leader == id) {
+        disband_group(og);
+        return;
+    }
+    for (size_t k = 0; k < o.members.size(); ++k) {
+        if (o.members[k] != id) continue;
+        o.members.erase(o.members.begin() + k);
+        o.keep_dx.erase(o.keep_dx.begin() + k);
+        o.keep_dy.erase(o.keep_dy.begin() + k);
+        break;
+    }
+    units[id].group = -1;
+    units[id].follow = false;
+    if (o.members.empty()) disband_group(og);
+}
+
+int World::order_join(int unit_id, int target_id) {
+    auto ok = [&](int id) { return id >= 0 && id < (int)units.size() && units[id].alive && orderable(units[id]); };
+    if (unit_id == target_id || !ok(unit_id) || !ok(target_id)) return -1;
+    const Unit &u0 = units[unit_id], &t0 = units[target_id];
+    if (u0.side != t0.side || u0.formation != t0.formation) return -1;
+    auto team_of = [&](int id) {
+        int g = units[id].group;
+        return (g >= 0 && g < (int)groups.size() && groups[g].alive) ? g : -1;
+    };
+    const int ug = team_of(unit_id), tg0 = team_of(target_id);
+    const bool leads = ug >= 0 && groups[ug].leader == unit_id;
+    if (tg0 >= 0 && tg0 == ug) return leads ? -1 : order_rejoin(unit_id); // already in that team
+
+    // The joiners: the unit, or its whole team when it leads one.
+    std::vector<int> joiners{unit_id};
+    if (leads) joiners.insert(joiners.end(), groups[ug].members.begin(), groups[ug].members.end());
+    for (int id : joiners) leave_group(id);
+
+    // The target's team, or a new one it leads.
+    int tg = team_of(target_id);
+    if (tg < 0) {
+        tg = create_group({target_id}, target_id);
+        if (tg < 0) return -1;
+    }
+    Group &g = groups[tg];
+    // Slots beside the target: free places on rings round it, rear first, at the team's spacing.
+    // Offsets are from the leader (the layout the team keeps; other shapes place by order).
+    double bx = 0, by = 0;
+    for (size_t k = 0; k < g.members.size(); ++k)
+        if (g.members[k] == target_id) bx = g.keep_dx[k], by = g.keep_dy[k];
+    double fx = 0, fy = -1; // the team's heading if it has one, else facing north
+    if (g.has_dest || g.heading != 0) fx = std::cos(g.heading), fy = std::sin(g.heading);
+    const double S = std::max(1, g.spacing) * 500.0;
+    auto taken = [&](double x, double y) {
+        if (std::hypot(x, y) < S * 0.75) return true; // the leader's place
+        for (size_t k = 0; k < g.members.size(); ++k)
+            if (std::hypot(g.keep_dx[k] - x, g.keep_dy[k] - y) < S * 0.75) return true;
+        return false;
+    };
+    int longest = -1;
+    for (int id : joiners) {
+        Unit &u = units[id];
+        double ox = bx, oy = by;
+        bool placed = false;
+        for (int ring = 1; ring <= 4 && !placed; ++ring) {
+            // rear, rear-left, rear-right, left, right, front-left, front-right, front
+            static const double dirs[8][2] = {{-1, 0}, {-0.7, -0.7}, {-0.7, 0.7}, {0, -1}, {0, 1}, {0.7, -0.7}, {0.7, 0.7}, {1, 0}};
+            for (const auto &d : dirs) {
+                // d = (forward, right) in the team's frame
+                const double rx = -fy, ry = fx;
+                const double x = bx + ring * S * (d[0] * fx + d[1] * rx);
+                const double y = by + ring * S * (d[0] * fy + d[1] * ry);
+                if (taken(x, y)) continue;
+                ox = x, oy = y;
+                placed = true;
+                break;
+            }
+        }
+        u.group = tg;
+        u.follow = false; // keeps doing what it was doing until the order arrives
+        u.formation_wait = false;
+        g.members.push_back(id);
+        g.keep_dx.push_back((float)ox);
+        g.keep_dy.push_back((float)oy);
+        const int delay = command_delay(u);
+        u.pending = {true, O_REJOIN, u.pos, time_min, time_min + delay};
+        longest = std::max(longest, delay);
+    }
+    g.has_dest = false;
+    if (units[unit_id].side == SIDE_PLAYER)
+        push_event(EV_ORDER, unit_id, false,
+                   fmt("%s to follow %s (%s); the order arrives in %d min.", units[unit_id].name.c_str(),
+                       units[target_id].name.c_str(), g.name.c_str(), longest));
+    return longest;
 }
 
 bool World::disband_group(int gid) {

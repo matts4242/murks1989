@@ -17,9 +17,9 @@ const browser = await puppeteer.launch({
 });
 const errors: string[] = [];
 
-async function open(query: string): Promise<Page> {
+async function open(query: string, phone = false): Promise<Page> {
   const page = await browser.newPage();
-  await page.setViewport({ width: 1600, height: 900 });
+  await page.setViewport(phone ? { width: 390, height: 844, isMobile: true, hasTouch: true } : { width: 1600, height: 900 });
   // tsx keeps function names with a __name helper that the page does not have.
   await page.evaluateOnNewDocument('globalThis.__name = (f) => f;');
   page.on('pageerror', (e) => errors.push(String(e)));
@@ -76,7 +76,8 @@ await company.mouse.click(order.x, order.y, { button: 'right' });
 await new Promise((r) => setTimeout(r, 800));
 await company.screenshot({ path: OUT + '02_company_order.png' });
 
-const hostile = await open('seat=1&name=Boris');
+// The opposing force plays on a phone (MRK-51: the mobile layout in server mode too).
+const hostile = await open('seat=1&name=Boris', true);
 await hostile.screenshot({ path: OUT + '03_opposing_force.png' });
 
 // Run the clock: 30 game minutes per second for a few seconds.

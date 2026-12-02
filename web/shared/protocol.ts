@@ -50,7 +50,10 @@ export interface UnitView {
   mode?: number;
   militia?: boolean;
   group?: number;
+  leader?: boolean;     // leads its team
+  follow?: boolean;     // keeps station in its team
   delay?: number;       // command delay for a new order now, minutes
+  move_delay?: number;  // what a Move order would take to arrive now, minutes
   order_in?: number;    // an order on its way: minutes until it arrives
   order_col?: number;
   order_row?: number;
@@ -69,8 +72,12 @@ export interface View {
   outcome: number;
   outcome_text: string;
   units: UnitView[];
+  teams: TeamView[];
   formations: { index: number; name: string }[];
 }
+
+// One of the side's teams: a leader and the platoons keeping station on it.
+export interface TeamView { id: number; name: string; color: number; leader: number; members: number[] }
 
 export interface GameEvent {
   seq: number;
@@ -90,6 +97,7 @@ export type ClientMessage =
   | { t: 'join'; seat: number; name: string; version: number }
   | { t: 'move'; unit: number; col: number; row: number; mode: number }
   | { t: 'hold'; unit: number }
+  | { t: 'follow'; unit: number; target: number }
   | { t: 'speed'; index: number };
 
 // Server -> browser
@@ -100,6 +108,6 @@ export type ServerMessage =
   | { t: 'clock'; speed: number; pace: number; capped: boolean; by: string }
   | { t: 'view'; view: View; speed: number; pace: number; capped: boolean }
   | { t: 'events'; events: GameEvent[] }
-  | { t: 'order'; unit: number; delay: number; error?: string }
+  | { t: 'order'; unit: number; delay: number; kind?: 'move' | 'hold' | 'follow'; target?: number; error?: string }
   | { t: 'notice'; text: string }
   | { t: 'error'; text: string };

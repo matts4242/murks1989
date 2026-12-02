@@ -802,6 +802,11 @@ public:
 
     // Teams. create_group returns the team id or -1; the leader must be one of ids.
     int create_group(const std::vector<int> &ids, int leader);
+    // "Follow in formation" (MRK-51): the unit (or, when it leads a team, its whole team) joins
+    // the team of target_id, or a new team the target leads, and takes a slot beside the target.
+    // Joining is an order: it arrives after the command delay; until then the joiner carries
+    // on. Returns the longest delay, or -1 when not possible.
+    int order_join(int unit_id, int target_id);
     bool disband_group(int gid);
     bool set_group_shape(int gid, int shape, int spacing);
     int order_rejoin(int unit_id);                                            // a detached member takes its place again (command delay)
@@ -1087,6 +1092,7 @@ public:
     bool at_trains(const Unit &u) const { return at_trains(u, acting_hq(0)); }
     // A unit the player may order: not militia, and not a column working a route.
     bool orderable(const Unit &u) const;
+    void leave_group(int unit_id); // out of its team; a team losing its leader or last member ends
 
     Map map;
     std::vector<Unit> units;

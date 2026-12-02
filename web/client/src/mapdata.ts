@@ -62,7 +62,7 @@ function fromBase64(b64: string): Uint8Array {
 export async function loadMapInto(sim: MurksSim, mapUrl: string, status: Status): Promise<LoadedMap> {
   let bytes = await fetchBytes(mapUrl, 'Loading the map', status);
   status('Unpacking the map');
-  if (mapUrl.endsWith('.json')) {
+  if (mapUrl.split('?')[0].endsWith('.json')) {
     const wrapped = JSON.parse(new TextDecoder().decode(bytes)) as { format: string; size: number; data: string };
     if (wrapped.format !== 'MURKSZ01 base64') throw new Error('not a Murks map');
     bytes = fromBase64(wrapped.data);

@@ -14,6 +14,15 @@ import {
 import type { MapInfo, UnitView } from '../../shared/protocol.ts';
 import { drawCounter } from './symbols.ts';
 
+// What goes on the map besides terrain and counters (MRK-51).
+export interface Overlay {
+  dest?: { from: Hex; col: number; row: number; mode: number }; // a move waiting for Send
+  follow?: { from: Hex; to: Hex };                            // a unit offered to follow another
+  teamColour?: (u: UnitView) => string | undefined;            // the tab on own counters
+}
+// Line colours of the move modes: Move, Road march, Careful, Assault.
+const MODE_COLOURS = ['#ffe14a', '#e6dcc0', '#7fd1ff', '#ff8a5c'];
+
 // Levels of detail: pixels per hex, and how many hexes a tile spans (tiles stay ~512 px).
 const LODS = [
   { pp: 2, span: 256 },
@@ -385,7 +394,7 @@ export class MapRenderer {
 
   // ---- the frame --------------------------------------------------------------------------
 
-  draw(units: UnitView[], selected: number, hover: Hex | null, mySide: number): void {
+  draw(units: UnitView[], selected: Set<number>, hover: Hex | null, mySide: number, overlay: Overlay = {}): void {
     this.frame++;
     const g = this.g;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -395,7 +404,61 @@ export class MapRenderer {
     this.drawTowns();
     if (hover && this.pxPerHex() >= 8) this.outlineHex(hover.col, hover.row, 'rgba(255,255,255,0.7)', 1.5);
     this.drawRoutes(units, selected);
-    this.drawUnits(units, selected, mySide);
+    this.drawOverlay(overlay);
+    this.drawUnits(units, selected, mySide, overlay);
+  }
+
+  // The move waiting for Send (a target and a dashed line in the mode's colour) or the unit
+  // offered to follow another (a line with chevrons).
+  private drawOverlay(o: Overlay): void {
+    const g = this.g;
+    g.save();
+    g.lineCap = 'round';
+    if (o.dest) {
+      const x0 = this.toScreenX(hexCenterX(o.dest.from.col, o.dest.from.row)), y0 = this.toScreenY(hexCenterY(o.dest.from.row));
+      const x1 = this.toScreenX(hexCenterX(o.dest.col, o.dest.row)), y1 = this.toScreenY(hexCenterY(o.dest.row));
+      const c = MODE_COLOURS[o.dest.mode] ?? MODE_COLOURS[0];
+      g.setLineDash([10, 7]);
+      g.lineWidth = 5;
+      g.strokeStyle = 'rgba(0,0,0,0.55)';
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+      g.lineWidth = 3;
+      g.strokeStyle = c;
+      g.stroke();
+      g.setLineDash([]);
+      const r = Math.max(12, this.pxPerHex() * 0.45);
+      for (const [w, col] of [[5, 'rgba(0,0,0,0.6)'], [2.5, c]] as const) {
+        g.lineWidth = w;
+        g.strokeStyle = col;
+        g.beginPath();
+        g.arc(x1, y1, r, 0, Math.PI * 2);
+        g.moveTo(x1 - r * 1.5, y1); g.lineTo(x1 - r * 0.5, y1);
+        g.moveTo(x1 + r * 0.5, y1); g.lineTo(x1 + r * 1.5, y1);
+        g.moveTo(x1, y1 - r * 1.5); g.lineTo(x1, y1 - r * 0.5);
+        g.moveTo(x1, y1 + r * 0.5); g.lineTo(x1, y1 + r * 1.5);
+        g.stroke();
+      }
+    }
+    if (o.follow) {
+      const x0 = this.toScreenX(hexCenterX(o.follow.from.col, o.follow.from.row)), y0 = this.toScreenY(hexCenterY(o.follow.from.row));
+      const x1 = this.toScreenX(hexCenterX(o.follow.to.col, o.follow.to.row)), y1 = this.toScreenY(hexCenterY(o.follow.to.row));
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      g.lineWidth = 3;
+      g.strokeStyle = '#5fd3c4';
+      g.setLineDash([4, 6]);
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+      g.setLineDash([]);
+      const ux = (x1 - x0) / (len || 1), uy = (y1 - y0) / (len || 1);
+      for (let d = 30; d < len - 20; d += 34) {
+        const cx = x0 + ux * d, cy = y0 + uy * d;
+        g.beginPath();
+        g.moveTo(cx - ux * 6 - uy * 6, cy - uy * 6 + ux * 6);
+        g.lineTo(cx, cy);
+        g.lineTo(cx - ux * 6 + uy * 6, cy - uy * 6 - ux * 6);
+        g.stroke();
+      }
+    }
+    g.restore();
   }
 
   private outlineHex(c: number, r: number, style: string, width: number): void {
@@ -441,14 +504,14 @@ export class MapRenderer {
     }
   }
 
-  private drawRoutes(units: UnitView[], selected: number): void {
+  private drawRoutes(units: UnitView[], selected: Set<number>): void {
     const g = this.g;
     g.save();
     g.lineCap = 'round';
     g.lineJoin = 'round';
     for (const u of units) {
       if (!u.own) continue;
-      const sel = u.id === selected;
+      const sel = selected.has(u.id);
       if (u.path && u.path.length >= 2 && (sel || this.pxPerHex() >= 10)) {
         g.beginPath();
         g.moveTo(this.toScreenX(hexCenterX(u.col, u.row)), this.toScreenY(hexCenterY(u.row)));
@@ -496,7 +559,7 @@ export class MapRenderer {
     return pp >= 18 ? pp * 0.74 : 12;
   }
 
-  private drawUnits(units: UnitView[], selected: number, mySide: number): void {
+  private drawUnits(units: UnitView[], selected: Set<number>, mySide: number, overlay: Overlay): void {
     const g = this.g;
     const size = this.counterSize();
     const stack = new Map<string, number>();
@@ -513,9 +576,10 @@ export class MapRenderer {
         friendly: u.side === mySide,
         militia: u.militia,
         ghost: u.ghost,
-        selected: u.id === selected,
+        selected: selected.has(u.id),
         strength: u.own ? u.strength : undefined,
         pending: u.order_in !== undefined,
+        team: u.own ? overlay.teamColour?.(u) : undefined,
       });
       if (u.firing && !u.ghost) {
         g.fillStyle = '#fff3a0';
@@ -524,6 +588,17 @@ export class MapRenderer {
         g.fill();
       }
     }
+  }
+
+  // Every unit within reach of a screen point, nearest first (own units ahead of others at the
+  // same spot). `minRadius` keeps small counters easy to hit with a finger.
+  unitsAt(units: UnitView[], sx: number, sy: number, minRadius = 0): UnitView[] {
+    const reach = Math.max(this.counterSize() * 0.6 + 4, minRadius);
+    return units
+      .map((u) => ({ u, d: Math.hypot(sx - this.toScreenX(hexCenterX(u.col, u.row)), sy - this.toScreenY(hexCenterY(u.row))) + (u.own ? 0 : 4) }))
+      .filter((h) => h.d <= reach + 4)
+      .sort((a, b) => a.d - b.d)
+      .map((h) => h.u);
   }
 
   // The unit under a screen point: own units first, the top of a stack first.

@@ -112,6 +112,19 @@ try {
   const t1 = v1.units.find((u) => u.id === tank.id)!;
   check(t1.order_in !== undefined && t1.order_in > 0 && t1.col === tank.col, `the order is on its way (${t1.order_in} min), the tank has not moved`);
 
+  // Follow in formation (MRK-51): one of the company's platoons joins another's team.
+  const mech = ownA.find((u) => u.type === 2 && u.id !== tank.id)!;
+  b.send({ t: 'follow', unit: mech.id, target: tank.id });
+  const fRefused = (await b.waitFor((m) => m.t === 'order')) as { error?: string };
+  check(fRefused.error === 'Not your unit.', "the opposing force cannot make the company's units follow");
+  const fmark = a.views;
+  a.send({ t: 'follow', unit: mech.id, target: tank.id });
+  const fol = (await a.waitFor((m) => m.t === 'order')) as { delay: number; kind?: string; error?: string };
+  check(!fol.error && fol.kind === 'follow' && fol.delay > 0, `follow order accepted, arrives in ${fol.delay} min`);
+  const vf = await a.viewAfter(fmark);
+  const team = vf.teams.find((t) => t.leader === tank.id || t.members.includes(tank.id));
+  check(!!team && team.members.includes(mech.id), `the view shows ${mech.name} in ${team?.name}`);
+
   // The real-time clock: 5 game minutes per real second.
   const before = (await a.currentView()).time;
   a.send({ t: 'speed', index: 2 });

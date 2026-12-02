@@ -24,19 +24,45 @@ artifacts only serve known file types.
 `npm run build:site` makes `client/dist-site`, the copy for **murks.spiralnet.io**: the same
 alpha plus spiralnet.io's head (canonical address, share preview `img/murks-card.jpg`, the
 site's cookieless Matomo, from `client/site-head.html`) and a link back to the wargaming page.
-It goes in the `murks/` folder of the spiraloutweb repository; that repository's README says how. The page needs a current desktop browser; phones
-work with touch (tap to select, press and hold to move, drag, pinch). The contract: break the
-7th Guards Remnant before the company stops being combat effective; Play again restarts.
+It goes in the `murks/` folder of the spiraloutweb repository; that repository's README says how.
+The site build is also an installable app: a web manifest, icons (`client/public/`), and a
+service worker (`sw.js`, written at build time) that keeps every file, so it starts fast and
+plays offline. The simulation and the map are fetched as `murks.wasm?v=…` and
+`poland_1989.murkz?v=…` (a hash of both) so an installed copy never mixes old and new.
+
+The contract: break the 7th Guards Remnant before the company stops being combat effective;
+Play again (or Menu, Restart) starts over.
 
 `npm run test:alpha` plays it in headless Chrome from static files: the title, a mouse order
-through the command delay, the clock, a contract to its end, and a phone with touch.
+through the command delay, the clock, a contract to its end, then a phone in portrait (select,
+tap the map, Careful, Send, follow in formation, the unit sheet, play) and in landscape.
+`npx tsx test/offline.ts` checks the site build installs and plays offline.
+
+## Phones and tablets (MRK-51)
+
+Touch screens (and windows under 600 px) get the mobile layout; desktops keep the panels
+below. Portrait puts the controls along the bottom, landscape down the sides.
+
+| On a phone | Does |
+|---|---|
+| Tap a unit | select it; a platoon in a team brings its whole team (the team's colour is the tab on its counters). Tap it again for the platoon alone |
+| Tap the map | a destination: pick Move, Careful, Assault or Road march, see when the order arrives, then **Send** (or Cancel; tap elsewhere to move it) |
+| Tap another of your units | offer to **follow it in formation**: the selection joins its team (or a new team it leads) and keeps a place beside it once the order arrives |
+| Tap an enemy | with a unit selected, a destination there; otherwise what is known about it |
+| Drag, pinch, double-tap | pan, zoom, zoom in |
+| Strip | play/pause, the clock, the weather, contact, the speed (1, 5, 30, 120 game min a second) |
+| Dock | Units (the company by team), Reports (with a count of new ones), Centre, Menu (how to play, install, restart) |
+
+Reports that matter (contact, losses, an order sent) also show as toasts; tap one to jump to
+the unit.
 
 ```
 web/
   shared/      code used by both: the simulation wrapper (murks.ts), the game room with its
                real-time clock (room.ts, on the server or in the page), hex maths, the protocol
   server/      the game server (Node + TypeScript) and murks.wasm, the compiled simulation
-  client/      the browser client (TypeScript, Vite, canvas); local.ts runs the alpha in the page
+  client/      the browser client (TypeScript, Vite, canvas): app.ts the shared state and orders,
+               desktop.ts and mobile.ts the two layouts, local.ts runs the alpha in the page
   test/        two-player server test, alpha play-through, headless Chrome screenshots, speed
 ```
 
@@ -62,6 +88,7 @@ start it or change the speed.
 | Left-drag, arrows, WASD | pan |
 | Wheel, + / - | zoom |
 | Right-click | move the selected unit there; a team leader takes its team |
+| Right-click another of your units | the selected unit follows it in formation (joins its team) |
 | Shift / Ctrl / Alt + right-click | careful / assault / road march |
 | H | hold |
 | Space, 1-4 | pause / resume, speed 1, 5, 30 or 120 game minutes a second |
@@ -106,7 +133,9 @@ wasi-sdk: https://github.com/WebAssembly/wasi-sdk/releases (version 25 or later)
 ```
 npm run typecheck
 npm test                                   # two players: seats, fog of war, orders, clock
-npm start & CHROME=/usr/bin/google-chrome npm run shots   # screenshots into test/shots/
+npm start & CHROME=/usr/bin/google-chrome npm run shots   # screenshots into test/shots/ (one player on a phone)
+npm run build:alpha && npm run test:alpha  # the alpha: desktop, phone portrait and landscape
+npm run build:site && npx tsx test/offline.ts   # installable app: manifest, service worker, offline
 npx tsx test/bench.ts                      # simulation speed on the real map
 ```
 

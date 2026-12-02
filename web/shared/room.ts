@@ -90,6 +90,7 @@ export class Room {
       case 'join': return this.join(p, msg.seat, msg.name);
       case 'move': return this.orderMove(p, msg.unit, msg.col, msg.row, msg.mode);
       case 'hold': return this.orderHold(p, msg.unit);
+      case 'follow': return this.orderFollow(p, msg.unit, msg.target);
       case 'speed':
         if (p.seat < 0) return this.send(p, { t: 'error', text: 'Take a seat first.' });
         return this.setSpeed(msg.index, p.name);
@@ -116,8 +117,18 @@ export class Room {
     const m = mode === MoveMode.Careful || mode === MoveMode.Assault || mode === MoveMode.Road ? mode : MoveMode.Hasty;
     const delay = this.sim.orderMove(SEAT_SIDES[p.seat], unit | 0, col | 0, row | 0, m);
     this.send(p, {
-      t: 'order', unit, delay,
+      t: 'order', unit, delay, kind: 'move',
       error: delay === -2 ? 'Not your unit.' : delay < 0 ? 'No route there.' : undefined,
+    });
+    this.viewDirty = true;
+  }
+
+  private orderFollow(p: Player, unit: number, target: number): void {
+    if (p.seat < 0) return;
+    const delay = this.sim.orderFollow(SEAT_SIDES[p.seat], unit | 0, target | 0);
+    this.send(p, {
+      t: 'order', unit, delay, kind: 'follow', target,
+      error: delay === -2 ? 'Not your unit.' : delay < 0 ? 'It is already in that team.' : undefined,
     });
     this.viewDirty = true;
   }
@@ -125,7 +136,7 @@ export class Room {
   private orderHold(p: Player, unit: number): void {
     if (p.seat < 0) return;
     const delay = this.sim.orderHold(SEAT_SIDES[p.seat], unit | 0);
-    this.send(p, { t: 'order', unit, delay, error: delay < 0 ? 'Not possible.' : undefined });
+    this.send(p, { t: 'order', unit, delay, kind: 'hold', error: delay < 0 ? 'Not possible.' : undefined });
     this.viewDirty = true;
   }
 

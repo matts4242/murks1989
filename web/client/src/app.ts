@@ -1,0 +1,157 @@
+// What both layouts share: the game state as this player knows it, the selection, sending
+// orders, and small helpers. main.ts wires it to the server or the in-page game; desktop.ts
+// and mobile.ts draw it (MRK-51: phones and tablets get the mobile layout, desktops keep theirs).
+
+import { hexCenterX, hexCenterY, type Hex } from '../../shared/hex.ts';
+import { MoveMode } from '../../shared/murks.ts';
+import type { ClientMessage, GameEvent, SeatInfo, TeamView, UnitView, View } from '../../shared/protocol.ts';
+import type { LoadedMap } from './mapdata.ts';
+import type { MapRenderer } from './render.ts';
+
+export interface PendingMove { col: number; row: number; mode: MoveMode; enemy?: number }
+
+export const state = {
+  send: (_m: ClientMessage) => {},
+  seats: [] as SeatInfo[],
+  seat: -1,
+  side: -1,
+  mapFile: '',
+  map: null as LoadedMap | null,
+  renderer: null as MapRenderer | null,
+  view: null as View | null,
+  speed: 0,
+  pace: 0,
+  capped: false,
+  // The selection: a unit, and whether its whole team is meant (orders then go to the leader).
+  selected: -1,
+  team: false,
+  // Mobile order flow: a destination waiting for Send, or a unit offered to follow.
+  pending: null as PendingMove | null,
+  followTarget: -1,
+  inspect: -1,            // an enemy (or other) unit shown in the card without being selected
+  lastMode: MoveMode.Hasty,
+  hover: null as Hex | null,
+  dirty: true,
+  lastSpeed: 2,
+  centred: false,
+  outcomeShown: false,
+  game: null as unknown,  // the alpha's local game (tests)
+};
+
+export function send(msg: ClientMessage): void {
+  state.send(msg);
+}
+
+export function unitById(id: number): UnitView | undefined {
+  return state.view?.units.find((u) => u.id === id && !u.ghost);
+}
+
+export function teamOf(u: UnitView | undefined): TeamView | undefined {
+  if (!u || u.group === undefined || u.group < 0) return undefined;
+  return state.view?.teams?.find((t) => t.id === u.group);
+}
+
+// Whether a unit moves with its team when its team is ordered: the leader, or a member in formation.
+export function inFormation(u: UnitView): boolean {
+  return !!teamOf(u) && (!!u.leader || !!u.follow);
+}
+
+// The units the selection stands for (the whole team, or one platoon).
+export function selectionIds(): number[] {
+  const u = unitById(state.selected);
+  if (!u) return [];
+  const t = state.team ? teamOf(u) : undefined;
+  if (!t) return [u.id];
+  return [t.leader, ...t.members.filter((id) => unitById(id)?.follow)];
+}
+
+// Who gets an order for the selection: the team's leader (the team comes along), or the platoon.
+export function orderUnit(): UnitView | undefined {
+  const u = unitById(state.selected);
+  if (!u) return undefined;
+  const t = state.team ? teamOf(u) : undefined;
+  return t ? unitById(t.leader) ?? u : u;
+}
+
+export function selectionName(): string {
+  const u = unitById(state.selected);
+  if (!u) return '';
+  const t = state.team ? teamOf(u) : undefined;
+  return t ? t.name : u.name ?? '';
+}
+
+// Select a unit: its whole team when it moves with one, unless `platoon` asks for it alone.
+export function selectUnit(id: number, platoon = false): void {
+  const u = unitById(id);
+  state.selected = u ? id : -1;
+  state.team = !!u && !platoon && inFormation(u);
+  state.pending = null;
+  state.followTarget = -1;
+  state.inspect = -1;
+  state.dirty = true;
+}
+
+export function clearSelection(): void {
+  selectUnit(-1);
+}
+
+export function sendMove(p: PendingMove): void {
+  const u = orderUnit();
+  if (!u) return;
+  state.lastMode = p.mode;
+  send({ t: 'move', unit: u.id, col: p.col, row: p.row, mode: p.mode });
+}
+
+export function sendFollow(target: number): void {
+  const u = orderUnit();
+  if (!u) return;
+  send({ t: 'follow', unit: u.id, target });
+}
+
+export function sendHold(): void {
+  const u = orderUnit();
+  if (u) send({ t: 'hold', unit: u.id });
+}
+
+export function togglePause(): void {
+  if (state.speed > 0) {
+    state.lastSpeed = state.speed;
+    send({ t: 'speed', index: 0 });
+  } else {
+    send({ t: 'speed', index: state.lastSpeed });
+  }
+}
+
+// Distance and compass direction between two hexes, for "3.2 km NE".
+export function bearing(from: Hex, to: Hex): string {
+  const dx = hexCenterX(to.col, to.row) - hexCenterX(from.col, from.row);
+  const dy = hexCenterY(to.row) - hexCenterY(from.row);
+  const km = Math.hypot(dx, dy) / 1000;
+  if (km < 0.25) return 'here';
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const a = (Math.atan2(dx, -dy) * 180) / Math.PI;
+  const dir = dirs[(Math.round(((a + 360) % 360) / 45)) % 8];
+  return `${km < 10 ? km.toFixed(1) : Math.round(km)} km ${dir}`;
+}
+
+export function nearestTown(h: Hex): string {
+  const m = state.map;
+  if (!m) return '';
+  const x = hexCenterX(h.col, h.row), y = hexCenterY(h.row);
+  let best = '', bd = Infinity;
+  for (const t of m.info.towns) {
+    const d = Math.hypot(hexCenterX(t.col, t.row) - x, hexCenterY(t.row) - y);
+    if (d < bd) { bd = d; best = t.name; }
+  }
+  if (bd > 15000) return '';
+  return bd < 1000 ? `in ${best}` : `${(bd / 1000).toFixed(0)} km from ${best}`;
+}
+
+export function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+}
+
+export type Report = Partial<GameEvent> & { text: string; notice?: boolean };
+
+// Team colours on the counters and in the lists (index = TeamView.color).
+export const TEAM_COLOURS = ['#ffd24a', '#5fd3c4', '#ff8fd0', '#a6e05a', '#ffa14a', '#b59cff', '#6fb6ff', '#e0e0e0'];

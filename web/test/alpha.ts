@@ -42,7 +42,7 @@ async function open(viewport: { width: number; height: number; isMobile?: boolea
   // Failed files are checked by response, so a missing .murkz (hosts that only have the
   // JSON copy, where the page falls back) is not an error.
   page.on('console', (m) => { if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push(m.text()); });
-  page.on('response', (r) => { if (r.status() >= 400 && !r.url().endsWith('/poland_1989.murkz')) errors.push(`${r.status()} ${r.url()}`); });
+  page.on('response', (r) => { if (r.status() >= 400 && !/\/poland_1989\.murkz(\?|$)/.test(r.url())) errors.push(`${r.status()} ${r.url()}`); });
   await page.setViewport({ deviceScaleFactor: 1, ...viewport });
   await page.goto(`http://127.0.0.1:${PORT}/`);
   return page;
@@ -130,34 +130,102 @@ try {
   await page.screenshot({ path: OUT + PREFIX + '05_outcome.png' });
   await page.close();
 
-  // ---- phone with touch ----
+  // ---- phone with touch, portrait (MRK-51: tap a unit, tap the map, pick a mode, Send) ----
   const phone = await open({ width: 390, height: 844, isMobile: true, hasTouch: true });
   await phone.waitForFunction(() => !(document.getElementById('start') as HTMLButtonElement).disabled, { timeout: 60000 });
   await phone.screenshot({ path: OUT + PREFIX + '06_phone_title.png' });
   await phone.tap('#start');
   await phone.waitForFunction(() => document.getElementById('overlay')!.classList.contains('hidden'), { timeout: 20000 });
+  check(await phone.evaluate(() => document.body.classList.contains('mobile') && !!document.getElementById('m-dock')), 'a phone gets the mobile layout');
   await settle(phone);
+  await phone.screenshot({ path: OUT + PREFIX + '07_phone_start.png' });
   const ptank = await unitPos(phone, 1);
   await phone.touchscreen.tap(ptank.x, ptank.y);
-  await sleep(200);
-  check(await phone.evaluate(() => (window as any).murks.selected) === ptank.id, `tap selects ${ptank.name}`);
-  const pw = await phone.evaluate(() => (window as any).murks.renderer.pxPerHex());
-  // Hold a point a few hexes away that is still on the phone's screen.
-  const hx = Math.min(350, Math.max(40, ptank.x - 3 * pw)), hy = Math.min(500, Math.max(120, ptank.y - 3 * pw));
-  await phone.touchscreen.touchStart(hx, hy);
-  await sleep(700);
-  await phone.touchscreen.touchEnd();
-  await sleep(400);
-  const pu = (await view(phone)).units.find((u: any) => u.id === ptank.id);
-  const reports = await phone.evaluate(() => [...document.querySelectorAll('#report-list li')].slice(0, 3).map((li) => li.textContent).join(' | '));
-  check(pu.order_in > 0, `press and hold sends the order (arrives in ${pu.order_in} min; reports: ${reports})`);
-  check(await phone.evaluate(() => (window as any).murks.selected) === ptank.id, 'the unit stays selected after the order');
+  await sleep(250);
+  const psel = await phone.evaluate(() => { const m = (window as any).murks; return { sel: m.selected, team: m.team }; });
+  check(psel.sel === ptank.id, `tap selects ${ptank.name}${psel.team ? ' and its team' : ''}`);
+  check(await phone.evaluate(() => !document.getElementById('m-card')!.classList.contains('hidden')), 'the card shows the selection');
   await settle(phone);
-  await phone.screenshot({ path: OUT + PREFIX + '07_phone_order.png' });
-  await phone.tap('#btn-units');
+  await phone.screenshot({ path: OUT + PREFIX + '08_phone_selected.png' });
+  // Tap a place a few hexes north-west, still above the card.
+  const pw = await phone.evaluate(() => (window as any).murks.renderer.pxPerHex());
+  const tx = Math.min(330, Math.max(60, ptank.x - 3 * pw)), ty = Math.max(130, Math.min(380, ptank.y - 4 * pw));
+  await phone.touchscreen.tap(tx, ty);
+  await sleep(250);
+  check(await phone.evaluate(() => !!(window as any).murks.pending && !!document.querySelector('#m-card [data-act=send]')), 'tapping the map offers the move with Send');
+  await phone.tap('#m-card [data-mode="2"]');
+  await sleep(150);
+  check(await phone.evaluate(() => (window as any).murks.pending?.mode) === 2, 'Careful picked');
+  await settle(phone);
+  await phone.screenshot({ path: OUT + PREFIX + '09_phone_send.png' });
+  check((await view(phone)).units.every((u: any) => u.order_in === undefined), 'nothing is sent before Send');
+  await phone.tap('#m-card [data-act=send]');
+  await sleep(500);
+  const orderTo = await phone.evaluate(() => { const m = (window as any).murks; const t = m.view.teams.find((t: any) => t.leader === m.selected || t.members.includes(m.selected)); return m.team && t ? t.leader : m.selected; });
+  const pu = (await view(phone)).units.find((u: any) => u.id === orderTo);
+  check(pu.order_in > 0 && pu.order_in !== undefined, `Send gives the order (arrives in ${pu.order_in} min)`);
+  check(await phone.evaluate(() => !!document.querySelector('.m-toast')), 'a toast confirms it');
+  await settle(phone);
+  await phone.screenshot({ path: OUT + PREFIX + '10_phone_sent.png' });
+
+  // Follow in formation: with the tank selected, tap a mech, Follow.
+  const pmech = await phone.evaluate(() => {
+    const m = (window as any).murks;
+    const team = m.view.teams.find((t: any) => t.leader === m.selected || t.members.includes(m.selected));
+    const inTeam = new Set(team ? [team.leader, ...team.members] : [m.selected]);
+    const u = m.view.units.find((u: any) => u.own && u.type === 2 && !inTeam.has(u.id));
+    const r = m.renderer;
+    return { id: u.id, name: u.name, x: r.toScreenX(500 * (u.col + 0.5 * (u.row & 1)) + 250), y: r.toScreenY((500 / Math.sqrt(3)) * (1.5 * u.row + 1)) };
+  });
+  if (pmech.y > 560 || pmech.y < 80 || pmech.x < 10 || pmech.x > 380) {
+    await phone.evaluate((id: number) => { const m = (window as any).murks; const u = m.view.units.find((u: any) => u.id === id); m.renderer.centerOn(u.col, u.row - 3); m.dirty = true; }, pmech.id);
+    await settle(phone);
+  }
+  const pm = await unitPos(phone, 2);
+  const target = pm.id === pmech.id ? pm : pmech;
+  await phone.touchscreen.tap(target.x, target.y);
+  await sleep(250);
+  const offered = await phone.evaluate(() => (window as any).murks.followTarget);
+  check(offered === target.id && await phone.evaluate(() => !!document.querySelector('#m-card [data-act=follow]')), `tapping ${target.name} offers Follow`);
+  await settle(phone);
+  await phone.screenshot({ path: OUT + PREFIX + '11_phone_follow.png' });
+  await phone.tap('#m-card [data-act=follow]');
+  await sleep(500);
+  const joined = await phone.evaluate((tid: number) => { const m = (window as any).murks; const t = m.view.teams.find((t: any) => t.leader === tid || t.members.includes(tid)); return t ? [t.leader, ...t.members].length : 0; }, target.id);
+  check(joined >= 2, `Follow puts the selection into ${target.name}'s team (${joined} platoons)`);
+
+  // The unit sheet.
+  await phone.tap('#m-dock [data-act=units]');
   await sleep(300);
-  check(await phone.evaluate(() => document.getElementById('units')!.classList.contains('open')), 'the Units button opens the unit list');
-  await phone.screenshot({ path: OUT + PREFIX + '08_phone_units.png' });
+  check(await phone.evaluate(() => !document.getElementById('m-sheet')!.classList.contains('hidden') && document.querySelectorAll('#m-sheet .m-unit').length >= 8), 'Units opens the unit sheet, grouped by team');
+  await phone.screenshot({ path: OUT + PREFIX + '12_phone_units.png' });
+  await phone.tap('#m-sheet-close');
+  await phone.tap('#m-play');
+  await sleep(1500);
+  check(await phone.evaluate(() => (window as any).murks.speed) > 0, 'play starts the clock');
+  await phone.tap('#m-play');
+  await sleep(300);
+  await phone.close();
+
+  // ---- phone, landscape ----
+  const land = await open({ width: 844, height: 390, isMobile: true, hasTouch: true });
+  await land.waitForFunction(() => !(document.getElementById('start') as HTMLButtonElement).disabled, { timeout: 60000 });
+  await land.tap('#start');
+  await land.waitForFunction(() => document.getElementById('overlay')!.classList.contains('hidden'), { timeout: 20000 });
+  await settle(land);
+  const ltank = await unitPos(land, 1);
+  await land.touchscreen.tap(ltank.x, ltank.y);
+  await sleep(250);
+  // Tap open map between the rail and the card.
+  const cardLeft = await land.evaluate(() => document.getElementById('m-card')!.getBoundingClientRect().left);
+  const lsel = await unitPos(land, 1);
+  check(lsel.x < cardLeft - 10, `landscape: the selected tank is kept clear of the card (x ${Math.round(lsel.x)} < ${Math.round(cardLeft)})`);
+  await land.touchscreen.tap(Math.round(90 + (cardLeft - 90) * 0.3), 300);
+  await sleep(250);
+  const card = await land.evaluate(() => { const r = document.getElementById('m-card')!.getBoundingClientRect(); return { left: r.left, width: r.width, send: !!document.querySelector('#m-card [data-act=send]') }; });
+  check(card.send && card.left > 380, `landscape: the card sits at the side (x ${Math.round(card.left)}, ${Math.round(card.width)} px wide) with Send`);
+  await settle(land);
+  await land.screenshot({ path: OUT + PREFIX + '13_landscape.png' });
 } catch (e) {
   console.error(e);
   failures++;
