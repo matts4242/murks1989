@@ -2,3 +2,4 @@ node_modules/
 client/dist/
 test/shots/
 client/dist-alpha/
+client/dist-site/

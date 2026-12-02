@@ -34,6 +34,8 @@ canvas#map { position: fixed; inset: 0; display: block; cursor: crosshair; touch
 #seats span.me { color: var(--accent); }
 #conn.good { color: #6fd36f; }
 #conn.bad { color: #ff7b6b; }
+#home-link { color: var(--dim); text-decoration: none; border-bottom: 1px dotted var(--dim); }
+#home-link:hover { color: var(--accent); border-color: var(--accent); }
 
 .panel {
   position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 4px;

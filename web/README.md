@@ -16,9 +16,15 @@ npm run build:alpha       # client/dist-alpha: index.html, assets/, murks.wasm, 
 npm run alpha             # any static file server will do; this one serves http://localhost:8090
 ```
 
-Copy `client/dist-alpha` to any web host (spiralnet.io, a claude.ai artifact, GitHub Pages)
-and open `index.html`. The map goes as `poland_1989.map.json` (the .murkz in base64) because some
-static hosts only serve known file types. The page needs a current desktop browser; phones
+Copy `client/dist-alpha` to any web host (a claude.ai artifact, GitHub Pages, any web server)
+and open `index.html`. The page loads `poland_1989.murkz`, or if the host doesn't have it,
+`poland_1989.map.json` (the same map in base64), because some static hosts such as claude.ai
+artifacts only serve known file types.
+
+`npm run build:site` makes `client/dist-site`, the copy for **murks.spiralnet.io**: the same
+alpha plus spiralnet.io's head (canonical address, share preview `img/murks-card.jpg`, the
+site's cookieless Matomo, from `client/site-head.html`) and a link back to the wargaming page.
+It goes in the `murks/` folder of the spiraloutweb repository; that repository's README says how. The page needs a current desktop browser; phones
 work with touch (tap to select, press and hold to move, drag, pinch). The contract: break the
 7th Guards Remnant before the company stops being combat effective; Play again restarts.
 

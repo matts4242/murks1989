@@ -7,7 +7,8 @@ import type { ClientMessage, ServerMessage } from '../../shared/protocol.ts';
 import { Room } from '../../shared/room.ts';
 import { loadMapInto, loadSim, type LoadedMap, type Status } from './mapdata.ts';
 
-export const MAP_FILE = 'poland_1989.map.json'; // the .murkz as base64 JSON (see mapdata.ts)
+// The map: the .murkz, or the same as base64 JSON where the host serves only known file types.
+export const MAP_FILES = ['poland_1989.murkz', 'poland_1989.map.json'];
 export const HOSTILE_BANDS = 24; // as in the Godot game
 
 export interface LocalGame {
@@ -19,15 +20,23 @@ export interface LocalGame {
 export async function startLocal(onMessage: (m: ServerMessage) => void, status: Status): Promise<LocalGame> {
   // Relative paths: the alpha is a folder of static files that can live anywhere.
   const sim = await loadSim('murks.wasm', status);
-  const map = await loadMapInto(sim, MAP_FILE, status);
+  let map: LoadedMap | null = null;
+  for (const file of MAP_FILES) {
+    try {
+      map = await loadMapInto(sim, file, status);
+      break;
+    } catch (err) {
+      if (file === MAP_FILES[MAP_FILES.length - 1]) throw err;
+    }
+  }
   status('Setting up the contract');
   sim.setup(Scenario.Contract, HOSTILE_BANDS);
-  const room = new Room(sim, MAP_FILE, 'contract');
+  const room = new Room(sim, map!.info.name, 'contract');
   room.start();
   // Messages arrive a moment later, as they would from a server, never inside the caller.
   const player = room.connect({
     send: (text) => queueMicrotask(() => onMessage(JSON.parse(text) as ServerMessage)),
     isOpen: () => true,
   });
-  return { map, room, send: (msg) => room.handle(player, msg) };
+  return { map: map!, room, send: (msg) => room.handle(player, msg) };
 }

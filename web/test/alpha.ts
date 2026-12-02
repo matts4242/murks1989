@@ -2,7 +2,8 @@
 // title, start, select and order with the mouse, the clock, a contract to its end, and a
 // phone with touch (tap to select, press and hold to move, the folded panels).
 //   npm run build:alpha && CHROME=/usr/bin/google-chrome npm run test:alpha
-// Writes test/shots/alpha_*.png.
+// Writes test/shots/alpha_*.png. DIST=client/dist-site tests the spiralnet.io build instead
+// (SHOTS=site_ names its screenshots).
 
 import puppeteer, { type Page } from 'puppeteer-core';
 import { spawn } from 'node:child_process';
@@ -12,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 const CHROME = process.env.CHROME ?? '/usr/bin/google-chrome';
 const PORT = 18500 + Math.floor(Math.random() * 400);
 const OUT = fileURLToPath(new URL('./shots/', import.meta.url));
-const DIST = fileURLToPath(new URL('../client/dist-alpha/', import.meta.url));
+const DIST = process.env.DIST ?? fileURLToPath(new URL('../client/dist-alpha/', import.meta.url));
+const PREFIX = process.env.SHOTS ?? 'alpha_';
 mkdirSync(OUT, { recursive: true });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let failures = 0;
@@ -30,8 +32,17 @@ const errors: string[] = [];
 async function open(viewport: { width: number; height: number; isMobile?: boolean; hasTouch?: boolean }): Promise<Page> {
   const page = await browser.newPage();
   await page.evaluateOnNewDocument('globalThis.__name = (f) => f;');
+  // The spiralnet build loads the site's Matomo; answer it with nothing here.
+  await page.setRequestInterception(true);
+  page.on('request', (r) => {
+    if (r.url().startsWith('https://stats.spiralnet.io/')) r.respond({ status: 200, contentType: 'text/javascript', body: '' });
+    else r.continue();
+  });
   page.on('pageerror', (e) => errors.push(String(e)));
-  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  // Failed files are checked by response, so a missing .murkz (hosts that only have the
+  // JSON copy, where the page falls back) is not an error.
+  page.on('console', (m) => { if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push(m.text()); });
+  page.on('response', (r) => { if (r.status() >= 400 && !r.url().endsWith('/poland_1989.murkz')) errors.push(`${r.status()} ${r.url()}`); });
   await page.setViewport({ deviceScaleFactor: 1, ...viewport });
   await page.goto(`http://127.0.0.1:${PORT}/`);
   return page;
@@ -66,14 +77,15 @@ try {
   const t0 = Date.now();
   const page = await open({ width: 1600, height: 900 });
   await page.waitForFunction(() => !(document.getElementById('start') as HTMLButtonElement).disabled, { timeout: 60000 });
-  check(true, `loaded from static files in ${Date.now() - t0} ms`);
-  await page.screenshot({ path: OUT + 'alpha_01_title.png' });
+  const via = await page.evaluate(() => performance.getEntriesByType('resource').map((e) => e.name.split('/').pop()).filter((n) => n!.startsWith('poland_1989')).join(', '));
+  check(true, `loaded from static files in ${Date.now() - t0} ms (map: ${via})`);
+  await page.screenshot({ path: OUT + PREFIX + '01_title.png' });
   await page.click('#start');
   await page.waitForFunction(() => document.getElementById('overlay')!.classList.contains('hidden'), { timeout: 20000 });
   await settle(page);
   const v0 = await view(page);
   check(v0.units.filter((u: any) => u.own).length === 12 && v0.clock.endsWith('06:00'), `the contract starts paused at ${v0.clock} with the 12 platoons`);
-  await page.screenshot({ path: OUT + 'alpha_02_start.png' });
+  await page.screenshot({ path: OUT + PREFIX + '02_start.png' });
 
   // Select the first tank platoon with the mouse, then right-click 6 hexes east.
   const tank = await unitPos(page, 1);
@@ -85,7 +97,7 @@ try {
   const ordered = (await view(page)).units.find((u: any) => u.id === tank.id);
   check(ordered.order_in > 0, `right-click sends the order; it arrives in ${ordered.order_in} min`);
   await settle(page);
-  await page.screenshot({ path: OUT + 'alpha_03_order.png' });
+  await page.screenshot({ path: OUT + PREFIX + '03_order.png' });
 
   // The clock in the page: 30 game minutes a second.
   const tStart = (await view(page)).time;
@@ -100,7 +112,7 @@ try {
   const moved = v1.units.find((u: any) => u.id === tank.id);
   check(moved.col !== tank.x && (moved.moving || moved.col > ordered.col), `${tank.name} under way or arrived (hex ${moved.col},${moved.row})`);
   await settle(page);
-  await page.screenshot({ path: OUT + 'alpha_04_moving.png' });
+  await page.screenshot({ path: OUT + PREFIX + '04_moving.png' });
 
   // Fast-forward the simulation to the end of the contract, then let the clock tick once.
   const end = await page.evaluate(async () => {
@@ -115,13 +127,13 @@ try {
   check(!!outcome.text, `contract ended ${end}: ${outcome.title}: ${outcome.text}`);
   await sleep(300);
   check(await page.evaluate(() => (window as any).murks.speed) === 0, 'the clock stops at the end');
-  await page.screenshot({ path: OUT + 'alpha_05_outcome.png' });
+  await page.screenshot({ path: OUT + PREFIX + '05_outcome.png' });
   await page.close();
 
   // ---- phone with touch ----
   const phone = await open({ width: 390, height: 844, isMobile: true, hasTouch: true });
   await phone.waitForFunction(() => !(document.getElementById('start') as HTMLButtonElement).disabled, { timeout: 60000 });
-  await phone.screenshot({ path: OUT + 'alpha_06_phone_title.png' });
+  await phone.screenshot({ path: OUT + PREFIX + '06_phone_title.png' });
   await phone.tap('#start');
   await phone.waitForFunction(() => document.getElementById('overlay')!.classList.contains('hidden'), { timeout: 20000 });
   await settle(phone);
@@ -141,11 +153,11 @@ try {
   check(pu.order_in > 0, `press and hold sends the order (arrives in ${pu.order_in} min; reports: ${reports})`);
   check(await phone.evaluate(() => (window as any).murks.selected) === ptank.id, 'the unit stays selected after the order');
   await settle(phone);
-  await phone.screenshot({ path: OUT + 'alpha_07_phone_order.png' });
+  await phone.screenshot({ path: OUT + PREFIX + '07_phone_order.png' });
   await phone.tap('#btn-units');
   await sleep(300);
   check(await phone.evaluate(() => document.getElementById('units')!.classList.contains('open')), 'the Units button opens the unit list');
-  await phone.screenshot({ path: OUT + 'alpha_08_phone_units.png' });
+  await phone.screenshot({ path: OUT + PREFIX + '08_phone_units.png' });
 } catch (e) {
   console.error(e);
   failures++;

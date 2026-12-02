@@ -7,6 +7,7 @@
     "wasm": "bash ../core/wasm/build.sh",
     "build": "vite build --config client/vite.config.ts",
     "build:alpha": "vite build --config client/vite.config.ts --mode alpha",
+    "build:site": "vite build --config client/vite.config.ts --mode site",
     "start": "tsx server/src/main.ts",
     "dev": "vite --config client/vite.config.ts",
     "typecheck": "tsc --noEmit -p .",

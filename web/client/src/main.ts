@@ -21,7 +21,8 @@ import { startLocal } from './local.ts';
 import { loadServerMap, type LoadedMap } from './mapdata.ts';
 import { MapRenderer } from './render.ts';
 
-const LOCAL = import.meta.env.MODE === 'alpha';
+const SITE = import.meta.env.MODE === 'site'; // the alpha on spiralnet.io
+const LOCAL = import.meta.env.MODE === 'alpha' || SITE;
 const VERSION = 'alpha 0.1';
 const WEATHER = ['clear', 'overcast', 'rain', 'fog', 'snow', 'mist'];
 const TERRAIN = ['water', 'open', 'fields', 'forest', 'wetland', 'town', 'farmland with hedges'];
@@ -83,6 +84,7 @@ async function startAlpha(): Promise<void> {
   $('briefing').classList.remove('hidden');
   for (const el of document.querySelectorAll<HTMLElement>('.touch')) el.classList.toggle('hidden', !touchScreen);
   setConn(true, VERSION);
+  $('home-link').classList.toggle('hidden', !SITE);
   const loading = $('loading');
   const start = $<HTMLButtonElement>('start');
   try {
