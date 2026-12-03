@@ -93,6 +93,27 @@ export class Room {
       case 'follow': return this.orderFollow(p, msg.unit, msg.target);
       case 'cmd': return this.command(p, msg.units, msg.kind, msg.arg ?? 0);
       case 'info': return this.info(p, msg.unit);
+      case 'company': return this.raw(p, 'company', this.sim.companyText(this.side(p)));
+      case 'influence': return this.raw(p, 'influence', this.sim.influenceText(this.side(p)));
+      case 'firestate': return this.raw(p, 'firestate', this.sim.fireStateText(this.side(p)));
+      case 'ccmd': {
+        if (p.seat < 0) return;
+        const r = this.sim.companyCmd(this.side(p), msg.kind | 0, msg.a | 0, (msg.b ?? 0) | 0);
+        this.viewDirty = true;
+        return this.send(p, { t: 'ccmd', kind: msg.kind | 0, a: msg.a | 0, b: (msg.b ?? 0) | 0, result: r.result, why: r.result === -2 ? 'Not yours.' : r.why });
+      }
+      case 'fire': {
+        if (p.seat < 0) return;
+        const r = this.sim.fire(this.side(p), msg.kind | 0, msg.a | 0, (msg.col ?? 0) | 0, (msg.row ?? 0) | 0);
+        this.viewDirty = true;
+        return this.send(p, { t: 'fire', kind: msg.kind | 0, a: msg.a | 0, result: r.result, why: r.result === -2 ? 'Not yours.' : r.why });
+      }
+      case 'fireplan': {
+        if (p.seat < 0 || !Array.isArray(msg.targets)) return;
+        const targets = msg.targets.slice(0, 16).map((t) => [t[0] | 0, t[1] | 0] as [number, number]);
+        const r = this.sim.firePlan(this.side(p), String(msg.name ?? 'Plan'), msg.pool | 0, targets, msg.cycles | 0, Number(msg.at) || -1);
+        return this.send(p, { t: 'fireplan', result: r.result, why: r.result === -2 ? 'Not yours.' : r.why });
+      }
       case 'speed':
         if (p.seat < 0) return this.send(p, { t: 'error', text: 'Take a seat first.' });
         return this.setSpeed(msg.index, p.name);
@@ -153,6 +174,15 @@ export class Room {
     }
     this.send(p, { t: 'cmd', kind, arg, count, lo: count ? lo : -1, hi: count ? hi : -1, failed });
     this.viewDirty = true;
+  }
+
+  private side(p: Player): number {
+    return p.seat >= 0 ? SEAT_SIDES[p.seat] : -1;
+  }
+
+  // An answer that is already JSON (company, influence, fire state), wrapped without parsing.
+  private raw(p: Player, t: string, json: string): void {
+    if (p.seat >= 0 && p.link.isOpen()) p.link.send(`{"t":"${t}","data":${json}}`);
   }
 
   private info(p: Player, unit: number): void {

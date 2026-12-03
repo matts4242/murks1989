@@ -23,6 +23,12 @@ interface Exports {
   mk_order_follow(side: number, unit: number, target: number): number;
   mk_command(side: number, unit: number, kind: number, arg: number): number;
   mk_unit_info(side: number, unit: number): number;
+  mk_company(side: number): number;
+  mk_company_cmd(side: number, kind: number, a: number, b: number): number;
+  mk_influence(side: number): number;
+  mk_fire(side: number, kind: number, a: number, col: number, row: number): number;
+  mk_fire_plan(side: number, name: number, pool: number, hexes: number, n: number, cycles: number, at: number): number;
+  mk_fire_state(side: number): number;
   mk_map_info(): number;
   mk_hexes(): number;
   mk_hex_count(): number;
@@ -148,6 +154,40 @@ export class MurksSim {
   }
   unitInfoText(side: number, unit: number): string {
     return this.text(this.x.mk_unit_info(side, unit));
+  }
+  // The company (MRK-55): stores, places, routes as JSON text; its orders; the influence mask.
+  companyText(side: number): string {
+    return this.text(this.x.mk_company(side));
+  }
+  companyCmd(side: number, kind: number, a: number, b = 0): { result: number; why: string } {
+    const result = this.x.mk_company_cmd(side, kind, a | 0, b | 0);
+    return { result, why: result === -1 ? this.text(this.x.mk_text_len()) : '' };
+  }
+  influenceText(side: number): string {
+    return this.text(this.x.mk_influence(side));
+  }
+  // Fire support (MRK-54).
+  fire(side: number, kind: number, a: number, col = 0, row = 0): { result: number; why: string } {
+    const result = this.x.mk_fire(side, kind, a | 0, col | 0, row | 0);
+    return { result, why: result === -1 ? this.text(this.x.mk_text_len()) : '' };
+  }
+  firePlan(side: number, name: string, pool: number, targets: [number, number][], cycles: number, at: number): { result: number; why: string } {
+    const nameBytes = new TextEncoder().encode(name.slice(0, 40) + '\0');
+    const hexes = new Int32Array(targets.flat().slice(0, 32));
+    const np = this.x.mk_alloc(nameBytes.length);
+    const hp = this.x.mk_alloc(Math.max(4, hexes.byteLength));
+    try {
+      new Uint8Array(this.x.memory.buffer, np, nameBytes.length).set(nameBytes);
+      new Uint8Array(this.x.memory.buffer, hp, hexes.byteLength).set(new Uint8Array(hexes.buffer));
+      const result = this.x.mk_fire_plan(side, np, pool | 0, hp, Math.min(16, targets.length), cycles | 0, at);
+      return { result, why: result === -1 ? this.text(this.x.mk_text_len()) : '' };
+    } finally {
+      this.x.mk_free(np);
+      this.x.mk_free(hp);
+    }
+  }
+  fireStateText(side: number): string {
+    return this.text(this.x.mk_fire_state(side));
   }
   mapInfo(): MapInfo {
     return JSON.parse(this.text(this.x.mk_map_info()));

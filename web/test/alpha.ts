@@ -86,6 +86,11 @@ try {
   const v0 = await view(page);
   check(v0.units.filter((u: any) => u.own).length === 12 && v0.clock.endsWith('06:00'), `the contract starts paused at ${v0.clock} with the 12 platoons`);
   await page.screenshot({ path: OUT + PREFIX + '02_start.png' });
+  await page.click('#btn-company');
+  await page.waitForFunction(() => /Cash/.test(document.getElementById('company-body')!.textContent ?? ''), { timeout: 8000 });
+  check(true, 'desktop: Company opens the company panel with the stores');
+  await page.screenshot({ path: OUT + PREFIX + '02b_company.png' });
+  await page.click('#company-close');
 
   // Select the first tank platoon with the mouse, then right-click 6 hexes east.
   const tank = await unitPos(page, 1);
@@ -259,6 +264,106 @@ try {
   await settle(land);
   await land.screenshot({ path: OUT + PREFIX + '13_landscape.png' });
 
+  await land.close();
+
+  // ---- the company and fire support on a phone (MRK-55, MRK-54) ----
+  const cp = await open({ width: 390, height: 844, isMobile: true, hasTouch: true });
+  await cp.waitForFunction(() => !(document.getElementById('start') as HTMLButtonElement).disabled, { timeout: 60000 });
+  await cp.tap('#start');
+  await cp.waitForFunction(() => document.getElementById('overlay')!.classList.contains('hidden'), { timeout: 20000 });
+  await settle(cp);
+  await cp.tap('#m-dock [data-act=company]');
+  await cp.waitForFunction(() => /Cash/.test(document.getElementById('m-sheet-body')!.textContent ?? ''), { timeout: 8000 });
+  const books = await cp.evaluate(() => ({ text: document.getElementById('m-sheet-body')!.textContent!, own: document.querySelectorAll('#m-sheet .c-place.o0').length, others: document.querySelectorAll('#m-sheet .c-place:not(.o0)').length }));
+  check(/Diesel/.test(books.text) && /Seat of the company/.test(books.text) && books.own >= 1 && books.others > 5, `Company shows the stores, the seat and ${books.own} own / ${books.others} other places`);
+  await cp.screenshot({ path: OUT + PREFIX + '18_phone_company.png' });
+  await cp.tap('#m-sheet .c-place.o0');
+  await cp.waitForFunction(() => !!document.querySelector('#m-sheet [data-ccmd="1"]'), { timeout: 5000 });
+  const home = await cp.evaluate(() => document.getElementById('m-sheet-title')!.textContent);
+  await cp.tap('#m-sheet [data-ccmd="1"][data-b="1"]');
+  await cp.waitForFunction(() => /Militia training in/.test([...document.querySelectorAll('.m-toast')].map((t) => t.textContent).join('|')), { timeout: 5000 });
+  check(true, `${home}: militia training started from its page`);
+  await cp.waitForFunction(() => !!document.querySelector('#m-sheet [data-ccmd="1"][data-b="0"]'), { timeout: 8000 });
+  await cp.tap('#m-sheet [data-ccmd="3"][data-b="0"]');
+  await cp.waitForFunction(() => /Food levied|Food:|Requisition|levied/.test([...document.querySelectorAll('.m-toast')].map((t) => t.textContent).join('|')), { timeout: 5000 });
+  const levy = await cp.evaluate(() => document.querySelector('.m-toast')!.textContent);
+  check(/Food levied in/.test(levy ?? ''), `requisition of food: ${levy}`);
+  await sleep(500);
+  await cp.screenshot({ path: OUT + PREFIX + '19_phone_place.png' });
+  await cp.tap('#m-sheet [data-act=route-from]');
+  await cp.waitForFunction(() => !!document.querySelector('#m-card [data-act=to-trains]'), { timeout: 5000 });
+  check(await cp.evaluate(() => document.getElementById('m-sheet')!.classList.contains('hidden')), 'a new supply route is picked on the map, with the card guiding');
+  await cp.tap('#m-card [data-act=to-trains]');
+  await cp.waitForFunction(() => ((window as any).murks.company?.routes ?? []).length > 0, { timeout: 8000 });
+  const route = await cp.evaluate(() => (window as any).murks.company.routes[0]);
+  check(route.dest === -1, `supply route ${route.source_name} → ${route.dest_name}: ${route.state}`);
+  // A place tapped on open map shows on the card.
+  const other = await cp.evaluate(() => {
+    const m = (window as any).murks;
+    const own = m.view.units.filter((u: any) => u.own);
+    const p = m.company.places.find((p: any) => !p.own && own.every((u: any) => Math.abs(u.col - p.col) + Math.abs(u.row - p.row) > 3));
+    m.renderer.centerOn(p.col, p.row);
+    m.dirty = true;
+    const x = 500 * (p.col + 0.5 * (p.row & 1)) + 250, y = (500 / Math.sqrt(3)) * (1.5 * p.row + 1);
+    return { name: p.name, x: m.renderer.toScreenX(x), y: m.renderer.toScreenY(y) };
+  });
+  await settle(cp);
+  await cp.touchscreen.tap(Math.round(other.x), Math.round(other.y));
+  await cp.waitForFunction(() => !!document.querySelector('#m-card [data-place]'), { timeout: 5000 });
+  check(await cp.evaluate((n) => document.getElementById('m-card')!.textContent!.includes(n), other.name), `tapping ${other.name} on the map shows it on the card`);
+  await cp.screenshot({ path: OUT + PREFIX + '20_phone_place_card.png' });
+  await cp.tap('#m-card [data-act=deselect]');
+  // Fire support: the recon calls for fire, the guns fire blind.
+  await cp.evaluate(() => { const m = (window as any).murks; const u = m.view.units.find((u: any) => u.own && u.type === 4); m.renderer.centerOn(u.col, u.row - 3); m.dirty = true; });
+  await settle(cp);
+  const recon = await unitPos(cp, 4);
+  await cp.touchscreen.tap(Math.round(recon.x), Math.round(recon.y));
+  await sleep(250);
+  await cp.touchscreen.tap(Math.round(recon.x), Math.round(recon.y - 90));
+  await cp.waitForFunction(() => !!document.querySelector('#m-card [data-act=call-fire]'), { timeout: 5000 });
+  check(true, `with ${recon.name} selected, the move card offers Call for fire`);
+  await cp.tap('#m-card [data-act=call-fire]');
+  await cp.waitForFunction(() => /Call for fire/.test([...document.querySelectorAll('.m-toast')].map((t) => t.textContent).join('|')), { timeout: 5000 });
+  const callText = await cp.evaluate(() => [...document.querySelectorAll('.m-toast')].map((t) => t.textContent).find((t) => /Call for fire/.test(t ?? '')));
+  check(true, `the call for fire is answered: ${callText}`);
+  await cp.tap('#m-card [data-act=deselect]');
+  await cp.evaluate(() => { const m = (window as any).murks; const u = m.view.units.find((u: any) => u.own && u.type === 5); m.renderer.centerOn(u.col, u.row - 4); m.dirty = true; });
+  await settle(cp);
+  const guns = await unitPos(cp, 5);
+  await cp.touchscreen.tap(Math.round(guns.x), Math.round(guns.y));
+  await sleep(250);
+  if (!(await cp.evaluate((id) => (window as any).murks.selected === id, guns.id))) {
+    await cp.tap('#m-card [data-act=platoon]').catch(() => undefined);
+  }
+  await cp.touchscreen.tap(Math.round(guns.x + 40), Math.round(guns.y - 260));
+  await cp.waitForFunction(() => !!document.querySelector('#m-card [data-act=blind-fire]'), { timeout: 5000 });
+  await cp.tap('#m-card [data-act=blind-fire]');
+  await cp.waitForFunction(() => ((window as any).murks.fire?.requests ?? []).some((r: any) => r.blind), { timeout: 8000 });
+  const req = await cp.evaluate(() => (window as any).murks.fire.requests.find((r: any) => r.blind));
+  check(!!req, `${guns.name} fires blind on ${req.place}: ${req.state}`);
+  await cp.tap('#m-card [data-act=deselect]').catch(() => undefined);
+  await cp.tap('#m-dock [data-act=fire]');
+  await cp.waitForFunction(() => !!document.querySelector('#m-sheet [data-fire="3"]'), { timeout: 5000 });
+  await settle(cp);
+  await cp.screenshot({ path: OUT + PREFIX + '21_phone_fire.png' });
+  // A fire plan with two targets.
+  await cp.tap('#m-sheet [data-act=new-plan]');
+  await cp.waitForFunction(() => (window as any).murks.pick?.kind === 'plan', { timeout: 5000 });
+  await cp.evaluate(() => document.getElementById('m-toasts')!.replaceChildren()); // keep the toasts out of the way
+  await cp.touchscreen.tap(120, 290);
+  await sleep(400);
+  await cp.touchscreen.tap(270, 320);
+  await sleep(150);
+  await cp.tap('#m-card [data-cycles="3"]');
+  check(await cp.evaluate(() => { const p = (window as any).murks.pick; return p.targets.length === 2 && p.cycles === 3; }), 'two targets laid on the map, 3 cycles each');
+  await settle(cp);
+  await cp.screenshot({ path: OUT + PREFIX + '22_phone_fire_plan.png' });
+  await cp.tap('#m-card [data-act=plan-save]');
+  await cp.waitForFunction(() => ((window as any).murks.fire?.plans ?? []).length > 0, { timeout: 8000 });
+  const plan = await cp.evaluate(() => (window as any).murks.fire.plans[0]);
+  check(plan.targets.length === 4 && plan.cycles === 3, `${plan.name} saved: ${plan.targets.length / 2} targets, pool ${plan.pool}, ${plan.at < 0 ? 'on call' : 'timed'}`);
+  await cp.close();
+
   // ---- saves (MRK-53): play, reload, Continue; and the sphere of influence ----
   const ctx = await browser.createBrowserContext();
   const sp = await ctx.newPage();
@@ -288,7 +393,10 @@ try {
   await sp.waitForFunction(() => (window as any).murks.view?.objective !== undefined, { timeout: 60000 });
   const inf = await sp.evaluate(() => { const v = (window as any).murks.view; return { scenario: v.scenario, own: v.units.filter((u: any) => u.own).length, km2: v.objective.influence_km2, chip: !document.getElementById('m-score')!.classList.contains('hidden') }; });
   check(inf.scenario === 2 && inf.own >= 4 && inf.km2 > 0 && inf.chip, `sphere of influence: ${inf.own} units, ${Math.round(inf.km2)} km\u00b2 under influence, score shown`);
+  await sp.waitForFunction(() => !!(window as any).murks.influence, { timeout: 15000 });
   await settle(sp);
+  await sp.screenshot({ path: OUT + PREFIX + '23_influence_map.png' });
+  check(true, 'the sphere of influence is shaded on the map');
   await sp.tap('#m-dock [data-act=menu]');
   await sleep(400);
   await sp.screenshot({ path: OUT + PREFIX + '17_influence_menu.png' });

@@ -148,6 +148,38 @@ try {
   const binfo = (await b.waitFor((m) => m.t === 'info')) as { info: { own: boolean; name?: string; equipment?: string } };
   check(!binfo.info.own && binfo.info.name === undefined && binfo.info.equipment === undefined, 'the opposing force gets no details of the company');
 
+  // The company and fire support (MRK-55, MRK-54).
+  a.send({ t: 'company' });
+  const comp = (await a.waitFor((m) => m.t === 'company')) as { data: { stores?: { cash: number }; places?: { id: number; own: boolean; name: string }[] } };
+  const home = comp.data.places?.find((p) => p.own);
+  check(!!comp.data.stores && !!home, `the company sees its stores (${comp.data.stores?.cash} cash) and ${comp.data.places?.length} places, ${home?.name} its own`);
+  b.send({ t: 'company' });
+  const bcomp = (await b.waitFor((m) => m.t === 'company')) as { data: { stores?: unknown } };
+  check(!bcomp.data.stores, 'the opposing force gets nothing of the company');
+  b.send({ t: 'ccmd', kind: 3, a: home!.id, b: 0 });
+  const blevy = (await b.waitFor((m) => m.t === 'ccmd')) as { result: number };
+  check(blevy.result < 0, "the opposing force cannot levy in the company's town");
+  a.send({ t: 'ccmd', kind: 1, a: home!.id, b: 1 });
+  const train = (await a.waitFor((m) => m.t === 'ccmd')) as { result: number; why: string };
+  check(train.result === 0, `militia training started in ${home!.name}`);
+  a.send({ t: 'firestate' });
+  const fs = (await a.waitFor((m) => m.t === 'firestate')) as { data: { guns: { id: number; name: string }[] } };
+  const gun = fs.data.guns[0];
+  check(!!gun, `the company's guns: ${fs.data.guns.map((g) => g.name).join(', ')}`);
+  const gv = (await a.currentView()).units.find((u) => u.id === gun.id)!;
+  b.send({ t: 'fire', kind: 2, a: gun.id, col: gv.col + 10, row: gv.row });
+  const bfire = (await b.waitFor((m) => m.t === 'fire')) as { result: number };
+  check(bfire.result === -2, "the opposing force cannot fire the company's guns");
+  a.send({ t: 'fire', kind: 2, a: gun.id, col: gv.col + 10, row: gv.row });
+  const fire = (await a.waitFor((m) => m.t === 'fire')) as { result: number; why: string };
+  check(fire.result > 0, `blind fire ordered (request ${fire.result}${fire.why ? ', ' + fire.why : ''})`);
+  a.send({ t: 'firestate' });
+  const fs2 = (await a.waitFor((m) => m.t === 'firestate')) as { data: { requests: { id: number; state: string }[] } };
+  check(fs2.data.requests.some((r) => r.id === fire.result), `the request is listed: ${fs2.data.requests[0]?.state}`);
+  a.send({ t: 'fire', kind: 3, a: fire.result });
+  const cancel = (await a.waitFor((m) => m.t === 'fire')) as { result: number };
+  check(cancel.result === 0, 'and cancelled');
+
   // The real-time clock: 5 game minutes per real second.
   const before = (await a.currentView()).time;
   a.send({ t: 'speed', index: 2 });

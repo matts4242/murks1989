@@ -7,9 +7,10 @@ import type { Hex } from '../../shared/hex.ts';
 import { MoveMode } from '../../shared/murks.ts';
 import { CONTACT_CAP, MODE_NAMES, ORDER_NAMES, SEAT_NAMES, SPEEDS, UNIT_TYPE_NAMES, type UnitView } from '../../shared/protocol.ts';
 import {
-  escapeHtml, nearestTown, ordersModel, requestInfo, selectUnit, selectionIds, send, sendCmd, sendFollow, sendHold, sendMove,
-  state, teamOf, unitById, type Report,
+  escapeHtml, nearestTown, ordersModel, pickTap, placeAt, placeById, requestInfo, selectUnit, selectedGun, selectionIds, send,
+  sendCmd, sendFollow, sendHold, sendMove, spotter, state, teamOf, unitById, type Report,
 } from './app.ts';
+import { companyButton, companyHtml, fireHtml, pickHtml, placeHtml, type CompanyHooks } from './company.ts';
 import { detailsHtml, ordersHtml } from './details.ts';
 import type { Ui } from './ui.ts';
 
@@ -30,6 +31,10 @@ export function desktopUi(): Ui {
   let lastAsk = 0;
   let detailsOpen = false;
   let lastDetail = '';
+  // The company/fire panel: what it shows ('' closed), and the place on its place page.
+  let panel: '' | 'company' | 'place' | 'fire' = '';
+  let placeId = -1;
+  let lastPanel = '';
   const askInfo = (now = false) => {
     const t = performance.now();
     if (!now && t - lastAsk < 2000) return;
@@ -110,11 +115,71 @@ export function desktopUi(): Ui {
       </table>
       <div class="hint">${u.militia ? 'Militia hold their town and take no orders.' : 'Right-click to move: Shift careful, Ctrl assault, Alt road march. Right-click one of your units to follow it in formation. H holds.'}</div>
       ${u.militia || !m ? '' : `<div class="o-h">Orders${state.team ? ' for the team' : ''}</div>${ordersHtml(m)}`}
+      ${u.militia ? '' : `<div class="o-h">Fire support</div><div class="o-grid">${selectedGun()
+        ? '<button class="o-btn" data-act="pick-blind"><b>Fire blind…</b><small>then click the target</small></button>'
+        : spotter() ? '<button class="o-btn" data-act="pick-call"><b>Call for fire…</b><small>then click what it sees</small></button>' : ''}</div>`}
       ${info ? `<details${detailsOpen ? ' open' : ''}><summary>More details</summary>${detailsHtml(info)}</details>` : ''}`;
     if (html === lastDetail) return; // unchanged: keep the buttons under the mouse
     lastDetail = html;
     el.innerHTML = html;
     el.querySelector('details')?.addEventListener('toggle', (e) => { detailsOpen = (e.target as HTMLDetailsElement).open; });
+  };
+
+  // ---- the company and fire support panel --------------------------------------------------
+
+  const hooks: CompanyHooks = {
+    openPlace(id) {
+      placeId = id;
+      openPanel('place');
+    },
+    close() {
+      showPanel();
+    },
+    show(col, row) {
+      state.renderer?.centerOn(col, row);
+      state.dirty = true;
+    },
+    render() {
+      showPanel();
+      state.dirty = true;
+    },
+  };
+
+  const openPanel = (which: typeof panel) => {
+    panel = which;
+    lastPanel = '';
+    state.companyOpen = !!which;
+    if (which === 'company' || which === 'place') send({ t: 'company' });
+    if (which === 'fire') send({ t: 'firestate' });
+    showPanel();
+  };
+
+  const showPanel = () => {
+    const el = $('company');
+    const open = !!panel || !!state.pick;
+    el.classList.toggle('hidden', !open);
+    document.body.classList.toggle('picking', !!state.pick);
+    $('btn-company').classList.toggle('on', panel === 'company' || panel === 'place');
+    $('btn-fire').classList.toggle('on', panel === 'fire');
+    if (!open) return;
+    let title = '', html = '';
+    if (state.pick) {
+      title = state.pick.kind === 'route' ? 'New supply route' : state.pick.kind === 'plan' ? 'New fire plan' : 'Fire support';
+      html = pickHtml().replace('Tap the map', 'Click the map').replace(/Tap /g, 'Click ').replace(/tap /g, 'click ');
+    } else if (panel === 'company') {
+      title = 'The company';
+      html = companyHtml().replace('Tap a place on the map', 'Click a place on the map');
+    } else if (panel === 'place') {
+      title = placeById(placeId)?.name ?? 'Place';
+      html = `<button class="back" data-act="to-company">← The company</button>${placeHtml(placeId)}`;
+    } else {
+      title = 'Fire support';
+      html = fireHtml().replace('tap the map', 'right-click the map').replace('Select a platoon, right-click the map, then <b>Call for fire</b>', 'Select a platoon, then <b>Call for fire</b> in its panel and click the target');
+    }
+    $('company-title').textContent = title;
+    if (html === lastPanel) return;
+    lastPanel = html;
+    $('company-body').innerHTML = html;
   };
 
   const showSpeedButtons = () => {
@@ -141,8 +206,25 @@ export function desktopUi(): Ui {
           setTimeout(() => askInfo(true), 150);
         } else if (b.dataset.act === 'hold') {
           sendHold();
+        } else if (b.dataset.act === 'pick-call' || b.dataset.act === 'pick-blind') {
+          state.pick = { kind: 'fire', blind: b.dataset.act === 'pick-blind' };
+          showPanel();
         }
       });
+      $('company-body').addEventListener('click', (e) => {
+        const b = (e.target as HTMLElement).closest('button');
+        if (!b) return;
+        if (b.dataset.act === 'to-company') return openPanel('company');
+        if (companyButton(b, hooks)) showPanel();
+      });
+      $('company-close').onclick = () => {
+        state.pick = null;
+        openPanel('');
+        state.dirty = true;
+      };
+      $('btn-company').onclick = () => openPanel(panel === 'company' || panel === 'place' ? '' : 'company');
+      $('btn-fire').onclick = () => openPanel(panel === 'fire' ? '' : 'fire');
+      if (state.seat !== 0) $('btn-company').classList.add('hidden');
       for (const id of ['bar', 'units', 'detail', 'reports', 'status']) $(id).classList.remove('hidden');
       $('side-name').textContent = SEAT_NAMES[state.seat];
       if (state.seat !== 0) $('reports').querySelector('h2')!.textContent = 'Messages';
@@ -160,9 +242,13 @@ export function desktopUi(): Ui {
       askInfo(true);
       showUnits();
       showDetail();
+      showPanel();
     },
     onInfo() {
       showDetail();
+    },
+    onCompany() {
+      if (panel) showPanel();
     },
     report(e: Report) {
       const list = $('report-list');
@@ -175,7 +261,27 @@ export function desktopUi(): Ui {
     },
     tap(sx, sy) {
       const r = state.renderer!;
+      if (state.pick) {
+        const h = r.hexAt(sx, sy);
+        const p = state.pick;
+        const place = h ? placeAt(h) : undefined;
+        if (h && p.kind === 'route' && (!place || !place.own)) {
+          ui.report({ text: !place ? 'Not a place: click a town, a farm or a depot.' : `${place.name} is not yours.`, notice: true });
+        } else if (h) {
+          pickTap(h);
+        }
+        showPanel();
+        state.dirty = true;
+        return;
+      }
       const u = r.unitAt(state.view?.units ?? [], sx, sy);
+      // A click on a place, with nothing selected before and no unit there, opens its page.
+      const h = !u && state.selected < 0 ? r.hexAt(sx, sy) : null;
+      const place = h ? placeAt(h) : undefined;
+      if (place) {
+        placeId = place.id;
+        openPanel('place');
+      }
       selectUnit(u ? u.id : -1, !u?.leader);
       if (u && !u.own) state.inspect = u.id;
       ui.onSelection();

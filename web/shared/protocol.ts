@@ -147,6 +147,41 @@ export interface UnitInfo {
   engineer?: boolean; build_name?: string; build_left?: number; build_why?: string;
 }
 
+// ---- the company (MRK-55) ----
+export interface Levy { kind: number; name: string; hours: number; possible: boolean; amount: number; loyalty_cost: number }
+export interface Place {
+  id: number; name: string; kind: number; kind_name: string; col: number; row: number; radius: number; population: number;
+  owner: number; own: boolean; built: boolean; militia?: number; militia_max: number; present: number; fighting: boolean;
+  contested_min?: number; loyalty?: number; diesel_l?: number; ammo_t?: number; food_kg?: number; cash?: number; manpower?: number;
+  cash_day?: number; food_day?: number; training?: boolean; training_progress?: number; can_train?: boolean; train_days?: number;
+  engineer_squads?: number; engineer_hours?: number; can_train_engineers?: boolean; engineers_in?: number;
+  can_levy?: boolean; levies?: Levy[]; trains_here?: boolean;
+  seat?: { stage: number; name: string; next: { text: string; done: boolean }[]; cp_here: boolean };
+}
+export interface Route {
+  id: number; active: boolean; suspended: boolean; source: number; dest: number; source_name: string; dest_name: string;
+  src_col: number; src_row: number; dst_col: number; dst_row: number; km: number; trips: number;
+  delivered_l: number; delivered_t: number; delivered_kg: number;
+  convoy?: number; convoy_name?: string; state: string; trucks?: number; cargo_t?: number; capacity_t?: number; under_fire?: boolean; t_day?: number;
+}
+export interface Stores {
+  cash: number; wage_day: number; days_cash: number; diesel_l: number; days_diesel: number; ammo_t: number; days_ammo: number;
+  food_kg: number; days_food: number; personnel: number; replacements: number; trucks: number; trains: string; trains_col?: number; trains_row?: number;
+}
+export interface CompanyData { stores?: Stores; places?: Place[]; routes?: Route[] }
+export interface InfluenceData { time?: number; col?: number; row?: number; w?: number; h?: number; mask?: string }
+export const CCMD = { Training: 1, Engineers: 2, Levy: 3, Route: 4, CancelRoute: 5 } as const;
+export const PLACE_KINDS = ['Town', 'Farm', 'Fuel depot', 'Ammo dump', 'Field garage', 'Supply depot'];
+
+// ---- fire support (MRK-54) ----
+export interface FireRequest {
+  id: number; caller: number; caller_name: string; planned: boolean; pool: number; col: number; row: number; blind: boolean;
+  gun: number; gun_name: string; cycles_left: number; danger_close: boolean; place: string; age_min: number; target_name: string; state: string;
+}
+export interface FirePlan { id: number; name: string; pool: number; cycles: number; at: number; fired_at: number; targets: number[] }
+export interface FireState { requests: FireRequest[]; plans: FirePlan[]; guns: { id: number; name: string; pool: number; busy: boolean }[] }
+export const FIRE = { Call: 1, Blind: 2, Cancel: 3, Prioritise: 4, FirePlan: 5, DeletePlan: 6 } as const;
+
 // Browser -> server
 export type ClientMessage =
   | { t: 'join'; seat: number; name: string; version: number }
@@ -155,6 +190,12 @@ export type ClientMessage =
   | { t: 'follow'; unit: number; target: number }
   | { t: 'cmd'; units: number[]; kind: number; arg?: number }
   | { t: 'info'; unit: number }
+  | { t: 'company' }
+  | { t: 'ccmd'; kind: number; a: number; b?: number }
+  | { t: 'influence' }
+  | { t: 'fire'; kind: number; a: number; col?: number; row?: number }
+  | { t: 'fireplan'; name: string; pool: number; targets: [number, number][]; cycles: number; at: number }
+  | { t: 'firestate' }
   | { t: 'speed'; index: number };
 
 // Server -> browser
@@ -168,5 +209,11 @@ export type ServerMessage =
   | { t: 'order'; unit: number; delay: number; kind?: 'move' | 'hold' | 'follow'; target?: number; error?: string }
   | { t: 'cmd'; kind: number; arg: number; count: number; lo: number; hi: number; failed: { unit: number; why: string }[] }
   | { t: 'info'; unit: number; info: UnitInfo }
+  | { t: 'company'; data: CompanyData }
+  | { t: 'ccmd'; kind: number; a: number; b: number; result: number; why: string }
+  | { t: 'influence'; data: InfluenceData }
+  | { t: 'fire'; kind: number; a: number; result: number; why: string }
+  | { t: 'fireplan'; result: number; why: string }
+  | { t: 'firestate'; data: FireState }
   | { t: 'notice'; text: string }
   | { t: 'error'; text: string };

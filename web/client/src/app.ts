@@ -4,7 +4,11 @@
 
 import { hexCenterX, hexCenterY, type Hex } from '../../shared/hex.ts';
 import { MoveMode } from '../../shared/murks.ts';
-import { CMD, type ClientMessage, type GameEvent, type SeatInfo, type TeamView, type UnitInfo, type UnitView, type View } from '../../shared/protocol.ts';
+import {
+  CMD, type ClientMessage, type CompanyData, type FireState, type GameEvent, type Place, type SeatInfo, type TeamView,
+  type UnitInfo, type UnitView, type View,
+} from '../../shared/protocol.ts';
+import { hexDistance } from '../../shared/hex.ts';
 import type { LoadedMap } from './mapdata.ts';
 import type { MapRenderer } from './render.ts';
 
@@ -37,7 +41,20 @@ export const state = {
   outcomeShown: false,
   game: null as unknown,  // the alpha's local game (tests)
   info: new Map<number, UnitInfo>(), // unit details as last asked for (MRK-52)
+  company: null as CompanyData | null, // stores, places, supply routes (MRK-55)
+  fire: null as FireState | null,      // fire requests, plans, guns (MRK-54)
+  influence: null as { col: number; row: number; w: number; h: number; mask: Uint8Array } | null,
+  layers: { influence: true },
+  // A map pick under way: a supply route (source, then destination), a fire plan's targets,
+  // or (desktop) the next click calls for fire / fires blind.
+  pick: null as Pick | null,
+  companyOpen: false,                  // a company or fire sheet/panel is open: refresh faster
 };
+
+export type Pick =
+  | { kind: 'route'; source: number }
+  | { kind: 'plan'; targets: [number, number][]; pool: number; cycles: number; at: number }
+  | { kind: 'fire'; blind: boolean };
 
 export function send(msg: ClientMessage): void {
   state.send(msg);
@@ -201,3 +218,100 @@ export function ordersModel(): OrdersModel | null {
 }
 
 export const ORDER_KINDS = CMD;
+
+// ---- the company and fire support (MRK-55, MRK-54) ----------------------------------------
+
+// The place a hex belongs to (within its radius), nearest first.
+export function placeAt(h: { col: number; row: number }): Place | undefined {
+  let best: Place | undefined, bd = Infinity;
+  for (const p of state.company?.places ?? []) {
+    const d = hexDistance(h, p);
+    if (d <= Math.max(1, p.radius) && d < bd) { best = p; bd = d; }
+  }
+  return best;
+}
+
+export function placeById(id: number): Place | undefined {
+  return state.company?.places?.find((p) => p.id === id);
+}
+
+// Who spots for a call for fire: the selected platoon itself (not its team's leader).
+export function spotter(): UnitView | undefined {
+  const u = unitById(state.selected);
+  return u && u.own && !u.militia ? u : undefined;
+}
+
+// The selection's guns, for blind fire: the selected unit if it is artillery.
+export function selectedGun(): UnitView | undefined {
+  const u = unitById(state.selected);
+  return u && u.own && (state.fire?.guns.some((g) => g.id === u.id) ?? u.type === 5) ? u : undefined;
+}
+
+export function callFire(col: number, row: number, blind: boolean): void {
+  const u = blind ? selectedGun() : spotter();
+  if (u) send({ t: 'fire', kind: blind ? 2 : 1, a: u.id, col, row });
+}
+
+// A tap on the map during a pick. Returns true when the tap was the pick's.
+export function pickTap(h: { col: number; row: number }): boolean {
+  const p = state.pick;
+  if (!p) return false;
+  if (p.kind === 'route') {
+    const place = placeAt(h);
+    if (p.source < 0) {
+      if (place && place.own) p.source = place.id;
+    } else if (place && place.id !== p.source) {
+      send({ t: 'ccmd', kind: 4, a: p.source, b: place.id });
+      state.pick = null;
+    }
+    return true;
+  }
+  if (p.kind === 'plan') {
+    const i = p.targets.findIndex((t) => hexDistance({ col: t[0], row: t[1] }, h) <= 1);
+    if (i >= 0) p.targets.splice(i, 1);
+    else if (p.targets.length < 8) p.targets.push([h.col, h.row]);
+    return true;
+  }
+  callFire(h.col, h.row, p.blind);
+  state.pick = null;
+  return true;
+}
+
+export function savePlan(): void {
+  const p = state.pick;
+  if (!p || p.kind !== 'plan' || !p.targets.length) return;
+  const n = (state.fire?.plans.length ?? 0) + 1;
+  const now = state.view?.time ?? 0;
+  send({ t: 'fireplan', name: `Plan ${String.fromCharCode(64 + ((n - 1) % 26) + 1)}`, pool: p.pool, targets: p.targets, cycles: p.cycles, at: p.at < 0 ? -1 : now + p.at });
+  state.pick = null;
+}
+
+// Keeps the company and fire support data fresh (more often while their sheet is open).
+let lastCompany = -1e9, lastFire = -1e9, lastInfluence = -1e9;
+export function poll(): void {
+  if (state.seat < 0 || !state.view) return;
+  const t = performance.now();
+  if (state.seat === 0 && t - lastCompany > (state.companyOpen || state.pick ? 2000 : 6000)) {
+    lastCompany = t;
+    send({ t: 'company' });
+  }
+  if (t - lastFire > (state.companyOpen ? 1500 : 4000)) {
+    lastFire = t;
+    send({ t: 'firestate' });
+  }
+  if (state.layers.influence && state.view.objective?.points !== undefined && t - lastInfluence > 5000) {
+    lastInfluence = t;
+    send({ t: 'influence' });
+  }
+}
+
+export function decodeInfluence(d: { col?: number; row?: number; w?: number; h?: number; mask?: string }): void {
+  if (!d.mask || !d.w || !d.h) {
+    state.influence = null;
+    return;
+  }
+  const bin = atob(d.mask);
+  const mask = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) mask[i] = bin.charCodeAt(i);
+  state.influence = { col: d.col ?? 0, row: d.row ?? 0, w: d.w, h: d.h, mask };
+}

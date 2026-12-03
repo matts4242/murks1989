@@ -9,16 +9,21 @@
 //
 // Orders: tap a unit (its team, if it moves with one; tap it again for the platoon alone), tap
 // the map, pick Move / Careful / Assault / Road march, Send. Tap another of your units instead
-// and the selection can follow it in formation.
+// and the selection can follow it in formation. The same card calls for fire on the place.
+//
+// The company (MRK-55) and fire support (MRK-54): Company and Fire in the dock open their
+// sheets; a place tapped on the map shows on the card and opens its page. A new supply route or
+// fire plan is picked on the map with the card guiding it.
 
 import type { Hex } from '../../shared/hex.ts';
 import { MoveMode } from '../../shared/murks.ts';
-import { CONTACT_CAP, SPEEDS, UNIT_TYPE_NAMES, type UnitView } from '../../shared/protocol.ts';
+import { CONTACT_CAP, PLACE_KINDS, SPEEDS, UNIT_TYPE_NAMES, type UnitView } from '../../shared/protocol.ts';
 import {
-  TEAM_COLOURS, bearing, clearSelection, escapeHtml, inFormation, nearestTown, orderUnit, ordersModel, requestInfo,
-  selectUnit, selectionIds, selectionName, send, sendCmd, sendFollow, sendHold, sendMove, state, teamOf, togglePause,
-  unitById, type Report,
+  TEAM_COLOURS, bearing, callFire, clearSelection, escapeHtml, inFormation, nearestTown, orderUnit, ordersModel, pickTap,
+  placeAt, placeById, requestInfo, selectUnit, selectedGun, selectionIds, selectionName, send, sendCmd, sendFollow, sendHold,
+  sendMove, spotter, state, teamOf, togglePause, unitById, type Report,
 } from './app.ts';
+import { companyButton, companyHtml, fireHtml, pickHtml, placeHtml, type CompanyHooks } from './company.ts';
 import { detailsHtml, ordersHtml } from './details.ts';
 import { unitState } from './desktop.ts';
 import { install } from './install.ts';
@@ -39,6 +44,8 @@ const ICONS = {
   reports: '<path d="M5 5h14M5 10h14M5 15h10M5 20h7" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/>',
   centre: '<circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5" stroke="currentColor" stroke-width="2"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
+  company: '<path d="M6 21V3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M7 4h11l-3 4 3 4H7z"/>',
+  fire: '<circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="1.8"/>',
 };
 const icon = (name: keyof typeof ICONS) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">${ICONS[name]}</svg>`;
 const TOAST_MS = 3800;
@@ -52,8 +59,9 @@ export interface MobileOptions {
 export function mobileUi(opts: MobileOptions): Ui {
   const reports: Report[] = [];
   let unread = 0;
-  let sheet: '' | 'units' | 'reports' | 'menu' | 'pick' | 'orders' | 'details' = '';
+  let sheet: '' | 'units' | 'reports' | 'menu' | 'pick' | 'orders' | 'details' | 'company' | 'place' | 'fire' = '';
   let detailId = -1;        // the unit the details sheet shows
+  let placeId = -1;         // the place the place sheet shows
   let lastInfoAsk = 0;
   let lastCard = '';
   let lastSheet = '';
@@ -92,6 +100,8 @@ export function mobileUi(opts: MobileOptions): Ui {
       <nav id="m-dock">
         <button data-act="units">${icon('units')}<span>Units</span></button>
         <button data-act="reports">${icon('reports')}<span>Reports</span><i id="m-badge" class="hidden"></i></button>
+        ${state.seat === 0 ? `<button data-act="company">${icon('company')}<span>Company</span></button>` : ''}
+        <button data-act="fire">${icon('fire')}<span>Fire</span></button>
         <button data-act="centre">${icon('centre')}<span>Centre</span></button>
         <button data-act="menu">${icon('menu')}<span>Menu</span></button>
       </nav>
@@ -158,12 +168,50 @@ export function mobileUi(opts: MobileOptions): Ui {
     return t ? `<i class="m-dot" style="background:${TEAM_COLOURS[t.color % 8]}"></i>` : '';
   };
 
+  // Fire on the place of a move waiting for Send: the selected platoon calls for fire (the guns
+  // of its pool fire on what it sees there), or the selected guns fire blind.
+  const fireRow = () => {
+    const gun = selectedGun();
+    const spot = gun ? undefined : spotter();
+    if (!gun && !spot) return '';
+    return `<div class="m-row">${spot ? `<button class="m-plain" data-act="call-fire">Call for fire here</button>` : ''}${gun ? `<button class="m-plain" data-act="blind-fire">Fire blind here</button>` : ''}</div>
+      <p class="m-hint">${spot ? `${escapeHtml(spot.name ?? '')} calls the guns of its fire support pool onto this place.` : `${escapeHtml(gun!.name ?? '')} fires on the place unobserved.`}</p>`;
+  };
+
+  const hooks: CompanyHooks = {
+    openPlace(id) {
+      placeId = id;
+      openSheet('place');
+    },
+    close() {
+      openSheet('');
+      clearSelection();
+      hexInfo = null;
+      changed();
+    },
+    show(col, row) {
+      state.renderer?.centerOn(col, row);
+      state.dirty = true;
+      openSheet('');
+      hexInfo = { col, row };
+      changed();
+      keepVisible(hexInfo);
+    },
+    render() {
+      renderCard();
+      if (sheet) renderSheet();
+      state.dirty = true;
+    },
+  };
+
   const renderCard = () => {
     const card = q('#m-card');
     const sel = unitById(state.selected);
     const ou = orderUnit();
     let html = '';
-    if (state.pending && ou) {
+    if (state.pick) {
+      html = pickHtml();
+    } else if (state.pending && ou) {
       const p = state.pending;
       const enemy = p.enemy !== undefined ? state.view?.units.find((u) => u.id === p.enemy) : undefined;
       const where = bearing(ou, p) + (enemy ? `, toward ${enemy.ghost ? 'the last sighting of an enemy' : escapeHtml(enemy.name ?? 'the enemy')}` : '');
@@ -171,7 +219,8 @@ export function mobileUi(opts: MobileOptions): Ui {
       html = `<div class="m-head">${teamDot(ou)}<b>Move ${escapeHtml(selectionName())}</b><span>${where}${town ? ` · ${escapeHtml(town)}` : ''}</span></div>
         <div class="m-chips" role="radiogroup">${MODES.map((m) => `<button role="radio" aria-checked="${m.mode === p.mode}" data-mode="${m.mode}" class="${m.mode === p.mode ? 'on' : ''}"><b>${m.name}</b><small>${m.hint}</small></button>`).join('')}</div>
         <p class="m-note">The order reaches them in about <b>${ou.move_delay ?? ou.delay ?? '?'} min</b>. Tap the map again to change the place.</p>
-        <div class="m-row"><button class="m-ghost" data-act="cancel">Cancel</button><button class="m-go" data-act="send">Send</button></div>`;
+        <div class="m-row"><button class="m-ghost" data-act="cancel">Cancel</button><button class="m-go" data-act="send">Send</button></div>
+        ${fireRow()}`;
     } else if (state.followTarget >= 0 && ou) {
       const t = unitById(state.followTarget);
       const team = teamOf(t);
@@ -211,6 +260,13 @@ export function mobileUi(opts: MobileOptions): Ui {
       if (e) {
         html = `<div class="m-head"><b class="foe">${escapeHtml(e.ghost ? 'Enemy, last seen here' : e.name ?? 'Enemy')}</b><span>${UNIT_TYPE_NAMES[e.type]}${e.ghost ? ` · ${e.seen_min} min ago` : e.moving ? ' · moving' : ' · stationary'}${e.firing ? ' · firing' : ''}</span><button class="m-x" data-act="deselect" aria-label="Close">×</button></div>
           <p class="m-note">${e.ghost ? 'Where it was last seen. It may have moved since.' : 'Seen now. Its strength and orders are not known.'}</p>`;
+      } else if (hexInfo && placeAt(hexInfo)) {
+        const p = placeAt(hexInfo)!;
+        const owner = p.own ? 'yours' : p.owner === 1 ? 'held by the hostiles' : p.owner === 2 ? 'held by a rival band' : 'nobody holds it, as far as you know';
+        html = `<div class="m-head"><b class="${p.owner === 1 || p.owner === 2 ? 'foe' : ''}">${escapeHtml(p.name)}</b><span>${PLACE_KINDS[p.kind] ?? ''} · ${owner}${p.own && p.loyalty !== undefined ? ` · loyalty ${Math.round(p.loyalty)}` : ''}${p.militia_max ? ` · militia ${p.militia ?? '?'}/${p.militia_max}` : ''}</span><button class="m-x" data-act="deselect" aria-label="Close">×</button></div>
+          ${p.seat ? `<p class="m-note">Seat of the company: <b>${escapeHtml(p.seat.name)}</b>.</p>` : ''}
+          <div class="m-row"><button class="m-plain" data-place="${p.id}">Open ${escapeHtml(p.name)}</button>${p.own ? `<button class="m-plain" data-act="route-from" data-a="${p.id}">Supply route from here</button>` : ''}</div>
+          <p class="m-hint">Tap one of your units to give it orders.</p>`;
       } else if (hexInfo && state.map) {
         const g = state.map.grid;
         const t = g.terrain(hexInfo.col, hexInfo.row);
@@ -229,6 +285,7 @@ export function mobileUi(opts: MobileOptions): Ui {
   const onCardClick = (ev: Event) => {
     const b = (ev.target as HTMLElement).closest('button');
     if (!b) return;
+    if (companyButton(b, hooks)) return changed();
     if (b.dataset.mode !== undefined && state.pending) {
       state.pending.mode = Number(b.dataset.mode) as MoveMode;
       state.lastMode = state.pending.mode;
@@ -261,6 +318,14 @@ export function mobileUi(opts: MobileOptions): Ui {
       case 'hold':
         sendHold();
         navigator.vibrate?.(20);
+        break;
+      case 'call-fire':
+      case 'blind-fire':
+        if (state.pending) {
+          callFire(state.pending.col, state.pending.row, b.dataset.act === 'blind-fire');
+          navigator.vibrate?.(30);
+          state.pending = null;
+        }
         break;
       case 'team':
         selectUnit(state.selected);
@@ -303,12 +368,15 @@ export function mobileUi(opts: MobileOptions): Ui {
   const openSheet = (which: typeof sheet) => {
     sheet = which;
     lastSheet = '';
+    state.companyOpen = which === 'company' || which === 'place' || which === 'fire';
+    if (which === 'company' || which === 'place') send({ t: 'company' });
+    if (which === 'fire') send({ t: 'firestate' });
     confirmRestart = false;
     if (which === 'reports') {
       unread = 0;
       showBadge();
     }
-    root!.querySelectorAll<HTMLButtonElement>('#m-dock button').forEach((b) => b.classList.toggle('on', b.dataset.act === which));
+    root!.querySelectorAll<HTMLButtonElement>('#m-dock button').forEach((b) => b.classList.toggle('on', b.dataset.act === which || (which === 'place' && b.dataset.act === 'company')));
     renderSheet();
   };
 
@@ -360,6 +428,15 @@ export function mobileUi(opts: MobileOptions): Ui {
       title.textContent = u?.name ?? 'Details';
       const members = t ? `<div class="m-members">${selectionIds().map((id) => unitById(id)).filter(Boolean).map((x) => `<button data-detail="${x!.id}" class="${x!.id === detailId ? 'on' : ''}">${typeTag(x!)}${escapeHtml(x!.name ?? '')}</button>`).join('')}</div>` : '';
       body.innerHTML = members + (info ? detailsHtml(info) : '<p class="m-note">Getting the details…</p>');
+    } else if (sheet === 'company') {
+      title.textContent = 'The company';
+      body.innerHTML = companyHtml();
+    } else if (sheet === 'place') {
+      title.textContent = placeById(placeId)?.name ?? 'Place';
+      body.innerHTML = `<div class="m-row" style="margin-top:4px"><button class="m-ghost" data-act="to-company">← The company</button></div>${placeHtml(placeId)}`;
+    } else if (sheet === 'fire') {
+      title.textContent = 'Fire support';
+      body.innerHTML = fireHtml();
     } else if (sheet === 'pick') {
       title.textContent = 'Which one?';
       body.innerHTML = picks.map((u) => (u.own ? unitRow(u) : `<button class="m-unit" data-unit="${u.id}">${typeTag(u)}<span class="n foe">${escapeHtml(u.ghost ? 'Enemy, last seen' : u.name ?? 'Enemy')}</span></button>`)).join('');
@@ -381,6 +458,8 @@ export function mobileUi(opts: MobileOptions): Ui {
           <li><b>Orders take time:</b> they go down the chain of command and arrive after the command delay shown on the card.</li>
           <li><b>Map:</b> drag to pan, pinch to zoom. Units shows your company; Centre jumps to the selection or the HQ.</li>
           <li><b>Time:</b> the clock runs in real time at the speed you pick; it slows to ${SPEEDS[CONTACT_CAP]} min/s in contact.</li>
+          <li><b>Fire support:</b> with a platoon selected, tap the target, then Call for fire. Select the guns to fire blind. Fire shows the missions and fire plans.</li>
+          ${state.seat === 0 ? '<li><b>The company:</b> stores, supply routes and your places. Tap a town on the map to open it: train militia, requisition, start a supply route.</li>' : ''}
         </ul>
         ${opts.local && confirmRestart ? '<p class="m-note">Go back to the title? The game is saved first, so Continue brings you back here.</p><div class="m-row"><button class="m-ghost" data-act="restart-no">Keep playing</button><button class="m-go" data-act="restart-yes">Back to the title</button></div>' : ''}
         ${opts.site ? '<p class="m-note"><a href="https://spiralnet.io/wargaming/">More on spiralnet.io</a></p>' : ''}
@@ -404,6 +483,11 @@ export function mobileUi(opts: MobileOptions): Ui {
       return;
     }
     if (!b) return;
+    if (b.dataset.act === 'to-company') return openSheet('company');
+    if (companyButton(b, hooks)) {
+      if (sheet) renderSheet();
+      return;
+    }
     if (b.dataset.cmd !== undefined) {
       const kind = Number(b.dataset.cmd);
       sendCmd(kind, Number(b.dataset.arg ?? 0));
@@ -577,6 +661,10 @@ export function mobileUi(opts: MobileOptions): Ui {
     onInfo() {
       if (sheet === 'orders' || sheet === 'details') renderSheet();
     },
+    onCompany() {
+      if (sheet === 'company' || sheet === 'place' || sheet === 'fire') renderSheet();
+      if (state.pick || hexInfo) renderCard();
+    },
     onClock: showClock,
     onSelection: changed,
     report(r: Report) {
@@ -593,6 +681,22 @@ export function mobileUi(opts: MobileOptions): Ui {
     tap(sx, sy) {
       const r = state.renderer!;
       if (sheet) openSheet('');
+      if (state.pick) {
+        const h = r.hexAt(sx, sy);
+        if (h) {
+          const p = state.pick;
+          const place = placeAt(h);
+          if (p.kind === 'route' && (!place || (p.source < 0 && !place.own))) {
+            toast({ text: !place ? 'Not a place: tap a town, a farm or a depot.' : `${place.name} is not yours: send from a place you hold.`, notice: true });
+          } else if (p.kind === 'route' && p.source >= 0 && place && !place.own) {
+            toast({ text: `${place.name} is not yours: deliver to a place you hold, or to the field trains.`, notice: true });
+          } else {
+            pickTap(h);
+            navigator.vibrate?.(15);
+          }
+        }
+        return changed();
+      }
       const hits = r.unitsAt(state.view?.units ?? [], sx, sy, ui.minHit);
       // A stack of several units in one hex: ask which.
       if (hits.length > 1 && hits[0].col === hits[1].col && hits[0].row === hits[1].row && !state.pending) {

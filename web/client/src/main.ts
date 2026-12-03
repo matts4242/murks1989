@@ -10,8 +10,13 @@
 // URL: ?seat=0&name=Anna joins at once (server tests); ?start starts the alpha at once;
 //      &zoom=32 pixels per hex; &at=col,row; &ui=mobile or desktop forces a layout.
 
-import { BREAKS, CMD, CMD_NAMES, PROTOCOL_VERSION, ROES, SEAT_NAMES, SPEEDS, STANDOFFS, type ServerMessage } from '../../shared/protocol.ts';
-import { TEAM_COLOURS, escapeHtml, orderUnit, selectionIds, send, sendHold, state, teamOf, togglePause, unitById, type Report } from './app.ts';
+import {
+  BREAKS, CCMD, CMD, CMD_NAMES, FIRE, PROTOCOL_VERSION, ROES, SEAT_NAMES, SPEEDS, STANDOFFS, type ServerMessage,
+} from '../../shared/protocol.ts';
+import {
+  TEAM_COLOURS, decodeInfluence, escapeHtml, orderUnit, placeById, poll, selectionIds, send, sendHold, state, teamOf, togglePause,
+  unitById, type Report,
+} from './app.ts';
 import { desktopUi } from './desktop.ts';
 import { registerWorker, watchInstall } from './install.ts';
 import { prepareLocal, type LocalGame, type ScenarioName } from './local.ts';
@@ -23,7 +28,8 @@ import type { Ui } from './ui.ts';
 
 const SITE = import.meta.env.MODE === 'site'; // the alpha on spiralnet.io
 const LOCAL = import.meta.env.MODE === 'alpha' || SITE;
-const VERSION = 'alpha 0.3';
+const VERSION = 'alpha 0.4';
+const LEVY_NAMES = ['Food', 'Fuel', 'Cash', 'Men'];
 const AUTOSAVE_MIN = 15; // game minutes between autosaves while the clock runs (MRK-53)
 const OUT_VICTORY = 1;
 const params = new URLSearchParams(location.search);
@@ -224,6 +230,42 @@ async function onMessage(m: ServerMessage): Promise<void> {
       state.info.set(m.unit, m.info);
       ui.onInfo?.(m.unit);
       break;
+    case 'company':
+      state.company = m.data;
+      ui.onCompany?.();
+      state.dirty = true;
+      break;
+    case 'firestate':
+      state.fire = m.data;
+      ui.onCompany?.();
+      state.dirty = true;
+      break;
+    case 'influence':
+      decodeInfluence(m.data);
+      state.dirty = true;
+      break;
+    case 'ccmd': {
+      const place = placeById(m.a)?.name ?? '';
+      const ok = m.result >= 0;
+      const what = m.kind === CCMD.Training ? (m.b ? `Militia training in ${place}` : `Training stopped in ${place}`)
+        : m.kind === CCMD.Engineers ? `Engineers training in ${place}` : m.kind === CCMD.Levy ? `${LEVY_NAMES[m.b] ?? 'Levy'} levied in ${place}`
+        : m.kind === CCMD.Route ? `Supply route from ${place}` : 'Supply route cancelled';
+      report({ text: ok ? `${what}.` : `${what.split(' in ')[0].split(' from ')[0]}: ${m.why || 'not possible.'}`, notice: true });
+      send({ t: 'company' });
+      break;
+    }
+    case 'fire': {
+      const ok = m.result >= 0;
+      const what = m.kind === FIRE.Call ? 'Call for fire' : m.kind === FIRE.Blind ? 'Blind fire' : m.kind === FIRE.Cancel ? 'Fire mission cancelled'
+        : m.kind === FIRE.Prioritise ? 'Fire mission moved to the front' : m.kind === FIRE.FirePlan ? 'Fire plan' : 'Fire plan deleted';
+      report({ text: ok ? (m.kind === FIRE.FirePlan ? `${what}: ${m.result} call${m.result === 1 ? '' : 's'} for fire made.` : m.kind <= 2 ? `${what}: sent to the guns.` : `${what}.`) : `${what}: ${m.why || 'not possible.'}`, notice: true });
+      send({ t: 'firestate' });
+      break;
+    }
+    case 'fireplan':
+      report({ text: m.result >= 0 ? 'Fire plan saved.' : `Fire plan: ${m.why || 'not possible.'}`, notice: true });
+      send({ t: 'firestate' });
+      break;
     case 'notice':
       if (!LOCAL) report({ text: m.text, notice: true });
       break;
@@ -307,15 +349,34 @@ function centreOnOwn(): void {
   state.dirty = true;
 }
 
+function chunk(a: number[]): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 0; i + 1 < a.length; i += 2) out.push([a[i], a[i + 1]]);
+  return out;
+}
+
 function frame(): void {
   const r = state.renderer!;
+  poll();
   if (state.dirty || r.busy()) {
     state.dirty = false;
     const sel = new Set(selectionIds());
     if (state.inspect >= 0) sel.add(state.inspect);
     const ou = orderUnit();
     const follow = state.followTarget >= 0 ? unitById(state.followTarget) : undefined;
+    const pick = state.pick;
+    let n = 0;
+    const planTargets = [
+      ...(state.fire?.plans ?? []).flatMap((p) => p.fired_at >= 0 && pick?.kind !== 'plan' ? [] : chunk(p.targets).map((t, i) => ({ col: t[0], row: t[1], label: `${p.name} ${i + 1}`, live: false }))),
+      ...(pick?.kind === 'plan' ? pick.targets.map((t) => ({ col: t[0], row: t[1], label: `T${++n}`, live: true })) : []),
+    ];
     r.draw(state.view?.units ?? [], sel, state.hover, state.side, {
+      places: state.company?.places,
+      routes: state.company?.routes,
+      influence: state.layers.influence ? state.influence : null,
+      fires: state.fire?.requests.map((q) => ({ col: q.col, row: q.row, firing: q.state === 'firing', blind: q.blind })),
+      planTargets,
+      routePick: pick?.kind === 'route' ? { source: pick.source } : null,
       dest: state.pending && ou ? { from: ou, col: state.pending.col, row: state.pending.row, mode: state.pending.mode } : undefined,
       follow: follow && ou ? { from: ou, to: follow } : undefined,
       teamColour: (u) => {
@@ -432,6 +493,7 @@ function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
         send({ t: 'speed', index: Number(e.key) });
         break;
       case 'Escape':
+        state.pick = null;
         state.selected = -1;
         state.pending = null;
         state.followTarget = -1;

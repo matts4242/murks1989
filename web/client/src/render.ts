@@ -11,7 +11,7 @@ import {
   CORNER_X, CORNER_Y, EDGE_CORNERS, F_MAJOR_RIVER, F_MAJOR_ROAD, HEX_WIDTH, HexGrid, ROW_SPACING,
   hexCenterX, hexCenterY, neighborCol, neighborRow, worldToHex, type Hex, Terrain,
 } from '../../shared/hex.ts';
-import type { MapInfo, UnitView } from '../../shared/protocol.ts';
+import type { MapInfo, Place, Route, UnitView } from '../../shared/protocol.ts';
 import { drawCounter } from './symbols.ts';
 
 // What goes on the map besides terrain and counters (MRK-51).
@@ -19,7 +19,21 @@ export interface Overlay {
   dest?: { from: Hex; col: number; row: number; mode: number }; // a move waiting for Send
   follow?: { from: Hex; to: Hex };                            // a unit offered to follow another
   teamColour?: (u: UnitView) => string | undefined;            // the tab on own counters
+  // The company and fire support (MRK-55, MRK-54).
+  places?: Place[];                                            // places as the company knows them
+  routes?: Route[];                                            // supply routes
+  influence?: { col: number; row: number; w: number; h: number; mask: Uint8Array } | null;
+  fires?: { col: number; row: number; firing: boolean; blind: boolean }[]; // fire requests
+  planTargets?: { col: number; row: number; label: string; live: boolean }[]; // fire plan targets
+  routePick?: { source: number } | null;                      // a new supply route: its source
 }
+
+// Owner colours of places: the company, the hostiles, the rivals, nobody (as far as known).
+const OWNER_COLOURS: Record<number, string> = { 0: '#80c0ff', 1: '#ff8080', 2: '#f0a050', [-1]: '#cfc8b4' };
+const PLACE_LETTERS = ['', 'F', 'P', 'A', 'G', 'D']; // town (a flag), farm, fuel, ammo, garage, depot
+// Influence tints: held, in sight, contested.
+const INFLUENCE_RGBA = ['', 'rgba(90,160,255,0.30)', 'rgba(90,160,255,0.13)', 'rgba(255,150,60,0.32)'];
+const INFLUENCE_PX = 12; // pixels per hex in the cached influence image
 // Line colours of the move modes: Move, Road march, Careful, Assault.
 const MODE_COLOURS = ['#ffe14a', '#e6dcc0', '#7fd1ff', '#ff8a5c'];
 
@@ -80,6 +94,7 @@ export class MapRenderer {
   private pendingTiles = 0;
   private readonly tmp: Hex = { col: 0, row: 0 };
   private readonly townsBySize: MapInfo['towns'];
+  private influenceImg: { key: Uint8Array; canvas: HTMLCanvasElement; x0: number; y0: number; k: number } | null = null;
   width = 0;
   height = 0;
   dpr = 1;
@@ -401,11 +416,15 @@ export class MapRenderer {
     g.fillStyle = BACKGROUND;
     g.fillRect(0, 0, this.width, this.height);
     this.drawTerrain();
+    this.drawInfluence(overlay.influence);
     this.drawTowns();
     if (hover && this.pxPerHex() >= 8) this.outlineHex(hover.col, hover.row, 'rgba(255,255,255,0.7)', 1.5);
     this.drawRoutes(units, selected);
+    this.drawSupplyRoutes(overlay.routes);
+    this.drawFire(overlay);
     this.drawOverlay(overlay);
     this.drawUnits(units, selected, mySide, overlay);
+    this.drawPlaces(overlay); // over the counters, at the hex's corner, so a garrison never hides it
   }
 
   // The move waiting for Send (a target and a dashed line in the mode's colour) or the unit
@@ -457,6 +476,178 @@ export class MapRenderer {
         g.lineTo(cx - ux * 6 + uy * 6, cy - uy * 6 - ux * 6);
         g.stroke();
       }
+    }
+    g.restore();
+  }
+
+  // ---- the company (MRK-55) ---------------------------------------------------------------
+
+  // The sphere of influence, drawn once into an image (a hex per 12 px) and scaled.
+  private drawInfluence(inf: Overlay['influence']): void {
+    if (!inf || !inf.mask.length) return;
+    let img = this.influenceImg;
+    if (!img || img.key !== inf.mask) {
+      const k = INFLUENCE_PX / HEX_WIDTH;
+      const x0 = (inf.col - 1) * HEX_WIDTH, y0 = hexCenterY(inf.row) - HEX_WIDTH;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil((inf.w + 2.5) * INFLUENCE_PX);
+      canvas.height = Math.ceil((inf.h * ROW_SPACING + 2 * HEX_WIDTH) * k);
+      const c = canvas.getContext('2d')!;
+      for (let v = 1; v <= 3; v++) {
+        c.fillStyle = INFLUENCE_RGBA[v];
+        c.beginPath();
+        for (let j = 0; j < inf.h; j++) {
+          for (let i = 0; i < inf.w; i++) {
+            if (inf.mask[j * inf.w + i] !== v) continue;
+            const col = inf.col + i, row = inf.row + j;
+            const cx = (hexCenterX(col, row) - x0) * k, cy = (hexCenterY(row) - y0) * k;
+            for (let n = 0; n < 6; n++) {
+              const x = cx + CORNER_X[n] * k * 1.02, y = cy + CORNER_Y[n] * k * 1.02;
+              if (n === 0) c.moveTo(x, y);
+              else c.lineTo(x, y);
+            }
+            c.closePath();
+          }
+        }
+        c.fill();
+      }
+      img = this.influenceImg = { key: inf.mask, canvas, x0, y0, k };
+    }
+    const s = this.camera.scale / img.k;
+    this.g.drawImage(img.canvas, this.toScreenX(img.x0), this.toScreenY(img.y0), img.canvas.width * s, img.canvas.height * s);
+  }
+
+  // Places as the company knows them: a flag for a town, a lettered badge for the rest, in the
+  // owner's colour. The company's own show from further out.
+  private drawPlaces(o: Overlay): void {
+    if (!o.places) return;
+    const g = this.g;
+    const pp = this.pxPerHex();
+    g.save();
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    for (const p of o.places) {
+      if (pp < (p.own ? 1.2 : 5)) continue;
+      const x = this.toScreenX(hexCenterX(p.col, p.row)), y = this.toScreenY(hexCenterY(p.row));
+      if (x < -40 || y < -40 || x > this.width + 40 || y > this.height + 40) continue;
+      const colour = OWNER_COLOURS[p.owner] ?? OWNER_COLOURS[-1];
+      const picked = o.routePick?.source === p.id;
+      const r = Math.max(7, Math.min(12, pp * 0.22));
+      if (picked || (p.own && pp >= 10)) {
+        // The place's extent, so the town reads as the company's.
+        g.setLineDash(picked ? [] : [5, 5]);
+        g.lineWidth = picked ? 3 : 1.5;
+        g.strokeStyle = picked ? '#ffe14a' : colour;
+        g.beginPath();
+        g.arc(x, y, Math.max(r * 2, (p.radius + 0.6) * HEX_WIDTH * this.camera.scale), 0, Math.PI * 2);
+        g.stroke();
+        g.setLineDash([]);
+      }
+      const bx = x - (pp >= 18 ? pp * 0.46 : 0), by = y - (pp >= 18 ? pp * 0.4 : 0);
+      g.lineWidth = 2;
+      g.strokeStyle = 'rgba(16,20,24,0.9)';
+      if (p.kind === 0) {
+        // A pennant on a staff.
+        g.beginPath();
+        g.moveTo(bx - r * 0.5, by + r);
+        g.lineTo(bx - r * 0.5, by - r);
+        g.stroke();
+        g.fillStyle = colour;
+        g.beginPath();
+        g.moveTo(bx - r * 0.5, by - r);
+        g.lineTo(bx + r, by - r * 0.45);
+        g.lineTo(bx - r * 0.5, by + r * 0.1);
+        g.closePath();
+        g.fill();
+        g.stroke();
+      } else {
+        g.fillStyle = colour;
+        g.beginPath();
+        g.rect(bx - r * 0.8, by - r * 0.8, r * 1.6, r * 1.6);
+        g.fill();
+        g.stroke();
+        g.fillStyle = '#101418';
+        g.font = `bold ${Math.round(r * 1.15)}px system-ui, sans-serif`;
+        g.fillText(PLACE_LETTERS[p.kind] ?? '?', bx, by + 0.5);
+      }
+      if (p.fighting) {
+        g.fillStyle = '#ff5040';
+        g.beginPath();
+        g.arc(bx + r, by - r, 3.5, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+    g.restore();
+  }
+
+  // Supply routes: a dashed line from the source to where it delivers, an arrow halfway.
+  private drawSupplyRoutes(routes?: Route[]): void {
+    if (!routes?.length) return;
+    const g = this.g;
+    g.save();
+    g.lineCap = 'round';
+    for (const r of routes) {
+      const x0 = this.toScreenX(hexCenterX(r.src_col, r.src_row)), y0 = this.toScreenY(hexCenterY(r.src_row));
+      const x1 = this.toScreenX(hexCenterX(r.dst_col, r.dst_row)), y1 = this.toScreenY(hexCenterY(r.dst_row));
+      const colour = r.under_fire ? '#ff6a50' : r.suspended ? 'rgba(200,200,200,0.6)' : '#b9e07a';
+      g.setLineDash([8, 6]);
+      g.lineWidth = 4;
+      g.strokeStyle = 'rgba(0,0,0,0.45)';
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+      g.lineWidth = 2;
+      g.strokeStyle = colour;
+      g.stroke();
+      g.setLineDash([]);
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      if (len > 30) {
+        const ux = (x1 - x0) / len, uy = (y1 - y0) / len, mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+        g.fillStyle = colour;
+        g.beginPath();
+        g.moveTo(mx + ux * 7, my + uy * 7);
+        g.lineTo(mx - ux * 5 - uy * 6, my - uy * 5 + ux * 6);
+        g.lineTo(mx - ux * 5 + uy * 6, my - uy * 5 - ux * 6);
+        g.closePath();
+        g.fill();
+      }
+    }
+    g.restore();
+  }
+
+  // Fire requests (a burst over the target, bright while the guns fire) and fire plan targets.
+  private drawFire(o: Overlay): void {
+    const g = this.g;
+    const r = Math.max(9, Math.min(22, this.pxPerHex() * 0.42));
+    g.save();
+    for (const f of o.fires ?? []) {
+      const x = this.toScreenX(hexCenterX(f.col, f.row)), y = this.toScreenY(hexCenterY(f.row));
+      g.lineWidth = 2.5;
+      g.strokeStyle = f.firing ? '#ffde5a' : '#ff7a4a';
+      g.setLineDash(f.blind ? [4, 4] : []);
+      g.beginPath();
+      g.arc(x, y, r, 0, Math.PI * 2);
+      g.stroke();
+      g.setLineDash([]);
+      g.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4;
+        g.moveTo(x + Math.cos(a) * r * 0.3, y + Math.sin(a) * r * 0.3);
+        g.lineTo(x + Math.cos(a) * r * (i % 2 ? 0.6 : 0.85), y + Math.sin(a) * r * (i % 2 ? 0.6 : 0.85));
+      }
+      g.stroke();
+    }
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    for (const t of o.planTargets ?? []) {
+      const x = this.toScreenX(hexCenterX(t.col, t.row)), y = this.toScreenY(hexCenterY(t.row));
+      g.lineWidth = t.live ? 3 : 2;
+      g.strokeStyle = t.live ? '#ffe14a' : 'rgba(255,200,90,0.75)';
+      g.strokeRect(x - r * 0.7, y - r * 0.7, r * 1.4, r * 1.4);
+      g.font = `bold ${t.live ? 13 : 11}px system-ui, sans-serif`;
+      g.lineWidth = 3;
+      g.strokeStyle = 'rgba(0,0,0,0.8)';
+      g.strokeText(t.label, x, y - r * 0.7 - 8);
+      g.fillStyle = t.live ? '#ffe14a' : '#ffcf73';
+      g.fillText(t.label, x, y - r * 0.7 - 8);
     }
     g.restore();
   }
