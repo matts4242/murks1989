@@ -108,7 +108,9 @@ try {
   a.send({ t: 'move', unit: tank.id, col: tank.col + 6, row: tank.row, mode: 0 });
   const order = (await a.waitFor((m) => m.t === 'order')) as { delay: number; error?: string };
   check(!order.error && order.delay > 0, `move order accepted, command delay ${order.delay} min`);
-  const v1 = await a.viewAfter(mark);
+  // A view sent for an earlier change may still be in flight: wait for one showing the order.
+  let v1 = await a.viewAfter(mark);
+  for (let i = 0; i < 20 && v1.units.find((u) => u.id === tank.id)!.order_in === undefined; i++) v1 = await a.freshView();
   const t1 = v1.units.find((u) => u.id === tank.id)!;
   check(t1.order_in !== undefined && t1.order_in > 0 && t1.col === tank.col, `the order is on its way (${t1.order_in} min), the tank has not moved`);
 
@@ -124,6 +126,27 @@ try {
   const vf = await a.viewAfter(fmark);
   const team = vf.teams.find((t) => t.leader === tank.id || t.members.includes(tank.id));
   check(!!team && team.members.includes(mech.id), `the view shows ${mech.name} in ${team?.name}`);
+
+  // The other orders and the details (MRK-52).
+  const recon = ownA.find((u) => u.type === 4) ?? ownA.find((u) => u.type === 3)!;
+  b.send({ t: 'cmd', units: [recon.id], kind: 1 });
+  const cRefused = (await b.waitFor((m) => m.t === 'cmd')) as { count: number; failed: { why: string }[] };
+  check(cRefused.count === 0 && cRefused.failed[0]?.why === 'Not your unit.', "the opposing force cannot order the company's units to fall back");
+  a.send({ t: 'cmd', units: [recon.id], kind: 9, arg: 1 });
+  const roe = (await a.waitFor((m) => m.t === 'cmd')) as { count: number; lo: number };
+  check(roe.count === 1 && roe.lo >= 0, `fire orders to "return fire" reach ${recon.name} in ${roe.lo} min`);
+  a.send({ t: 'cmd', units: [recon.id], kind: 3 });
+  const rest = (await a.waitFor((m) => m.t === 'cmd')) as { count: number; lo: number };
+  check(rest.count === 1 && rest.lo > 0, `rest & resupply ordered, arrives in ${rest.lo} min`);
+  a.send({ t: 'cmd', units: [tank.id], kind: 4 });
+  const dis = (await a.waitFor((m) => m.t === 'cmd')) as { count: number; failed: unknown[] };
+  check(dis.count === 0 && dis.failed.length === 1, 'a tank platoon has no squads to dismount');
+  a.send({ t: 'info', unit: tank.id });
+  const info = (await a.waitFor((m) => m.t === 'info')) as { info: { own: boolean; name?: string; equipment?: string; elements?: number; delay?: number } };
+  check(info.info.own && info.info.name === tank.name && !!info.info.equipment && (info.info.elements ?? 0) > 0, `details of ${tank.name}: ${info.info.equipment}, ${info.info.elements} vehicles, orders take ${info.info.delay} min`);
+  b.send({ t: 'info', unit: tank.id });
+  const binfo = (await b.waitFor((m) => m.t === 'info')) as { info: { own: boolean; name?: string; equipment?: string } };
+  check(!binfo.info.own && binfo.info.name === undefined && binfo.info.equipment === undefined, 'the opposing force gets no details of the company');
 
   // The real-time clock: 5 game minutes per real second.
   const before = (await a.currentView()).time;

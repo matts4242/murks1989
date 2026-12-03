@@ -22,6 +22,7 @@
     <span id="weather"></span>
     <span id="speeds"></span>
     <span id="contact" class="hidden"></span>
+    <span id="objective"></span>
     <span class="spacer"></span>
     <button id="btn-units" class="fold">Units</button>
     <button id="btn-reports" class="fold">Reports</button>
@@ -49,11 +50,27 @@
       <h1>Murks 1989</h1>
       <p class="sub" id="subtitle">Two players, one map, real time.</p>
       <div id="briefing" class="hidden">
-        <p>Company Murks is billeted at <b class="home">Sulechów</b>, 14 April 1989. The <b class="foe">7th Guards Remnant</b>
-          is coming for you from the east. Break it: none of its fighting platoons left at 30% strength or more.
-          Keep three of your own platoons fighting, and guard the HQ: without it orders crawl and supplies slow to half.</p>
+        <div id="continue-box" class="hidden">
+          <button id="continue" class="primary">Continue</button>
+          <p class="hint" id="continue-note"></p>
+        </div>
+        <h2 class="newgame">New game</h2>
+        <div id="scenarios" role="radiogroup" aria-label="Scenario">
+          <button class="scn on" data-scn="contract" role="radio" aria-checked="true">
+            <b>The contract</b>
+            <span>Company Murks is billeted at <b class="home">Sulechów</b>, 14 April 1989. The <b class="foe">7th Guards Remnant</b>
+            is coming for you from the east. Break it: none of its fighting platoons left at 30% strength or more.
+            Keep three of your own platoons fighting, and guard the HQ: without it orders crawl and supplies slow to half.</span>
+          </button>
+          <button class="scn" data-scn="influence" role="radio" aria-checked="false">
+            <b>Sphere of influence</b>
+            <span>An HQ, a tank platoon, a mech platoon and engineers, and no enemy. Make the district yours: every hour
+            scores the square kilometres your units have been on in the last day or had in sight in the last 12 hours,
+            and round the places you hold. No end, only the score.</span>
+          </button>
+        </div>
         <p class="hint">Orders go down the chain of command, so they arrive after a delay; the clock runs in real time
-          and you set its speed. The computer plays the opposing force and the bands roaming the country.</p>
+          and you set its speed. The computer plays the other side.</p>
         <table class="keys mouse">
           <tr><td>Select a unit</td><td>left-click</td></tr>
           <tr><td>Move it there</td><td>right-click</td></tr>
@@ -64,11 +81,12 @@
         </table>
         <ol class="steps touch hidden">
           <li><b>Tap a unit.</b> A platoon in a team brings its whole team.</li>
-          <li><b>Tap the map</b>, pick Move, Careful, Assault or Road march, and <b>Send</b>.</li>
+          <li><b>Tap the map</b>, pick Move, Careful, Assault or Road march, and <b>Send</b>. <b>Orders</b> on the card has the rest.</li>
           <li><b>Or tap another of your units</b> to follow it in formation.</li>
-          <li><b>Press play</b> when your orders are out. Drag to pan, pinch to zoom.</li>
+          <li><b>Press play</b> when your orders are out. The game saves itself as you play.</li>
         </ol>
         <button id="start" class="primary" disabled>Loading</button>
+        <p class="hint hidden" id="start-note">Starting a new game replaces the saved one when it next saves.</p>
       </div>
       <div id="join" class="hidden">
         <label>Your name <input id="name" maxlength="24" value="Player"></label>

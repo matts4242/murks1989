@@ -12,4 +12,5 @@ export interface Ui {
   secondary?(sx: number, sy: number, e: MouseEvent): void;  // right-click (desktop)
   hover?(h: Hex | null): void;                              // the mouse over a hex
   minHit?: number;                                          // finger-sized hit radius, px
+  onInfo?(unit: number): void;                              // a unit's details arrived (MRK-52)
 }

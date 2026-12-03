@@ -7,8 +7,10 @@ import type { Hex } from '../../shared/hex.ts';
 import { MoveMode } from '../../shared/murks.ts';
 import { CONTACT_CAP, MODE_NAMES, ORDER_NAMES, SEAT_NAMES, SPEEDS, UNIT_TYPE_NAMES, type UnitView } from '../../shared/protocol.ts';
 import {
-  escapeHtml, nearestTown, selectUnit, send, sendFollow, sendMove, state, teamOf, unitById, type Report,
+  escapeHtml, nearestTown, ordersModel, requestInfo, selectUnit, selectionIds, send, sendCmd, sendFollow, sendHold, sendMove,
+  state, teamOf, unitById, type Report,
 } from './app.ts';
+import { detailsHtml, ordersHtml } from './details.ts';
 import type { Ui } from './ui.ts';
 
 const WEATHER = ['clear', 'overcast', 'rain', 'fog', 'snow', 'mist'];
@@ -25,6 +27,15 @@ export function unitState(u: UnitView): { text: string; pending: boolean } {
 
 export function desktopUi(): Ui {
   let lastUnitList = '';
+  let lastAsk = 0;
+  let detailsOpen = false;
+  let lastDetail = '';
+  const askInfo = (now = false) => {
+    const t = performance.now();
+    if (!now && t - lastAsk < 2000) return;
+    lastAsk = t;
+    requestInfo(selectionIds());
+  };
 
   const showClock = () => {
     const v = state.view;
@@ -32,6 +43,10 @@ export function desktopUi(): Ui {
       $('clock').textContent = v.clock + (v.night ? '  night' : '');
       $('weather').textContent = `${WEATHER[v.weather] ?? ''}, visibility ${(v.visibility_m / 1000).toFixed(1)} km`;
     }
+    const o = v?.objective;
+    $('objective').textContent = !o ? '' : o.points !== undefined
+      ? `Influence ${Math.round(o.influence_km2 ?? 0)} km\u00b2 · score ${Math.round(o.points).toLocaleString('en')}`
+      : `${o.enemy ?? 'Enemy'}: ${o.enemy_effective}/${o.enemy_start} · yours ${o.own_effective}/${o.own_start}`;
     $('contact').classList.toggle('hidden', !state.capped);
     $('contact').textContent = `Contact: held at ${SPEEDS[CONTACT_CAP]} min/s`;
     document.querySelectorAll<HTMLButtonElement>('#speeds button').forEach((b, i) => b.classList.toggle('on', i === state.speed));
@@ -66,11 +81,14 @@ export function desktopUi(): Ui {
     const el = $('detail');
     const u = unitById(state.selected);
     if (!u) {
+      lastDetail = '';
       el.innerHTML = `<div class="hint">Left-click a unit to select it. Right-click the map to move it there, or another of your units to follow it in formation. Orders travel down the chain of command, so they arrive after the command delay.</div>`;
       return;
     }
     const pct = (v?: number) => (v === undefined ? '-' : `${Math.round(v)}%`);
+    if (u.own) askInfo();
     if (!u.own) {
+      lastDetail = '';
       el.innerHTML = `<h3 class="foe">${escapeHtml(u.name ?? 'Enemy')}</h3>
         <div class="eq">${UNIT_TYPE_NAMES[u.type]}, ${u.moving ? 'moving' : 'stationary'}${u.firing ? ', firing' : ''}</div>
         <div class="hint">Seen now. Strength and orders are not known.</div>`;
@@ -78,7 +96,9 @@ export function desktopUi(): Ui {
     }
     const s = unitState(u);
     const t = teamOf(u);
-    el.innerHTML = `<h3>${escapeHtml(u.name ?? '')}</h3>
+    const info = state.info.get(u.id);
+    const m = ordersModel();
+    const html = `<h3>${escapeHtml(u.name ?? '')}</h3>
       <div class="eq">${escapeHtml(u.equipment ?? '')}${t ? ` · ${escapeHtml(t.name)}${u.leader ? ' leader' : ''}` : ''}</div>
       <table>
         <tr><td>Elements</td><td>${u.elements} of ${u.elements_max}</td></tr>
@@ -88,7 +108,13 @@ export function desktopUi(): Ui {
         <tr><td>Doing</td><td>${s.text}</td></tr>
         <tr><td>Command delay now</td><td>${u.delay} min</td></tr>
       </table>
-      <div class="hint">${u.militia ? 'Militia hold their town and take no orders.' : 'Right-click to move: Shift careful, Ctrl assault, Alt road march. Right-click one of your units to follow it in formation. H holds.'}</div>`;
+      <div class="hint">${u.militia ? 'Militia hold their town and take no orders.' : 'Right-click to move: Shift careful, Ctrl assault, Alt road march. Right-click one of your units to follow it in formation. H holds.'}</div>
+      ${u.militia || !m ? '' : `<div class="o-h">Orders${state.team ? ' for the team' : ''}</div>${ordersHtml(m)}`}
+      ${info ? `<details${detailsOpen ? ' open' : ''}><summary>More details</summary>${detailsHtml(info)}</details>` : ''}`;
+    if (html === lastDetail) return; // unchanged: keep the buttons under the mouse
+    lastDetail = html;
+    el.innerHTML = html;
+    el.querySelector('details')?.addEventListener('toggle', (e) => { detailsOpen = (e.target as HTMLDetailsElement).open; });
   };
 
   const showSpeedButtons = () => {
@@ -107,6 +133,16 @@ export function desktopUi(): Ui {
   const ui: Ui = {
     start() {
       document.body.classList.add('desktop');
+      $('detail').addEventListener('click', (e) => {
+        const b = (e.target as HTMLElement).closest('button');
+        if (!b) return;
+        if (b.dataset.cmd !== undefined) {
+          sendCmd(Number(b.dataset.cmd), Number(b.dataset.arg ?? 0));
+          setTimeout(() => askInfo(true), 150);
+        } else if (b.dataset.act === 'hold') {
+          sendHold();
+        }
+      });
       for (const id of ['bar', 'units', 'detail', 'reports', 'status']) $(id).classList.remove('hidden');
       $('side-name').textContent = SEAT_NAMES[state.seat];
       if (state.seat !== 0) $('reports').querySelector('h2')!.textContent = 'Messages';
@@ -121,7 +157,11 @@ export function desktopUi(): Ui {
     onClock: showClock,
     onSelection() {
       lastUnitList = '';
+      askInfo(true);
       showUnits();
+      showDetail();
+    },
+    onInfo() {
       showDetail();
     },
     report(e: Report) {

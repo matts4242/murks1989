@@ -142,6 +142,14 @@ installs as a full-screen app and plays offline.
 
 ![Web alpha on a phone held sideways](docs/screenshots/77_web_phone_landscape.png)
 
+The full game is coming to the phone in steps (MRK-48 roadmap). So far: every order and the
+standing orders, the unit details, saves with Continue, and the choice of scenario (the
+contract, or the sphere of influence).
+
+![Web alpha on a phone: the orders sheet](docs/screenshots/78_web_phone_orders.png)
+
+![Web alpha on a phone: Continue a saved game, or pick a scenario](docs/screenshots/79_web_phone_continue.png)
+
 ![Web trial: the company at Sulechów with a move order on its way](docs/screenshots/70_web_company_order.png)
 
 ![Web trial: the opposing force's player sees only their own side](docs/screenshots/71_web_opposing_force.png)

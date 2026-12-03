@@ -21,6 +21,8 @@ interface Exports {
   mk_order_move(side: number, unit: number, col: number, row: number, mode: number): number;
   mk_order_hold(side: number, unit: number): number;
   mk_order_follow(side: number, unit: number, target: number): number;
+  mk_command(side: number, unit: number, kind: number, arg: number): number;
+  mk_unit_info(side: number, unit: number): number;
   mk_map_info(): number;
   mk_hexes(): number;
   mk_hex_count(): number;
@@ -138,6 +140,14 @@ export class MurksSim {
   // Follow in formation: the unit (its team, if it leads one) joins the target's team.
   orderFollow(side: number, unit: number, target: number): number {
     return this.x.mk_order_follow(side, unit, target);
+  }
+  // Any other order (MRK-52; kinds in protocol.ts CMD). The delay, or -1 with a reason, or -2.
+  command(side: number, unit: number, kind: number, arg = 0): { delay: number; why: string } {
+    const delay = this.x.mk_command(side, unit, kind, arg | 0);
+    return { delay, why: delay === -1 ? this.text(this.x.mk_text_len()) : '' };
+  }
+  unitInfoText(side: number, unit: number): string {
+    return this.text(this.x.mk_unit_info(side, unit));
   }
   mapInfo(): MapInfo {
     return JSON.parse(this.text(this.x.mk_map_info()));

@@ -200,6 +200,38 @@ try {
   check(await phone.evaluate(() => !document.getElementById('m-sheet')!.classList.contains('hidden') && document.querySelectorAll('#m-sheet .m-unit').length >= 8), 'Units opens the unit sheet, grouped by team');
   await phone.screenshot({ path: OUT + PREFIX + '12_phone_units.png' });
   await phone.tap('#m-sheet-close');
+
+  // Orders and details (MRK-52): pick a mech from the unit sheet, dismount it, change its fire
+  // orders, read its details.
+  await phone.tap('#m-dock [data-act=units]');
+  await sleep(250);
+  const mechRow = await phone.evaluate(() => {
+    const m = (window as any).murks;
+    const mech = m.view.units.find((u: any) => u.own && u.type === 2 && !u.order_in);
+    return mech ? mech.id : -1;
+  });
+  await phone.tap(`#m-sheet [data-unit="${mechRow}"]`);
+  await sleep(300);
+  await phone.tap('#m-card [data-act=orders]');
+  await phone.waitForFunction(() => !!document.querySelector('#m-sheet .o-grid'), { timeout: 5000 });
+  check(await phone.evaluate(() => [...document.querySelectorAll('#m-sheet .o-btn b')].map((b) => b.textContent).join(',')).then((t) => t.includes('Fall back') && t.includes('Dismount')), 'the orders sheet offers Fall back, Dismount and the rest');
+  await settle(phone);
+  await sleep(300);
+  await phone.screenshot({ path: OUT + PREFIX + '14_phone_orders.png' });
+  await phone.tap('#m-sheet [data-cmd="9"][data-arg="2"]'); // fire: hold fire
+  await phone.waitForFunction(() => !!document.querySelector('#m-sheet .o-seg-label em'), { timeout: 5000 });
+  check(true, 'hold fire is on its way (shown in the sheet)');
+  await phone.tap('#m-sheet [data-cmd="4"]'); // dismount
+  await sleep(400);
+  const toastText = await phone.evaluate(() => [...document.querySelectorAll('.m-toast')].map((t) => t.textContent).join(' | '));
+  check(/Dismount: arrives in \d+ min/.test(toastText), `dismount ordered (${toastText.split(' | ')[0]})`);
+  await phone.tap('#m-card [data-act=details]');
+  await phone.waitForFunction(() => document.querySelector('#m-sheet .d-t') !== null, { timeout: 5000 });
+  const det = await phone.evaluate(() => document.getElementById('m-sheet-body')!.textContent!);
+  check(det.includes('Time to engage') && det.includes('Orders take'), 'the details sheet shows engagement time and command');
+  await sleep(400);
+  await phone.screenshot({ path: OUT + PREFIX + '15_phone_details.png' });
+  await phone.tap('#m-sheet-close');
   await phone.tap('#m-play');
   await sleep(1500);
   check(await phone.evaluate(() => (window as any).murks.speed) > 0, 'play starts the clock');
@@ -226,6 +258,41 @@ try {
   check(card.send && card.left > 380, `landscape: the card sits at the side (x ${Math.round(card.left)}, ${Math.round(card.width)} px wide) with Send`);
   await settle(land);
   await land.screenshot({ path: OUT + PREFIX + '13_landscape.png' });
+
+  // ---- saves (MRK-53): play, reload, Continue; and the sphere of influence ----
+  const ctx = await browser.createBrowserContext();
+  const sp = await ctx.newPage();
+  await sp.evaluateOnNewDocument('globalThis.__name = (f) => f;');
+  await sp.setRequestInterception(true);
+  sp.on('request', (r) => (r.url().startsWith('https://stats.spiralnet.io/') ? r.respond({ status: 200, contentType: 'text/javascript', body: '' }) : r.continue()));
+  sp.on('pageerror', (e) => errors.push(String(e)));
+  await sp.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+  await sp.goto(`http://127.0.0.1:${PORT}/?start`);
+  await sp.waitForFunction(() => (window as any).murks.view?.time !== undefined, { timeout: 60000 });
+  await sp.evaluate(() => (window as any).murks.send({ t: 'speed', index: 3 }));
+  await sp.waitForFunction(() => (window as any).murks.lastSave?.ok === true, { timeout: 20000 });
+  const saved = await sp.evaluate(() => (window as any).murks.lastSave.time);
+  await sp.evaluate(() => (window as any).murks.send({ t: 'speed', index: 0 }));
+  await sleep(300);
+  check(saved > 360, `the game saved itself while running (at minute ${saved})`);
+  await sp.goto(`http://127.0.0.1:${PORT}/`);
+  await sp.waitForFunction(() => !document.getElementById('continue-box')!.classList.contains('hidden') && !(document.getElementById('continue') as HTMLButtonElement).disabled, { timeout: 60000 });
+  const note = await sp.evaluate(() => document.getElementById('continue-note')!.textContent);
+  check(/The contract, 14 Apr 1989/.test(note ?? ''), `the title offers Continue: ${note}`);
+  await sp.screenshot({ path: OUT + PREFIX + '16_continue.png' });
+  await sp.tap('#continue');
+  await sp.waitForFunction(() => (window as any).murks.view?.time !== undefined && document.getElementById('overlay')!.classList.contains('hidden'), { timeout: 20000 });
+  const resumed = await sp.evaluate(() => (window as any).murks.view.time);
+  check(resumed >= saved && resumed <= saved + 30, `Continue resumes the game at minute ${resumed}`);
+  await sp.goto(`http://127.0.0.1:${PORT}/?start=influence`);
+  await sp.waitForFunction(() => (window as any).murks.view?.objective !== undefined, { timeout: 60000 });
+  const inf = await sp.evaluate(() => { const v = (window as any).murks.view; return { scenario: v.scenario, own: v.units.filter((u: any) => u.own).length, km2: v.objective.influence_km2, chip: !document.getElementById('m-score')!.classList.contains('hidden') }; });
+  check(inf.scenario === 2 && inf.own >= 4 && inf.km2 > 0 && inf.chip, `sphere of influence: ${inf.own} units, ${Math.round(inf.km2)} km\u00b2 under influence, score shown`);
+  await settle(sp);
+  await sp.tap('#m-dock [data-act=menu]');
+  await sleep(400);
+  await sp.screenshot({ path: OUT + PREFIX + '17_influence_menu.png' });
+  await ctx.close();
 } catch (e) {
   console.error(e);
   failures++;

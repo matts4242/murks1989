@@ -15,9 +15,11 @@ import type { Hex } from '../../shared/hex.ts';
 import { MoveMode } from '../../shared/murks.ts';
 import { CONTACT_CAP, SPEEDS, UNIT_TYPE_NAMES, type UnitView } from '../../shared/protocol.ts';
 import {
-  TEAM_COLOURS, bearing, clearSelection, escapeHtml, inFormation, nearestTown, orderUnit, selectUnit, selectionIds,
-  selectionName, send, sendFollow, sendHold, sendMove, state, teamOf, togglePause, unitById, type Report,
+  TEAM_COLOURS, bearing, clearSelection, escapeHtml, inFormation, nearestTown, orderUnit, ordersModel, requestInfo,
+  selectUnit, selectionIds, selectionName, send, sendCmd, sendFollow, sendHold, sendMove, state, teamOf, togglePause,
+  unitById, type Report,
 } from './app.ts';
+import { detailsHtml, ordersHtml } from './details.ts';
 import { unitState } from './desktop.ts';
 import { install } from './install.ts';
 import type { Ui } from './ui.ts';
@@ -50,9 +52,23 @@ export interface MobileOptions {
 export function mobileUi(opts: MobileOptions): Ui {
   const reports: Report[] = [];
   let unread = 0;
-  let sheet: '' | 'units' | 'reports' | 'menu' | 'pick' = '';
+  let sheet: '' | 'units' | 'reports' | 'menu' | 'pick' | 'orders' | 'details' = '';
+  let detailId = -1;        // the unit the details sheet shows
+  let lastInfoAsk = 0;
+  let lastCard = '';
+  let lastSheet = '';
   let picks: UnitView[] = [];
   let confirmRestart = false;
+  let savedNote = '';
+  // The scenario's objective and the score, for the menu.
+  const objectiveHtml = () => {
+    const o = state.view?.objective;
+    if (!o) return '';
+    if (o.points !== undefined) {
+      return `<h3>Sphere of influence</h3><p class="m-note"><b>${Math.round(o.influence_km2 ?? 0)} km\u00b2</b> under your influence now (${Math.round(o.held_km2 ?? 0)} held, ${Math.round(o.watched_km2 ?? 0)} in sight${o.contested_km2 ? `, ${Math.round(o.contested_km2)} contested` : ''}). Score: <b>${Math.round(o.points).toLocaleString('en')}</b>, a point for each km\u00b2 every hour.</p>`;
+    }
+    return `<h3>The contract</h3><p class="m-note">Break the <b>${escapeHtml(o.enemy ?? 'enemy')}</b>: ${o.enemy_effective ?? '?'} of its ${o.enemy_start ?? '?'} fighting platoons still above 30%. Yours: <b>${o.own_effective} of ${o.own_start}</b> (keep at least three).</p>`;
+  };
   let hexInfo: Hex | null = null;
   let root: HTMLElement | undefined;
   const q = <T extends HTMLElement>(sel: string) => root!.querySelector(sel) as T;
@@ -69,6 +85,7 @@ export function mobileUi(opts: MobileOptions): Ui {
         <div id="m-clock"><b id="m-time">--:--</b><span id="m-date"></span></div>
         <span id="m-weather"></span>
         <span id="m-contact" class="hidden">Contact</span>
+        <span id="m-score" class="hidden"></span>
         <div id="m-speeds" role="group" aria-label="Game speed"></div>
       </header>
       <div id="m-toasts" aria-live="polite"></div>
@@ -117,6 +134,9 @@ export function mobileUi(opts: MobileOptions): Ui {
       q('#m-date').textContent = parts.slice(0, -1).join(' ') + (v.night ? ' · night' : '');
       q('#m-weather').textContent = `${WEATHER[v.weather] ?? ''} · ${(v.visibility_m / 1000).toFixed(0)} km`;
     }
+    const pts = v?.objective?.points;
+    q('#m-score').classList.toggle('hidden', pts === undefined);
+    if (pts !== undefined) q('#m-score').textContent = `${Math.round(pts).toLocaleString('en')} pts`;
     q('#m-contact').classList.toggle('hidden', !state.capped);
     q('#m-contact').textContent = `Contact · ${SPEEDS[CONTACT_CAP]} min/s`;
     const play = q('#m-play');
@@ -176,11 +196,15 @@ export function mobileUi(opts: MobileOptions): Ui {
         ${members}
         <div class="m-bars">${bar('Strength', lead.strength)}${bar('Morale', lead.morale)}${bar('Fuel', lead.fuel)}${bar('Ammo', lead.ammo)}</div>
         <p class="m-state ${ls.pending ? 'pend' : ''}">${ls.pending ? escapeHtml(ls.text) : `${escapeHtml(state.team && t ? 'Team ' + ls.text : s.text)} · orders take ${lead.delay ?? '?'} min`}</p>
-        ${sel.militia ? '<p class="m-note">Militia hold their town and take no orders.</p>' : `<div class="m-row">
+        ${sel.militia ? '<p class="m-note">Militia hold their town and take no orders.</p><div class="m-row"><button class="m-plain" data-act="details">Details</button></div>' : `<div class="m-row">
           <button class="m-plain" data-act="hold">Hold</button>
+          <button class="m-go" data-act="orders">Orders</button>
+          <button class="m-plain" data-act="details">Details</button>
+        </div>
+        ${canTeam || detached ? `<div class="m-row">
           ${canTeam ? `<button class="m-plain" data-act="${state.team ? 'platoon' : 'team'}">${state.team ? 'This platoon only' : 'Whole team'}</button>` : ''}
           ${detached ? '<button class="m-plain" data-act="rejoin">Rejoin team</button>' : ''}
-        </div>
+        </div>` : ''}
         <p class="m-hint">Tap the map to move ${state.team && t ? 'the team' : 'it'}. Tap another of your units to follow it.</p>`}`;
     } else {
       const e = state.inspect >= 0 ? state.view?.units.find((u) => u.id === state.inspect) : undefined;
@@ -196,7 +220,9 @@ export function mobileUi(opts: MobileOptions): Ui {
       }
     }
     card.classList.toggle('hidden', !html);
-    card.innerHTML = html;
+    // Only when it changed: replacing the buttons under a finger would lose the tap.
+    if (html !== lastCard) card.innerHTML = html;
+    lastCard = html;
     document.body.classList.toggle('m-card-open', !!html);
   };
 
@@ -249,14 +275,34 @@ export function mobileUi(opts: MobileOptions): Ui {
         clearSelection();
         hexInfo = null;
         break;
+      case 'orders':
+        askInfo(true);
+        openSheet('orders');
+        return;
+      case 'details':
+        detailId = state.selected;
+        askInfo(true);
+        openSheet('details');
+        return;
     }
     changed();
+  };
+
+  // The details of the selection (and the unit the details sheet shows), at most every 2 s.
+  const askInfo = (now = false) => {
+    const t = performance.now();
+    if (!now && t - lastInfoAsk < 2000) return;
+    lastInfoAsk = t;
+    const ids = new Set(selectionIds());
+    if (detailId >= 0) ids.add(detailId);
+    requestInfo([...ids]);
   };
 
   // ---- sheets -------------------------------------------------------------------------------
 
   const openSheet = (which: typeof sheet) => {
     sheet = which;
+    lastSheet = '';
     confirmRestart = false;
     if (which === 'reports') {
       unread = 0;
@@ -277,8 +323,13 @@ export function mobileUi(opts: MobileOptions): Ui {
     el.classList.toggle('hidden', !sheet);
     document.body.classList.toggle('m-sheet-open', !!sheet);
     if (!sheet) return;
-    const body = q('#m-sheet-body');
+    const realBody = q('#m-sheet-body');
+    const body = { innerHTML: '' };
     const title = q('#m-sheet-title');
+    const flush = () => {
+      if (body.innerHTML !== lastSheet || realBody.childElementCount === 0) realBody.innerHTML = body.innerHTML;
+      lastSheet = body.innerHTML;
+    };
     if (sheet === 'units') {
       const own = (state.view?.units ?? []).filter((u) => u.own);
       const teams = state.view?.teams ?? [];
@@ -298,6 +349,17 @@ export function mobileUi(opts: MobileOptions): Ui {
       body.innerHTML = reports.length
         ? `<ol class="m-reports">${reports.map((r, i) => `<li class="${r.notice ? 'notice' : r.pause ? 'pause' : ''}" data-r="${i}">${r.clock ? `<span class="t">${escapeHtml(r.clock.slice(-5))}</span>` : ''}${escapeHtml(r.text)}</li>`).join('')}</ol>`
         : '<p class="m-note">Nothing yet.</p>';
+    } else if (sheet === 'orders') {
+      const m = ordersModel();
+      title.textContent = `Orders: ${selectionName()}`;
+      body.innerHTML = m ? ordersHtml(m) : '<p class="m-note">Select one of your units first.</p>';
+    } else if (sheet === 'details') {
+      const u = unitById(detailId);
+      const t = state.team ? teamOf(unitById(state.selected)) : undefined;
+      const info = state.info.get(detailId);
+      title.textContent = u?.name ?? 'Details';
+      const members = t ? `<div class="m-members">${selectionIds().map((id) => unitById(id)).filter(Boolean).map((x) => `<button data-detail="${x!.id}" class="${x!.id === detailId ? 'on' : ''}">${typeTag(x!)}${escapeHtml(x!.name ?? '')}</button>`).join('')}</div>` : '';
+      body.innerHTML = members + (info ? detailsHtml(info) : '<p class="m-note">Getting the details…</p>');
     } else if (sheet === 'pick') {
       title.textContent = 'Which one?';
       body.innerHTML = picks.map((u) => (u.own ? unitRow(u) : `<button class="m-unit" data-unit="${u.id}">${typeTag(u)}<span class="n foe">${escapeHtml(u.ghost ? 'Enemy, last seen' : u.name ?? 'Enemy')}</span></button>`)).join('');
@@ -308,7 +370,9 @@ export function mobileUi(opts: MobileOptions): Ui {
         if (install.canPrompt()) inst = '<button class="m-go m-wide" data-act="install">Install the app</button><p class="m-note">Opens full screen from your home screen, and starts faster.</p>';
         else if (install.ios()) inst = '<p class="m-note"><b>Install the app:</b> in Safari, tap Share, then <b>Add to Home Screen</b>.</p>';
       }
-      body.innerHTML = `${inst}
+      body.innerHTML = `${objectiveHtml()}${inst}
+        <div class="m-row"><button class="m-plain" data-act="save">Save now</button>${opts.local ? '<button class="m-plain" data-act="restart">Back to the title</button>' : ''}</div>
+        ${savedNote ? `<p class="m-note">${escapeHtml(savedNote)}</p>` : ''}
         <h3>How to play</h3>
         <ul class="m-help">
           <li><b>Select:</b> tap a unit. A platoon in a team selects its whole team; tap it again for the platoon alone.</li>
@@ -318,10 +382,11 @@ export function mobileUi(opts: MobileOptions): Ui {
           <li><b>Map:</b> drag to pan, pinch to zoom. Units shows your company; Centre jumps to the selection or the HQ.</li>
           <li><b>Time:</b> the clock runs in real time at the speed you pick; it slows to ${SPEEDS[CONTACT_CAP]} min/s in contact.</li>
         </ul>
-        ${opts.local ? (confirmRestart ? '<p class="m-note">Start the contract again from the beginning?</p><div class="m-row"><button class="m-ghost" data-act="restart-no">Keep playing</button><button class="m-go" data-act="restart-yes">Restart</button></div>' : '<button class="m-plain m-wide" data-act="restart">Restart the contract</button>') : ''}
+        ${opts.local && confirmRestart ? '<p class="m-note">Go back to the title? The game is saved first, so Continue brings you back here.</p><div class="m-row"><button class="m-ghost" data-act="restart-no">Keep playing</button><button class="m-go" data-act="restart-yes">Back to the title</button></div>' : ''}
         ${opts.site ? '<p class="m-note"><a href="https://spiralnet.io/wargaming/">More on spiralnet.io</a></p>' : ''}
         <p class="m-version">${escapeHtml(opts.version)}</p>`;
     }
+    flush();
   };
 
   const onSheetClick = async (ev: Event) => {
@@ -339,6 +404,29 @@ export function mobileUi(opts: MobileOptions): Ui {
       return;
     }
     if (!b) return;
+    if (b.dataset.cmd !== undefined) {
+      const kind = Number(b.dataset.cmd);
+      sendCmd(kind, Number(b.dataset.arg ?? 0));
+      navigator.vibrate?.(25);
+      if (kind >= 9) {
+        setTimeout(() => askInfo(true), 150); // standing orders: show the change on its way
+      } else {
+        openSheet('');
+      }
+      return;
+    }
+    if (b.dataset.act === 'hold' && sheet === 'orders') {
+      sendHold();
+      navigator.vibrate?.(25);
+      openSheet('');
+      return;
+    }
+    if (b.dataset.detail !== undefined) {
+      detailId = Number(b.dataset.detail);
+      askInfo(true);
+      renderSheet();
+      return;
+    }
     if (b.dataset.team !== undefined) {
       selectUnit(Number(b.dataset.team));
       centre();
@@ -372,8 +460,16 @@ export function mobileUi(opts: MobileOptions): Ui {
         renderSheet();
         break;
       case 'restart-yes':
+        await (window as unknown as { murksSave?: () => Promise<void> }).murksSave?.();
         location.reload();
         break;
+      case 'save': {
+        await (window as unknown as { murksSave?: () => Promise<void> }).murksSave?.();
+        const s = (state as { lastSave?: { ok: boolean } }).lastSave;
+        savedNote = s?.ok ? `Saved at ${state.view?.clock ?? ''}.` : 'This browser could not save the game.';
+        renderSheet();
+        break;
+      }
     }
   };
 
@@ -476,6 +572,10 @@ export function mobileUi(opts: MobileOptions): Ui {
       if (state.selected >= 0 && !unitById(state.selected)) clearSelection();
       renderCard();
       if (sheet === 'units' || sheet === 'reports') renderSheet();
+      if (sheet === 'orders' || sheet === 'details') askInfo();
+    },
+    onInfo() {
+      if (sheet === 'orders' || sheet === 'details') renderSheet();
     },
     onClock: showClock,
     onSelection: changed,

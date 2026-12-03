@@ -51,10 +51,29 @@ below. Portrait puts the controls along the bottom, landscape down the sides.
 | Tap an enemy | with a unit selected, a destination there; otherwise what is known about it |
 | Drag, pinch, double-tap | pan, zoom, zoom in |
 | Strip | play/pause, the clock, the weather, contact, the speed (1, 5, 30, 120 game min a second) |
-| Dock | Units (the company by team), Reports (with a count of new ones), Centre, Menu (how to play, install, restart) |
+| Card | the selection; Hold, **Orders** (every order and the standing orders), **Details** |
+| Dock | Units (the company by team), Reports (with a count of new ones), Centre, Menu (objective, save, how to play, install, back to the title) |
 
 Reports that matter (contact, losses, an order sent) also show as toasts; tap one to jump to
 the unit.
+
+### Every order, the details, saves (MRK-52, MRK-53)
+
+The card's **Orders** button opens every order the Godot menu has: Hold, Fall back, Regroup on
+the HQ, Rest & resupply, Dismount / Mount up, Rejoin team, Request reinforcements, and for
+engineers, build a field garage or supply depot where they stand (or why they can't). Below
+them, the standing orders: fire (at will / return fire / hold fire), break contact, stand-off
+and fire support pool, with a change on its way shown until it arrives. With a team selected
+an order goes to every platoon in it. **Details** shows what the commander knows: elements and
+crew, strength, morale, readiness, fuel and ammo, time to engage, ranges, HQ and command zone,
+team, squads and carriers, replacements and reinforcements, the engineers' work. On a desktop
+the same orders and details sit in the unit panel.
+
+The game saves itself in the browser (IndexedDB) every 15 game minutes while the clock runs
+and whenever the page is put away; the title then offers **Continue**. **New game** picks the
+scenario: the contract, or the sphere of influence (an HQ, a tank, a mech and engineers, no
+enemy, a score for the land under your influence each hour, shown in the strip). Menu has
+the objective, Save now and Back to the title. A finished contract is not kept.
 
 ```
 web/

@@ -4,7 +4,7 @@
 
 import { hexCenterX, hexCenterY, type Hex } from '../../shared/hex.ts';
 import { MoveMode } from '../../shared/murks.ts';
-import type { ClientMessage, GameEvent, SeatInfo, TeamView, UnitView, View } from '../../shared/protocol.ts';
+import { CMD, type ClientMessage, type GameEvent, type SeatInfo, type TeamView, type UnitInfo, type UnitView, type View } from '../../shared/protocol.ts';
 import type { LoadedMap } from './mapdata.ts';
 import type { MapRenderer } from './render.ts';
 
@@ -36,6 +36,7 @@ export const state = {
   centred: false,
   outcomeShown: false,
   game: null as unknown,  // the alpha's local game (tests)
+  info: new Map<number, UnitInfo>(), // unit details as last asked for (MRK-52)
 };
 
 export function send(msg: ClientMessage): void {
@@ -155,3 +156,48 @@ export type Report = Partial<GameEvent> & { text: string; notice?: boolean };
 
 // Team colours on the counters and in the lists (index = TeamView.color).
 export const TEAM_COLOURS = ['#ffd24a', '#5fd3c4', '#ff8fd0', '#a6e05a', '#ffa14a', '#b59cff', '#6fb6ff', '#e0e0e0'];
+
+// ---- the other orders and the details (MRK-52) -------------------------------------------
+
+// Ask for the details of some units; they arrive in state.info.
+export function requestInfo(ids: number[]): void {
+  for (const id of ids) send({ t: 'info', unit: id });
+}
+
+// An order for every platoon the selection stands for (as the Godot game does for a selection).
+export function sendCmd(kind: number, arg = 0): void {
+  const ids = selectionIds();
+  if (ids.length) send({ t: 'cmd', units: ids, kind, arg });
+}
+
+// What the orders sheet offers for the selection, from the units' details.
+export interface OrdersModel {
+  ids: number[];
+  infos: UnitInfo[];
+  lead?: UnitInfo;
+  canDismount: boolean;
+  canMount: boolean;
+  detached: boolean;
+  reinforce: number;       // vehicles short, with no request on the way
+  engineer?: UnitInfo;
+  militia: boolean;
+}
+
+export function ordersModel(): OrdersModel | null {
+  const ids = selectionIds();
+  if (!ids.length) return null;
+  const infos = ids.map((id) => state.info.get(id)).filter((i): i is UnitInfo => !!i && i.own);
+  const lead = state.info.get(orderUnit()?.id ?? -1) ?? infos[0];
+  const sel = unitById(state.selected);
+  return {
+    ids, infos, lead,
+    canDismount: infos.some((i) => i.can_dismount),
+    canMount: infos.some((i) => i.can_mount),
+    detached: !!sel && !!teamOf(sel) && !sel.leader && !sel.follow && !state.team,
+    reinforce: infos.reduce((n, i) => n + (i.vehicles_short && !i.reinf_count ? i.vehicles_short : 0), 0),
+    engineer: infos.find((i) => i.engineer),
+    militia: !!sel?.militia,
+  };
+}
+
+export const ORDER_KINDS = CMD;

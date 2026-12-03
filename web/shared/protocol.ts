@@ -71,9 +71,17 @@ export interface View {
   visibility_m: number;
   outcome: number;
   outcome_text: string;
+  scenario?: number;     // 0 contract, 1 three-way, 2 sphere of influence
+  objective?: Objective; // the company's side only
   units: UnitView[];
   teams: TeamView[];
   formations: { index: number; name: string }[];
+}
+
+export interface Objective {
+  own_effective: number; own_start: number;
+  enemy?: string; enemy_effective?: number; enemy_start?: number;
+  influence_km2?: number; held_km2?: number; watched_km2?: number; contested_km2?: number; points?: number;
 }
 
 // One of the side's teams: a leader and the platoons keeping station on it.
@@ -92,12 +100,61 @@ export interface EventBatch { next: number; events: GameEvent[] }
 
 export interface SeatInfo { taken: boolean; name: string }
 
+// The other orders (MRK-52): mk_command kinds.
+export const CMD = {
+  FallBack: 1, Regroup: 2, Rest: 3, Dismount: 4, Mount: 5, Rejoin: 6, Reinforce: 7, Build: 8,
+  Fire: 9, Break: 10, Standoff: 11, Pool: 12,
+} as const;
+export const CMD_NAMES: Record<number, string> = {
+  1: 'Fall back', 2: 'Regroup on the HQ', 3: 'Rest & resupply', 4: 'Dismount', 5: 'Mount up', 6: 'Rejoin team',
+  7: 'Reinforcements requested', 8: 'Building', 9: 'Fire orders', 10: 'Break contact', 11: 'Stand-off', 12: 'Fire support pool',
+};
+export const ROES = [
+  { name: 'At will', hint: 'engage anything in range and sight' },
+  { name: 'Return fire', hint: 'only shoot back when fired on' },
+  { name: 'Hold fire', hint: 'never fire; stays hidden' },
+];
+export const BREAKS = [
+  { name: 'Heavy loss', hint: 'falls back below 30% strength or morale 25' },
+  { name: 'Light loss', hint: 'falls back early: below 60% or morale 45' },
+  { name: 'Never', hint: 'holds on until morale collapses' },
+];
+export const STANDOFFS = [
+  { name: 'Company default', value: 255 }, { name: 'Fight', value: 0 }, { name: '1 km', value: 2 },
+  { name: '2 km', value: 4 }, { name: '3 km', value: 6 }, { name: 'Weapon range', value: 254 },
+];
+export const HK_GARAGE = 4;
+export const HK_DEPOT = 5;
+
+// A unit's details (mk_unit_info): own units in full, others only as seen.
+export interface UnitInfo {
+  id: number; type: number; type_name: string; mobility: number; alive: boolean; own: boolean;
+  seen?: boolean; seen_min?: number; location?: string;
+  name?: string; formation?: string; equipment?: string; crew?: number; elements?: number; elements_max?: number;
+  element_noun?: string; strength?: number; morale?: number; fuel?: number; ammo?: number; readiness?: number;
+  suppression?: number; pinned?: boolean; engaged?: boolean; acquire_min?: number; cycle_min?: number;
+  spot_km?: number; weapon_km?: number; gun?: string; gun_km?: number;
+  order?: number; mode?: number; moving?: boolean; resting?: boolean; militia?: boolean; orderable?: boolean;
+  delay?: number; order_in?: number;
+  roe?: number; brk?: number; standoff?: number; standoff_hexes?: number; fs_pool?: number;
+  stance_in?: number; pending_roe?: number; pending_brk?: number; pending_standoff?: number;
+  hq?: string; hq_km?: number; hq_zone_km?: number; in_zone?: boolean; radio_km?: number;
+  team?: string; team_role?: string; team_shape?: string; team_spacing_km?: number;
+  can_dismount?: boolean; can_mount?: boolean; squads_max?: number; squads_aboard?: number; squads_out?: number;
+  squads_km?: number; carrier?: string; carrier_alive?: boolean; carrier_km?: number;
+  squads_short?: number; replacements_pool?: number; at_trains?: boolean; vehicles_short?: number;
+  reinf_count?: number; reinf_in?: number;
+  engineer?: boolean; build_name?: string; build_left?: number; build_why?: string;
+}
+
 // Browser -> server
 export type ClientMessage =
   | { t: 'join'; seat: number; name: string; version: number }
   | { t: 'move'; unit: number; col: number; row: number; mode: number }
   | { t: 'hold'; unit: number }
   | { t: 'follow'; unit: number; target: number }
+  | { t: 'cmd'; units: number[]; kind: number; arg?: number }
+  | { t: 'info'; unit: number }
   | { t: 'speed'; index: number };
 
 // Server -> browser
@@ -109,5 +166,7 @@ export type ServerMessage =
   | { t: 'view'; view: View; speed: number; pace: number; capped: boolean }
   | { t: 'events'; events: GameEvent[] }
   | { t: 'order'; unit: number; delay: number; kind?: 'move' | 'hold' | 'follow'; target?: number; error?: string }
+  | { t: 'cmd'; kind: number; arg: number; count: number; lo: number; hi: number; failed: { unit: number; why: string }[] }
+  | { t: 'info'; unit: number; info: UnitInfo }
   | { t: 'notice'; text: string }
   | { t: 'error'; text: string };

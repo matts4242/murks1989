@@ -13,6 +13,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <string>
@@ -263,6 +264,59 @@ MK_EXPORT(mk_order_hold) int mk_order_hold(int side, int unit_id) {
     return w.order_hold(unit_id);
 }
 
+// Every other order a commander gives one unit (MRK-52), in one call. `kind`:
+//   1 fall back, 2 regroup on the HQ, 3 rest & resupply, 4 dismount, 5 mount up, 6 rejoin team,
+//   7 request reinforcements, 8 build (arg: 4 field garage, 5 supply depot, where they stand),
+//   9 fire (arg: 0 at will, 1 return fire, 2 hold fire), 10 break contact (arg: 0 heavy loss,
+//   1 light loss, 2 never), 11 stand-off (arg: 255 company default, 254 weapon range, 0 fight,
+//   else hexes), 12 fire support pool (arg 1-3).
+// Returns the command delay in minutes (0 for what takes effect at once), -1 when not possible
+// (mk_text then says why, when there is a reason to give), -2 when not that side's unit.
+MK_EXPORT(mk_command) int mk_command(int side, int unit_id, int kind, int arg) {
+    murks::World &w = W();
+    g_text.clear();
+    if (unit_id < 0 || unit_id >= (int)w.units.size()) return -2;
+    murks::Unit &u = w.units[unit_id];
+    if (u.side != side || !u.alive || u.removed) return -2;
+    if (u.militia && kind <= 8) {
+        g_text = u.name + " hold their town and take no orders.";
+        return -1;
+    }
+    switch (kind) {
+    case 1: return w.order_fall_back(unit_id);
+    case 2: return w.order_regroup(unit_id, false);
+    case 3: return w.order_regroup(unit_id, true);
+    case 4: return w.can_dismount(u) ? w.order_dismount(unit_id) : -1;
+    case 5: return w.can_mount(u) ? w.order_mount(unit_id) : -1;
+    case 6: return w.order_rejoin(unit_id);
+    case 7: {
+        std::string why;
+        const int d = w.request_reinforcements(unit_id, &why);
+        if (d < 0) g_text = why;
+        return d;
+    }
+    case 8: {
+        if (arg != murks::HK_GARAGE && arg != murks::HK_DEPOT) return -1;
+        const std::string err = w.build(unit_id, arg);
+        if (!err.empty()) {
+            g_text = err;
+            return -1;
+        }
+        return 0;
+    }
+    case 9: return (arg >= 0 && arg <= 2) ? w.set_stance(unit_id, arg, u.brk) : -1;
+    case 10: return (arg >= 0 && arg <= 2) ? w.set_stance(unit_id, u.roe, arg) : -1;
+    case 11:
+        if (arg != 255 && arg != murks::STANDOFF_WEAPONS && (arg < 0 || arg > 20)) return -1;
+        return w.set_standoff(unit_id, arg);
+    case 12:
+        if (arg < 1 || arg > murks::FS_POOLS) return -1;
+        w.set_fs_pool(unit_id, arg);
+        return 0;
+    }
+    return -1;
+}
+
 // ---- answers (JSON in mk_text) -----------------------------------------------------------
 
 // The map: size, name and towns. Returns the text length.
@@ -317,6 +371,29 @@ MK_EXPORT(mk_view) int mk_view(int side) {
     j.kv("visibility_m", (double)w.visibility_m);
     j.kv("outcome", (int)w.outcome());
     j.kv("outcome_text", w.outcome_text());
+    j.kv("scenario", (int)w.scenario);
+    // The objectives (MRK-53), for the company's side: fighting strength on both sides, and in
+    // the sphere-of-influence scenario the land it holds and the score.
+    if (side == murks::SIDE_PLAYER && !w.formations.empty()) {
+        j.open_obj("objective");
+        j.kv("own_effective", w.effective_combat_units(0));
+        j.kv("own_start", w.formations[0].start_combat);
+        const int sf = w.strike_formation();
+        if (sf >= 0) {
+            j.kv("enemy", w.formations[sf].name);
+            j.kv("enemy_effective", w.effective_combat_units(sf));
+            j.kv("enemy_start", w.formations[sf].start_combat);
+        }
+        if (w.influence_on()) {
+            const murks::InfluenceCount ic = w.influence_count();
+            j.kv("influence_km2", ic.km2());
+            j.kv("held_km2", ic.held * murks::HEX_KM2);
+            j.kv("watched_km2", ic.watched * murks::HEX_KM2);
+            j.kv("contested_km2", ic.contested * murks::HEX_KM2);
+            j.kv("points", w.influence_points);
+        }
+        j.close_obj();
+    }
     j.open_arr("units");
     for (const auto &u : w.units) {
         if (!u.alive || u.removed) continue;
@@ -358,6 +435,147 @@ MK_EXPORT(mk_view) int mk_view(int side) {
         j.close_obj();
     }
     j.close_arr();
+    j.close_obj();
+    return answer(j);
+}
+
+// What a commander knows about one of `side`'s units (MRK-52 details sheet), as JSON; for an
+// enemy, only what was seen. Returns the text length.
+MK_EXPORT(mk_unit_info) int mk_unit_info(int side, int unit_id) {
+    murks::World &w = W();
+    Json j;
+    j.open_obj();
+    if (unit_id < 0 || unit_id >= (int)w.units.size()) {
+        j.kv("error", "no such unit");
+        j.close_obj();
+        return answer(j);
+    }
+    const murks::Unit &u = w.units[unit_id];
+    const murks::UnitTypeInfo &ti = murks::unit_type_info(u.type);
+    const int64_t now = w.time_min;
+    j.kv("id", u.id);
+    j.kv("type", (int)u.type);
+    j.kv("type_name", ti.name);
+    j.kv("mobility", (int)ti.mobility);
+    j.kv("alive", u.alive);
+    if (u.side != side) {
+        j.kv("own", false);
+        j.kv("seen", valid_side(side) && w.seen_by(u, side));
+        if (valid_side(side)) {
+            j.kv("seen_min", (int64_t)(now - u.last_seen[side]));
+            j.kv("location", w.place_name(u.last_seen_pos[side]));
+        }
+        j.close_obj();
+        return answer(j);
+    }
+    j.kv("own", true);
+    j.kv("name", u.name);
+    j.kv("formation", w.formations[u.formation].name);
+    j.kv("equipment", u.equipment);
+    j.kv("crew", (int)std::lround(ti.crew * u.strength / 100.0f));
+    j.kv("elements", u.elements);
+    j.kv("elements_max", u.elements_max);
+    static const char *kNoun[murks::U_TYPE_COUNT] = {"vehicles", "vehicles", "vehicles", "squads", "vehicles", "guns", "trucks", "squads"};
+    j.kv("element_noun", kNoun[u.type < murks::U_TYPE_COUNT ? u.type : 0]);
+    j.kv("strength", (double)u.strength);
+    j.kv("morale", (double)u.morale);
+    j.kv("fuel", (double)u.fuel);
+    j.kv("ammo", (double)u.ammo);
+    j.kv("readiness", (double)u.readiness);
+    j.kv("suppression", (double)u.suppression);
+    j.kv("pinned", u.pinned);
+    j.kv("engaged", now - u.last_fired < 15 || now - u.last_hit < 15 || now - u.last_targeted < 15);
+    {
+        const murks::EngagementTime et = w.engagement_time(u);
+        j.kv("acquire_min", (double)et.acquire);
+        j.kv("cycle_min", (double)et.cycle);
+    }
+    j.kv("location", w.place_name(u.pos));
+    j.kv("spot_km", (double)(w.effective_spot_range(u) * 0.5));
+    j.kv("weapon_km", (double)(murks::World::weapon_range(u) * 0.5));
+    if (const murks::GunInfo *g = ti.indirect ? murks::gun_info(u.equipment) : nullptr) {
+        j.kv("gun", g->label);
+        j.kv("gun_km", (double)g->range_km);
+    }
+    j.kv("order", (int)u.order);
+    j.kv("mode", (int)u.mode);
+    j.kv("moving", u.moving());
+    j.kv("resting", u.resting);
+    j.kv("militia", u.militia);
+    j.kv("orderable", w.orderable(u));
+    j.kv("delay", w.command_delay(u));
+    if (u.pending.active) j.kv("order_in", (int64_t)(u.pending.activates_at - now));
+    // Standing orders, and a change on its way.
+    j.kv("roe", (int)u.roe);
+    j.kv("brk", (int)u.brk);
+    j.kv("standoff", (int)u.standoff);
+    j.kv("standoff_hexes", w.standoff_hexes(u));
+    j.kv("fs_pool", (int)u.fs_pool);
+    if (u.pending_stance.active) {
+        j.kv("stance_in", (int64_t)(u.pending_stance.activates_at - now));
+        j.kv("pending_roe", (int)u.pending_stance.roe);
+        j.kv("pending_brk", (int)u.pending_stance.brk);
+        j.kv("pending_standoff", (int)u.pending_stance.standoff);
+    }
+    // Command: the HQ above, its zone, the team.
+    const int hq = w.hq_above(u);
+    if (hq >= 0) {
+        const murks::Unit &h = w.units[hq];
+        const int dist = murks::hex_distance(u.pos, h.pos);
+        j.kv("hq", h.name);
+        j.kv("hq_km", dist * 0.5);
+        j.kv("hq_zone_km", w.command_zone(h) * 0.5);
+        j.kv("in_zone", dist <= w.command_zone(h));
+    }
+    j.kv("radio_km", murks::World::radio_range(u) * 0.5);
+    const bool grouped = u.group >= 0 && u.group < (int)w.groups.size() && w.groups[u.group].alive;
+    if (grouped) {
+        static const char *kShape[murks::FS_COUNT] = {"Keep layout", "Column", "Line", "Wedge"};
+        const murks::Group &g = w.groups[u.group];
+        j.kv("team", g.name);
+        j.kv("team_role", g.leader == u.id ? "leader" : (u.follow ? "in formation" : "detached"));
+        j.kv("team_shape", kShape[g.shape < murks::FS_COUNT ? g.shape : 0]);
+        j.kv("team_spacing_km", g.spacing * 0.5);
+    }
+    // Squads and their carriers.
+    j.kv("can_dismount", w.can_dismount(u));
+    j.kv("can_mount", w.can_mount(u));
+    if (u.dismounts >= 0) {
+        const murks::Unit &dm = w.units[u.dismounts];
+        j.kv("squads_max", dm.elements_max);
+        j.kv("squads_aboard", dm.embarked ? dm.elements : 0);
+        if (dm.alive) {
+            j.kv("squads_out", dm.elements);
+            j.kv("squads_km", murks::hex_distance(u.pos, dm.pos) * 0.5);
+        }
+    }
+    if (u.carrier >= 0) {
+        const murks::Unit &cv = w.units[u.carrier];
+        j.kv("carrier", cv.name);
+        j.kv("carrier_alive", cv.alive);
+        j.kv("carrier_km", murks::hex_distance(u.pos, cv.pos) * 0.5);
+    }
+    // Replacements and reinforcements.
+    if (const int short_n = w.squads_short(u); short_n > 0) {
+        j.kv("squads_short", short_n);
+        j.kv("replacements_pool", w.stock.replacements);
+        j.kv("at_trains", w.at_trains(u));
+    }
+    if (const int vs = w.vehicles_short(u); vs > 0) j.kv("vehicles_short", vs);
+    if (const murks::Reinforcement *rq = w.reinforcement_for(u.id)) {
+        j.kv("reinf_count", rq->count);
+        j.kv("reinf_in", (int64_t)std::max<int64_t>(0, rq->due - now));
+    }
+    // Engineers: the work under way, or why they cannot build where they stand.
+    if (u.type == murks::U_ENGINEER) {
+        j.kv("engineer", true);
+        if (u.build_kind) {
+            j.kv("build_name", murks::holding_kind_name(u.build_kind));
+            j.kv("build_left", (int64_t)std::max<int64_t>(0, u.build_done - now));
+        } else {
+            j.kv("build_why", w.build_check(u, murks::HK_DEPOT));
+        }
+    }
     j.close_obj();
     return answer(j);
 }

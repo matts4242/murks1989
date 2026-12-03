@@ -45,6 +45,7 @@ body.mobile #bar, body.mobile #units, body.mobile #detail, body.mobile #reports,
 #m-time { font-size: 20px; font-variant-numeric: tabular-nums; }
 #m-date { font-size: 12px; color: var(--dim); white-space: nowrap; }
 #m-weather { font-size: 12px; color: var(--dim); white-space: nowrap; }
+#m-score { font-size: 12px; font-weight: 700; color: #111; background: var(--accent); border-radius: 10px; padding: 3px 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 #m-contact { font-size: 12px; font-weight: 700; color: #111; background: #ff9f6b; border-radius: 10px; padding: 3px 8px; white-space: nowrap; }
 #m-speeds { margin-left: auto; display: flex; gap: 2px; background: #11161a; border: 1px solid var(--m-line); border-radius: 10px; padding: 2px; flex: none; }
 #m-speeds button { min-width: 42px; height: 40px; border: 0; border-radius: 8px; background: transparent; display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; line-height: 1; }
@@ -114,7 +115,7 @@ body.mobile #bar, body.mobile #units, body.mobile #detail, body.mobile #reports,
 .m-chips button { min-height: 52px; border: 1px solid var(--m-line); background: #232a2f; border-radius: 10px; text-align: left; padding: 6px 10px; display: flex; flex-direction: column; justify-content: center; }
 .m-chips button b { font-size: 15px; }
 .m-chips button small { font-size: 11px; color: var(--dim); line-height: 1.25; }
-.m-chips button.on { border-color: var(--accent); background: #3b3714; box-shadow: inset 0 0 0 1px var(--accent); }
+#m .m-chips button.on { border-color: var(--accent); background: #3b3714; box-shadow: inset 0 0 0 1px var(--accent); }
 
 /* ---- sheets ---- */
 body.m-sheet-open #m-toasts { display: none; }
@@ -158,3 +159,32 @@ body.m-sheet-open #m-toasts { display: none; }
   body.m-card-open #m-toasts { width: min(460px, calc(100vw - var(--m-rail) - var(--sal) - var(--sar) - min(360px, 44vw) - 30px)); }
   .m-chips { grid-template-columns: 1fr 1fr; }
 }
+
+/* ---- orders and details sheets (MRK-52); shared look with the desktop panel ---- */
+.o-note { margin: 8px 0; font-size: 14px; color: var(--dim); line-height: 1.45; }
+.o-note b { color: var(--text); }
+.o-h { font-size: 13px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; margin: 16px 0 6px; font-weight: 600; }
+.o-h small { text-transform: none; letter-spacing: 0; }
+.o-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0; }
+.o-btn { min-height: 56px; text-align: left; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--m-line); background: #232a2f; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+.o-btn b { font-size: 15px; }
+.o-btn small { font-size: 11px; color: var(--dim); line-height: 1.25; }
+.o-btn:active { background: #3b3714; border-color: var(--accent); }
+.o-btn:disabled { opacity: 0.4; }
+.o-seg { margin: 10px 0 12px; }
+.o-seg-label { font-size: 14px; margin-bottom: 6px; }
+.o-seg-label em { font-style: normal; color: #ffb020; font-size: 12px; margin-left: 6px; }
+.o-seg-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.o-seg-row button { flex: 1 1 auto; min-height: 44px; min-width: 64px; border-radius: 8px; border: 1px solid var(--m-line); background: #1b2126; padding: 0 10px; font-size: 14px; }
+#m .o-seg-row button.on { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 700; }
+.o-seg-hint { font-size: 12px; color: var(--dim); margin-top: 4px; }
+.d-head { display: flex; flex-direction: column; gap: 2px; margin: 6px 0 4px; }
+.d-head b { font-size: 17px; }
+.d-head span { font-size: 13px; color: var(--dim); }
+.d-head .foe { color: var(--foe); }
+.d-t { width: 100%; border-collapse: collapse; font-size: 14px; }
+.d-t td { padding: 6px 0; border-top: 1px solid #262e33; vertical-align: top; }
+.d-t td:first-child { color: var(--dim); width: 42%; padding-right: 8px; }
+.d-t td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.d-t em.warn { font-style: normal; color: #ffb38a; }
+#m-sheet-body .m-members button.on { border-color: var(--accent); }

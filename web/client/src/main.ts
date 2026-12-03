@@ -10,11 +10,12 @@
 // URL: ?seat=0&name=Anna joins at once (server tests); ?start starts the alpha at once;
 //      &zoom=32 pixels per hex; &at=col,row; &ui=mobile or desktop forces a layout.
 
-import { PROTOCOL_VERSION, SEAT_NAMES, SPEEDS, type ServerMessage } from '../../shared/protocol.ts';
+import { BREAKS, CMD, CMD_NAMES, PROTOCOL_VERSION, ROES, SEAT_NAMES, SPEEDS, STANDOFFS, type ServerMessage } from '../../shared/protocol.ts';
 import { TEAM_COLOURS, escapeHtml, orderUnit, selectionIds, send, sendHold, state, teamOf, togglePause, unitById, type Report } from './app.ts';
 import { desktopUi } from './desktop.ts';
 import { registerWorker, watchInstall } from './install.ts';
-import { startLocal } from './local.ts';
+import { prepareLocal, type LocalGame, type ScenarioName } from './local.ts';
+import { clearSave, readSave, writeSave } from './saves.ts';
 import { loadServerMap } from './mapdata.ts';
 import { mobileUi } from './mobile.ts';
 import { MapRenderer } from './render.ts';
@@ -22,7 +23,8 @@ import type { Ui } from './ui.ts';
 
 const SITE = import.meta.env.MODE === 'site'; // the alpha on spiralnet.io
 const LOCAL = import.meta.env.MODE === 'alpha' || SITE;
-const VERSION = 'alpha 0.2';
+const VERSION = 'alpha 0.3';
+const AUTOSAVE_MIN = 15; // game minutes between autosaves while the clock runs (MRK-53)
 const OUT_VICTORY = 1;
 const params = new URLSearchParams(location.search);
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -66,23 +68,75 @@ async function startAlpha(): Promise<void> {
   $('home-link').classList.toggle('hidden', !SITE);
   const loading = $('loading');
   const start = $<HTMLButtonElement>('start');
-  try {
-    const game = await startLocal(onMessage, (t) => (loading.textContent = t));
-    state.map = game.map;
-    state.send = game.send;
-    state.game = game;
-  } catch (err) {
-    loading.textContent = `Could not start: ${err}`;
-    return;
-  }
+  let scenario: ScenarioName = 'contract';
+  document.querySelectorAll<HTMLButtonElement>('#scenarios .scn').forEach((b) => {
+    b.onclick = () => {
+      scenario = b.dataset.scn as ScenarioName;
+      document.querySelectorAll<HTMLButtonElement>('#scenarios .scn').forEach((x) => {
+        x.classList.toggle('on', x === b);
+        x.setAttribute('aria-checked', String(x === b));
+      });
+    };
+  });
+  let game: LocalGame;
+  const [save] = await Promise.all([
+    readSave(),
+    prepareLocal(onMessage, (t) => (loading.textContent = t)).then((g) => (game = g)).catch((err) => {
+      loading.textContent = `Could not start: ${err}`;
+    }),
+  ]);
+  if (!game!) return;
+  state.map = game.map;
+  state.game = game;
   loading.textContent = '';
-  start.disabled = false;
-  start.textContent = 'Take the contract';
-  start.onclick = () => {
+  const begin = (name: ScenarioName, bytes?: Uint8Array) => {
     start.disabled = true;
+    ($('continue') as HTMLButtonElement).disabled = true;
+    if (!game.begin(name, bytes)) {
+      report({ text: 'The saved game is from an older version of the game and could not be loaded. Starting a new one.', notice: true });
+    }
+    state.send = game.send;
+    autosave(game);
     send({ t: 'join', seat: 0, name: 'You', version: PROTOCOL_VERSION });
   };
-  if (params.has('start')) start.click();
+  if (save) {
+    $('continue-box').classList.remove('hidden');
+    $('continue-note').textContent = `${save.scenario === 'influence' ? 'Sphere of influence' : 'The contract'}, ${save.clock}${save.version !== __FILES_V__ ? ' (saved by an older version: it may not load)' : ''}.`;
+    $('continue').onclick = () => begin(save.scenario === 'influence' ? 'influence' : 'contract', save.bytes);
+    $('start-note').classList.remove('hidden');
+  }
+  start.disabled = false;
+  start.textContent = 'Start';
+  start.onclick = () => begin(scenario);
+  if (params.has('continue') && save) $('continue').click();
+  else if (params.has('start')) {
+    const pick = params.get('start');
+    if (pick === 'influence') scenario = 'influence';
+    start.click();
+  }
+}
+
+// Saves the game in the browser every AUTOSAVE_MIN game minutes while the clock runs, and
+// whenever the page is put away (a phone may close it then).
+function autosave(game: LocalGame): void {
+  let lastTime = -1;
+  let busy = false;
+  const save = async (why: string) => {
+    const v = state.view;
+    if (!v || busy || v.time === lastTime || state.outcomeShown) return;
+    busy = true;
+    lastTime = v.time;
+    const ok = await writeSave({ version: __FILES_V__, scenario: game.scenario, time: v.time, clock: v.clock, saved: Date.now(), bytes: game.sim.save() });
+    busy = false;
+    (state as { lastSave?: { time: number; why: string; ok: boolean } }).lastSave = { time: v.time, why, ok };
+  };
+  setInterval(() => {
+    const v = state.view;
+    if (v && state.speed > 0 && v.time - Math.max(lastTime, 0) >= AUTOSAVE_MIN && v.outcome === 0) void save('timer');
+  }, 2000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') void save('hidden'); });
+  window.addEventListener('pagehide', () => void save('pagehide'));
+  (window as unknown as { murksSave: () => Promise<void> }).murksSave = () => save('menu');
 }
 
 // ---- messages ----------------------------------------------------------------------------
@@ -153,6 +207,23 @@ async function onMessage(m: ServerMessage): Promise<void> {
       report({ text: `${who}: ${what}, arrives in ${m.delay} min.`, notice: true, unit: m.unit });
       break;
     }
+    case 'cmd': {
+      const what = m.kind === CMD.Fire ? `Fire: ${ROES[m.arg]?.name}` : m.kind === CMD.Break ? `Break contact: ${BREAKS[m.arg]?.name.toLowerCase()}`
+        : m.kind === CMD.Standoff ? `Stand-off: ${STANDOFFS.find((s) => s.value === m.arg)?.name ?? m.arg}` : m.kind === CMD.Pool ? `Fire support pool ${m.arg}`
+        : CMD_NAMES[m.kind] ?? 'Order';
+      if (m.count === 0) {
+        report({ text: `${what}: ${m.failed[0]?.why || 'not possible for this unit.'}`, notice: true });
+      } else {
+        const n = m.count + m.failed.length > 1 ? `${m.count} platoon${m.count === 1 ? '' : 's'}, ` : '';
+        const when = m.kind === CMD.Build ? 'work starts now (24 hours if they stay)' : m.hi <= 0 ? 'at once' : m.lo === m.hi ? `arrives in ${m.lo} min` : `arrives in ${m.lo}-${m.hi} min`;
+        report({ text: `${what}: ${n}${when}.`, notice: true });
+      }
+      break;
+    }
+    case 'info':
+      state.info.set(m.unit, m.info);
+      ui.onInfo?.(m.unit);
+      break;
     case 'notice':
       if (!LOCAL) report({ text: m.text, notice: true });
       break;
@@ -378,7 +449,10 @@ function showOutcome(): void {
   const v = state.view;
   if (!v || v.outcome === 0 || state.outcomeShown || state.seat !== 0) return;
   state.outcomeShown = true;
-  if (LOCAL) send({ t: 'speed', index: 0 });
+  if (LOCAL) {
+    send({ t: 'speed', index: 0 });
+    void clearSave(); // a finished contract is not one to continue
+  }
   const won = v.outcome === OUT_VICTORY;
   $('overlay').classList.remove('hidden');
   $('outcome').classList.remove('hidden');

@@ -91,6 +91,8 @@ export class Room {
       case 'move': return this.orderMove(p, msg.unit, msg.col, msg.row, msg.mode);
       case 'hold': return this.orderHold(p, msg.unit);
       case 'follow': return this.orderFollow(p, msg.unit, msg.target);
+      case 'cmd': return this.command(p, msg.units, msg.kind, msg.arg ?? 0);
+      case 'info': return this.info(p, msg.unit);
       case 'speed':
         if (p.seat < 0) return this.send(p, { t: 'error', text: 'Take a seat first.' });
         return this.setSpeed(msg.index, p.name);
@@ -131,6 +133,32 @@ export class Room {
       error: delay === -2 ? 'Not your unit.' : delay < 0 ? 'It is already in that team.' : undefined,
     });
     this.viewDirty = true;
+  }
+
+  // The other orders (MRK-52), to each unit given. One reply: how many took it, the range of
+  // delays, and the units that could not, with why.
+  private command(p: Player, units: number[], kind: number, arg: number): void {
+    if (p.seat < 0 || !Array.isArray(units)) return;
+    let lo = Infinity, hi = -Infinity, count = 0;
+    const failed: { unit: number; why: string }[] = [];
+    for (const id of units.slice(0, 64)) {
+      const r = this.sim.command(SEAT_SIDES[p.seat], id | 0, kind | 0, arg | 0);
+      if (r.delay >= 0) {
+        count++;
+        lo = Math.min(lo, r.delay);
+        hi = Math.max(hi, r.delay);
+      } else {
+        failed.push({ unit: id, why: r.delay === -2 ? 'Not your unit.' : r.why });
+      }
+    }
+    this.send(p, { t: 'cmd', kind, arg, count, lo: count ? lo : -1, hi: count ? hi : -1, failed });
+    this.viewDirty = true;
+  }
+
+  private info(p: Player, unit: number): void {
+    if (p.seat < 0) return;
+    const text = this.sim.unitInfoText(SEAT_SIDES[p.seat], unit | 0);
+    if (p.link.isOpen()) p.link.send(`{"t":"info","unit":${unit | 0},"info":${text}}`);
   }
 
   private orderHold(p: Player, unit: number): void {
