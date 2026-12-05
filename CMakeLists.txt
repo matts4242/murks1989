@@ -60,6 +60,9 @@ target_link_libraries(team_detach_test PRIVATE murks_core)
 # Follow in formation: a platoon or team joins another unit's team (MRK-51). build/follow_test
 add_executable(follow_test tests/follow_test.cpp)
 target_link_libraries(follow_test PRIVATE murks_core)
+# Field garages build tanks and mech vehicles (MRK-73). build/garage_test
+add_executable(garage_test tests/garage_test.cpp)
+target_link_libraries(garage_test PRIVATE murks_core)
 
 # Checks the planning map against the rules (going, line of sight, tints). build/planning_test
 add_executable(planning_test tests/planning_test.cpp)

@@ -225,3 +225,23 @@ body.picking #map { cursor: crosshair; }
 @media (max-width: 760px) {
   #company { left: 8px; right: 8px; width: auto; }
 }
+
+/* Map tools in the desktop panel (MRK-56). */
+#company .t-key { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+#company .t-key > div { display: grid; grid-template-columns: 18px 1fr; gap: 6px; align-items: start; }
+#company .t-key i { width: 16px; height: 11px; border-radius: 2px; border: 1px solid rgba(255,255,255,0.25); margin-top: 2px; }
+#company .t-key span { display: flex; flex-direction: column; font-size: 12px; }
+#company .t-key small { color: var(--dim); font-size: 11px; }
+#company .t-mark { border-top: 1px solid #262e33; padding: 5px 0 2px; }
+#company .t-kind { font-size: 10px; text-transform: uppercase; color: var(--dim); }
+#company .o-grid.t3 { grid-template-columns: repeat(3, 1fr); }
+#company .t-name { width: 100%; box-sizing: border-box; font: inherit; padding: 5px 7px; margin: 4px 0; border-radius: 3px; border: 1px solid var(--line); background: #1d2328; color: var(--text); }
+#company .t-mobs { display: flex; flex-direction: column; gap: 3px; margin: 6px 0; }
+#company .t-mob { display: grid; grid-template-columns: 10px 64px 1fr; gap: 6px; align-items: center; text-align: left; padding: 3px 6px; border-radius: 3px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+#company .t-mob.on { border-color: var(--accent); }
+#company .t-mob i { width: 10px; height: 10px; border-radius: 50%; }
+#company .t-mob span { color: var(--dim); }
+#company .t-profile { display: block; width: 100%; height: 100px; margin: 6px 0 2px; background: #1d2328; border-radius: 3px; }
+#company .m-x { background: transparent; border: 0; color: var(--dim); font-size: 16px; cursor: pointer; align-self: flex-end; }
+#company .m-hint { color: var(--dim); font-size: 11px; }
+#company .o-grid.c-shop { grid-template-columns: 1fr; }

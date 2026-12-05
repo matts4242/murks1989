@@ -349,6 +349,7 @@ int World::spawn(int formation, int8_t side, UnitType type, const std::string &n
 void World::setup_scenario(int extra_groups, int kind) {
     units.clear();
     reinforcements.clear();
+    garage_jobs.clear();
     formations.clear();
     groups.clear();
     holdings.clear();
@@ -4353,6 +4354,7 @@ void World::update_logistics() {
     replace_losses(hq, acting);
     deliver_reinforcements(hq);
     update_building();
+    update_garages();
     stock.personnel = 0;
     for (auto &u : units) {
         if (!u.alive || u.side != SIDE_PLAYER) continue;
@@ -4517,7 +4519,7 @@ const Reinforcement *World::reinforcement_for(int unit_id) const {
 int World::vehicles_short(const Unit &u) const {
     if (!u.alive || u.side != SIDE_PLAYER || u.militia || u.type == U_INFANTRY) return 0;
     if (reinforcement_for(u.id)) return 0;
-    return std::max(0, u.elements_max - u.elements);
+    return std::max(0, u.elements_max - u.elements - vehicles_on_order(u.id)); // garage work counts too
 }
 
 int World::request_reinforcements(int unit_id, std::string *why) {
@@ -4542,6 +4544,257 @@ int World::request_reinforcements(int unit_id, std::string *why) {
                fmt("%s: %d %s requested from the rear; they should reach the trains in %d to %d days.", u.name.c_str(), n,
                    n == 1 ? "vehicle" : "vehicles", REINF_MIN_DELAY_MIN / 1440, (REINF_MIN_DELAY_MIN + REINF_EXTRA_DELAY_MIN) / 1440));
     return (int)(r.due - time_min);
+}
+
+// ---- field garages (MRK-73) ----------------------------------------------------------------
+
+static const GarageModel kGarageModels[] = {
+    // key        DM        minutes   crew
+    {"T-55A", 200000.0, 72 * 60, 4}, {"T-55AM", 220000.0, 72 * 60, 4}, {"T-55", 200000.0, 72 * 60, 4},
+    {"T-54", 180000.0, 72 * 60, 4},  {"T-62", 260000.0, 84 * 60, 4},   {"BMP-1", 180000.0, 48 * 60, 3},
+    {"BMP-2", 260000.0, 60 * 60, 3}, {"BTR-60PB", 80000.0, 36 * 60, 3}, {"BTR-70", 90000.0, 36 * 60, 3},
+    {"MT-LB", 70000.0, 36 * 60, 2},
+};
+
+const GarageModel &garage_model(const std::string &e, int type) {
+    auto alnum = [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
+    for (const GarageModel &m : kGarageModels) {
+        const size_t n = std::strlen(m.key);
+        for (size_t at = e.find(m.key); at != std::string::npos; at = e.find(m.key, at + 1))
+            if ((at == 0 || !alnum(e[at - 1])) && (at + n == e.size() || !alnum(e[at + n]))) return m;
+    }
+    return type == U_MECH ? kGarageModels[5] : kGarageModels[0]; // BMP-1, T-55A
+}
+
+static const char *garage_job_name(int kind) {
+    static const char *n[GJ_COUNT] = {"Make up losses", "New tank platoon", "New mech platoon"};
+    return kind >= 0 && kind < GJ_COUNT ? n[kind] : "?";
+}
+
+int World::vehicles_on_order(int unit_id) const {
+    int n = 0;
+    if (const Reinforcement *r = reinforcement_for(unit_id)) n += r->count;
+    for (const auto &j : garage_jobs)
+        if (j.kind == GJ_MAKE_UP && j.unit == unit_id) n += j.count - j.handed;
+    return n;
+}
+
+// Fills `out` with what the order would be and returns why it can't be given ("" when it can).
+std::string World::garage_option_why(int garage, int kind, int unit_id, GarageOption &out) const {
+    out = GarageOption{};
+    out.kind = (uint8_t)kind;
+    out.unit = unit_id;
+    if (kind < 0 || kind >= GJ_COUNT) return "no such work";
+    if (garage < 0 || garage >= (int)holdings.size()) return "no such garage";
+    const Holding &h = holdings[garage];
+    if (h.kind != HK_GARAGE || h.wrecked || h.owner != SIDE_PLAYER) return "only a field garage of the company's own builds vehicles";
+    if (kind == GJ_MAKE_UP) {
+        if (unit_id < 0 || unit_id >= (int)units.size()) return "no such platoon";
+        const Unit &u = units[unit_id];
+        if (!u.alive || u.side != SIDE_PLAYER || u.militia || (u.type != U_TANK && u.type != U_MECH))
+            return "the garage builds tanks and mech vehicles only";
+        const GarageModel &m = garage_model(u.equipment, u.type);
+        out.model = m.key;
+        out.count = std::max(0, u.elements_max - u.elements - vehicles_on_order(unit_id));
+        out.dm = out.count * m.dm;
+        out.men = out.count * m.crew;
+        out.hours = out.count * m.minutes / 60;
+        if (out.count <= 0) return u.elements >= u.elements_max ? "nothing is missing" : "the vehicles missing are already on order";
+    } else {
+        const bool tank = kind == GJ_TANK_PLATOON;
+        const GarageModel &m = tank ? kGarageModels[0] : kGarageModels[5];
+        const CarrierInfo *ci = tank ? nullptr : carrier_info(m.key);
+        out.model = m.key;
+        out.count = tank ? GARAGE_NEW_TANKS : GARAGE_NEW_MECH;
+        out.dm = out.count * m.dm;
+        out.men = out.count * (m.crew + (ci ? ci->men : 0));
+        out.hours = out.count * m.minutes / 60;
+    }
+    int queued = 0;
+    for (const auto &j : garage_jobs)
+        if (j.garage == garage) ++queued;
+    if (queued >= GARAGE_MAX_JOBS) return fmt("the garage has %d jobs in hand already", queued);
+    if (stock.cash < out.dm) return fmt("it costs DM %.0f; the company has DM %.0f", out.dm, stock.cash);
+    if (stock.replacements < out.men)
+        return fmt("it needs %d men from the replacement pool, which has %d: levy men in a town", out.men, stock.replacements);
+    return "";
+}
+
+std::vector<GarageOption> World::garage_options(int garage) const {
+    std::vector<GarageOption> out;
+    GarageOption o;
+    for (int k : {GJ_TANK_PLATOON, GJ_MECH_PLATOON}) {
+        o.why = garage_option_why(garage, k, -1, o);
+        out.push_back(o);
+    }
+    for (const auto &u : units) {
+        if (!u.alive || u.side != SIDE_PLAYER || u.militia || (u.type != U_TANK && u.type != U_MECH)) continue;
+        if (u.elements >= u.elements_max) continue;
+        o.why = garage_option_why(garage, GJ_MAKE_UP, u.id, o);
+        out.push_back(o);
+    }
+    return out;
+}
+
+std::string World::order_garage_job(int garage, int kind, int unit_id) {
+    GarageOption o;
+    const std::string why = garage_option_why(garage, kind, unit_id, o);
+    if (!why.empty()) return why;
+    const GarageModel &m = garage_model(o.model, kind == GJ_MECH_PLATOON ? U_MECH : U_TANK);
+    GarageJob j;
+    j.garage = garage;
+    j.kind = (uint8_t)kind;
+    j.unit = kind == GJ_MAKE_UP ? unit_id : -1;
+    j.count = o.count;
+    j.ordered = time_min;
+    j.dm_each = m.dm;
+    j.minutes_each = m.minutes;
+    j.crew_each = m.crew;
+    j.squad_men = o.men - o.count * m.crew;
+    j.model = o.model;
+    stock.cash -= o.dm;
+    stock.replacements -= o.men;
+    garage_jobs.push_back(j);
+    const Holding &h = holdings[garage];
+    const std::string what = kind == GJ_MAKE_UP ? fmt("%d %s for %s", o.count, o.model.c_str(), units[unit_id].name.c_str())
+                                                : fmt("a %s (%dx %s)", kind == GJ_TANK_PLATOON ? "tank platoon" : "mech platoon", o.count, o.model.c_str());
+    push_event(EV_SUPPLY, j.unit, false,
+               fmt("The %s orders %s: DM %.0f paid, %d men from the replacement pool, about %d days' work.", h.name.c_str(),
+                   what.c_str(), o.dm, o.men, (o.hours + 23) / 24));
+    return "";
+}
+
+bool World::cancel_garage_job(int index) {
+    if (index < 0 || index >= (int)garage_jobs.size()) return false;
+    const GarageJob j = garage_jobs[index];
+    const int begun = j.built + (j.due >= 0 ? 1 : 0);
+    const int unbuilt = std::max(0, j.count - begun);
+    const int men_back = (j.count - j.handed) * j.crew_each + (j.kind == GJ_MECH_PLATOON ? j.squad_men : 0);
+    stock.cash += unbuilt * j.dm_each;
+    stock.replacements += men_back;
+    garage_jobs.erase(garage_jobs.begin() + index);
+    const std::string garage = j.garage >= 0 && j.garage < (int)holdings.size() ? holdings[j.garage].name : std::string("garage");
+    push_event(EV_SUPPLY, j.unit, false,
+               fmt("%s: %s cancelled. DM %.0f and %d men come back%s.", garage.c_str(), garage_job_name(j.kind), unbuilt * j.dm_each,
+                   men_back, begun > 0 ? "; what was begun or built is lost to the books" : ""));
+    return true;
+}
+
+void World::update_garages() {
+    // Work: per garage, the first job still to build gets an hour on its vehicle in work.
+    for (int g = 0; g < (int)holdings.size(); ++g) {
+        const Holding &h = holdings[g];
+        if (h.kind != HK_GARAGE || h.wrecked || h.owner != SIDE_PLAYER) continue;
+        for (auto &j : garage_jobs) {
+            if (j.garage != g || j.built >= j.count) continue;
+            if (j.due < 0) {
+                j.due = time_min + j.minutes_each;
+            } else if (time_min >= j.due) {
+                ++j.built;
+                j.due = j.built < j.count ? time_min + j.minutes_each : -1;
+                if (j.kind == GJ_MAKE_UP && j.unit >= 0 && j.unit < (int)units.size())
+                    push_event(EV_SUPPLY, j.unit, false,
+                               fmt("The %s has a %s ready for %s: it waits there for the platoon (%d of %d).", h.name.c_str(),
+                                   j.model.c_str(), units[j.unit].name.c_str(), j.built, j.count));
+                else if (j.built < j.count)
+                    push_event(EV_SUPPLY, -1, false,
+                               fmt("The %s: %s %d of %d done for the new platoon.", h.name.c_str(), j.model.c_str(), j.built, j.count));
+            }
+            break; // one vehicle at a time
+        }
+    }
+    // Finished work: new platoons join; vehicles go to their platoon when it stands at the garage.
+    for (size_t i = 0; i < garage_jobs.size();) {
+        GarageJob &j = garage_jobs[i];
+        const Holding &h = holdings[j.garage];
+        if (h.wrecked || h.owner != SIDE_PLAYER) { // the work and what was paid for it are lost
+            push_event(EV_SUPPLY, j.unit, true, fmt("The work at the %s is lost with the garage: %s.", h.name.c_str(), garage_job_name(j.kind)));
+            garage_jobs.erase(garage_jobs.begin() + (long)i);
+            continue;
+        }
+        if (j.kind != GJ_MAKE_UP) {
+            if (j.built < j.count) {
+                ++i;
+                continue;
+            }
+            const bool tank = j.kind == GJ_TANK_PLATOON;
+            const UnitType type = tank ? U_TANK : U_MECH;
+            int n = 1;
+            for (const auto &o : units)
+                if (o.side == SIDE_PLAYER && o.type == type && o.carrier < 0) ++n;
+            static const char *ord[] = {"1st", "2nd", "3rd"};
+            const std::string name = fmt("%s %s", n <= 3 ? ord[n - 1] : fmt("%dth", n).c_str(), tank ? "Tank" : "Mech");
+            int f = 0;
+            for (int k = 0; k < (int)formations.size(); ++k)
+                if (formations[k].side == SIDE_PLAYER) { f = k; break; }
+            std::vector<int> taken;
+            for (const auto &o : units)
+                if (o.alive) taken.push_back(map.index(o.pos));
+            const int id = spawn(f, SIDE_PLAYER, type, name, fmt("%dx %s", j.count, j.model.c_str()), h.pos, taken);
+            Unit &u = units[id];
+            u.morale = GARAGE_NEW_MORALE;
+            u.readiness = GARAGE_NEW_READINESS;
+            u.ai_next = time_min;
+            // Fuel and ammunition from the company's stores, as far as they go.
+            const auto &ti = unit_type_info(type);
+            const double want_l = ti.fuel_litres, want_t = ti.ammo_tonnes;
+            const double l = std::min(want_l, std::max(0.0, stock.diesel_l)), t = std::min(want_t, std::max(0.0, stock.ammo_t));
+            stock.diesel_l -= l;
+            stock.ammo_t -= t;
+            u.fuel = want_l > 0 ? (float)(100.0 * l / want_l) : 100.0f;
+            u.ammo = want_t > 0 ? (float)(100.0 * t / want_t) : 100.0f;
+            if (type == U_MECH) {
+                add_dismounts(id);
+                units[units[id].dismounts].morale = GARAGE_NEW_MORALE;
+            }
+            stock.personnel += j.count * j.crew_each + j.squad_men;
+            rebuild_buckets();
+            update_zones();
+            push_event(EV_SUPPLY, id, true,
+                       fmt("%s (%dx %s) is ready at the %s and joins the company%s.", name.c_str(), j.count, j.model.c_str(), h.name.c_str(),
+                           u.fuel < 99.0f || u.ammo < 99.0f ? fmt(", short of fuel or ammunition (%d%% fuel, %d%% ammunition)", (int)u.fuel, (int)u.ammo).c_str() : ""));
+            diary_note(fmt("%s joined the company from the %s.", name.c_str(), h.name.c_str()));
+            garage_jobs.erase(garage_jobs.begin() + (long)i);
+            continue;
+        }
+        Unit &u = units[j.unit];
+        if (!u.alive) {
+            push_event(EV_SUPPLY, -1, false, fmt("The vehicles the %s was building for %s have no platoon to go to.", h.name.c_str(), u.name.c_str()));
+            garage_jobs.erase(garage_jobs.begin() + (long)i);
+            continue;
+        }
+        const int ready = j.built - j.handed;
+        if (ready > 0 && at_garage(u) && hex_distance(u.pos, h.pos) <= GARAGE_REACH) {
+            const int n = std::min(ready, u.elements_max - u.elements);
+            if (n > 0) {
+                const float e = (float)u.elements;
+                u.morale = (u.morale * e + REINFORCEMENT_MORALE * n) / (e + n);
+                const auto &ti = unit_type_info(u.type);
+                const double want_l = ti.fuel_litres * n / u.elements_max, want_t = ti.ammo_tonnes * n / u.elements_max;
+                const double l = std::min(want_l, std::max(0.0, stock.diesel_l)), t = std::min(want_t, std::max(0.0, stock.ammo_t));
+                stock.diesel_l -= l;
+                stock.ammo_t -= t;
+                const float nf = want_l > 0 ? (float)(100.0 * l / want_l) : 100.0f, na = want_t > 0 ? (float)(100.0 * t / want_t) : 100.0f;
+                u.fuel = (u.fuel * e + nf * n) / (e + n);
+                u.ammo = (u.ammo * e + na * n) / (e + n);
+                u.elements += n;
+                u.strength = 100.0f * u.elements / u.elements_max;
+                stock.personnel += n * j.crew_each;
+                push_event(EV_SUPPLY, u.id, true,
+                           fmt("%s takes over %d %s from the %s: %d of %d vehicles.", u.name.c_str(), n, j.model.c_str(), h.name.c_str(),
+                               u.elements, u.elements_max));
+            }
+            j.handed += ready; // a platoon with no room left keeps none of them: they stay spares
+            if (n < ready)
+                push_event(EV_SUPPLY, u.id, false, fmt("%s has no room for %d %s: they stay at the garage, lost to the books.",
+                                                       u.name.c_str(), ready - n, j.model.c_str()));
+        }
+        if (j.handed >= j.count) {
+            garage_jobs.erase(garage_jobs.begin() + (long)i);
+            continue;
+        }
+        ++i;
+    }
 }
 
 void World::deliver_reinforcements(int hq) {
@@ -4913,7 +5166,7 @@ bool World::set_start_time(int day, int hour) {
 // ------------------------------------------------------------------------------------
 
 namespace {
-constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'M'}; // v22: the seat of the company; v21: the war diary; v20: sphere of influence (test scenario; v19, officers, is on its own branch); v18: fire plans; v17: no-fire areas, danger close; v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
+constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'N'}; // v23: garage work (MRK-73); v22: the seat of the company; v21: the war diary; v20: sphere of influence (test scenario; v19, officers, is on its own branch); v18: fire plans; v17: no-fire areas, danger close; v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
 
 struct SaveWriter {
     std::vector<uint8_t> b;
@@ -5142,6 +5395,11 @@ std::vector<uint8_t> World::save_state() const {
         w.pod((uint32_t)v.size());
         for (const auto &kv : v) { w.pod((int32_t)kv.first); w.pod(kv.second); }
     }
+    w.pod((uint32_t)garage_jobs.size()); // v23
+    for (const auto &j : garage_jobs) {
+        w.pod(j.garage); w.pod(j.kind); w.pod(j.unit); w.pod(j.count); w.pod(j.built); w.pod(j.handed); w.pod(j.due);
+        w.pod(j.ordered); w.pod(j.dm_each); w.pod(j.minutes_each); w.pod(j.crew_each); w.pod(j.squad_men); w.str(j.model);
+    }
     return w.b;
 }
 
@@ -5285,6 +5543,14 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
             m[idx] = t;
         }
     }
+    uint32_t n_gj = 0; // v23
+    r.pod(n_gj);
+    if (!r.ok || n_gj > 1000) return fail("save is truncated or corrupt");
+    std::vector<GarageJob> gjs(n_gj);
+    for (auto &j : gjs) {
+        r.pod(j.garage); r.pod(j.kind); r.pod(j.unit); r.pod(j.count); r.pod(j.built); r.pod(j.handed); r.pod(j.due);
+        r.pod(j.ordered); r.pod(j.dm_each); r.pod(j.minutes_each); r.pod(j.crew_each); r.pod(j.squad_men); r.str(j.model);
+    }
     for (const auto &fp : fps) {
         if (fp.pool < 1 || fp.pool > FS_POOLS) return fail("save is corrupt");
         for (const auto &h : fp.targets)
@@ -5300,6 +5566,11 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     if (scn >= SC_COUNT) return fail("save is corrupt");
     for (const auto &q : reinf)
         if (q.unit < 0 || q.unit >= (int)us.size() || q.count <= 0) return fail("save is corrupt");
+    for (const auto &j : gjs)
+        if (j.garage < 0 || j.garage >= (int)hs.size() || j.kind >= GJ_COUNT || j.count <= 0 || j.count > 16 || j.built < 0 ||
+            j.built > j.count || j.handed < 0 || j.handed > j.built || j.minutes_each <= 0 ||
+            (j.kind == GJ_MAKE_UP ? (j.unit < 0 || j.unit >= (int)us.size()) : j.unit != -1))
+            return fail("save is corrupt");
     for (const auto &f : fs)
         if (f.side < 0 || f.side >= SIDE_COUNT) return fail("save is corrupt");
     for (const auto &h : hs)
@@ -5372,6 +5643,7 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     stats_.civilians = (int)civilians.size();
     scenario = scn;
     reinforcements = std::move(reinf);
+    garage_jobs = std::move(gjs);
     weather = wx;
     ground_wet = wet;
     weather_since = wx_since;

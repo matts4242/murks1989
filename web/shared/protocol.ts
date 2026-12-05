@@ -157,7 +157,13 @@ export interface Place {
   engineer_squads?: number; engineer_hours?: number; can_train_engineers?: boolean; engineers_in?: number;
   can_levy?: boolean; levies?: Levy[]; trains_here?: boolean;
   seat?: { stage: number; name: string; next: { text: string; done: boolean }[]; cp_here: boolean };
+  workshop?: Workshop;
 }
+// A field garage's work (MRK-73).
+export interface GarageJob { index: number; kind: number; unit: number; unit_name: string; model: string; count: number; built: number; handed: number; minutes_left: number; minutes_each: number }
+export interface GarageOption { kind: number; unit: number; unit_name: string; model: string; count: number; dm: number; men: number; hours: number; why: string }
+export interface Workshop { jobs: GarageJob[]; options: GarageOption[]; replacements: number }
+export const GARAGE = { MakeUp: 0, TankPlatoon: 1, MechPlatoon: 2 } as const;
 export interface Route {
   id: number; active: boolean; suspended: boolean; source: number; dest: number; source_name: string; dest_name: string;
   src_col: number; src_row: number; dst_col: number; dst_row: number; km: number; trips: number;
@@ -182,6 +188,31 @@ export interface FirePlan { id: number; name: string; pool: number; cycles: numb
 export interface FireState { requests: FireRequest[]; plans: FirePlan[]; guns: { id: number; name: string; pool: number; busy: boolean }[] }
 export const FIRE = { Call: 1, Blind: 2, Cancel: 3, Prioritise: 4, FirePlan: 5, DeletePlan: 6 } as const;
 
+// ---- map tools (MRK-56) ----
+// A waypoint: col, row, move mode (MoveMode) for the leg ending here, halt minutes there.
+export type Wp = [number, number, number, number];
+export interface RoutePlan { legs?: { min: number; km: number }[]; min?: number; path?: number[]; delay?: number; adjust?: boolean; team?: boolean; why?: string }
+export interface PlanBox { mode?: number; col?: number; row?: number; w?: number; h?: number; step?: number; palette?: string[]; idx?: string }
+export interface PlanKeyData { name?: string; key?: { tint: string; label: string; note: string }[] }
+export interface SightData { from_col?: number; from_row?: number; eye?: number; col?: number; row?: number; w?: number; h?: number; mask?: string; seen?: number; total?: number }
+export interface Profile { km: number[]; ground: number[]; cover: number[]; terrain: number[]; block: number; eye: number; target: number; climb: number; descent: number; steepest: number }
+export interface RulerData {
+  km?: number; bearing?: number; gr_a?: string; gr_b?: string;
+  routes?: { mobility: string; found: boolean; min?: number; km?: number; road_km?: number; path?: number[] }[];
+  profile?: Profile;
+}
+export interface HexInfo {
+  col?: number; row?: number; gr?: string; terrain?: string; terrain_kind?: number; elevation?: number; cover?: number;
+  slope_pct?: number; slope_class?: number; slope_down?: string; going_tracked?: number; going_wheeled?: number; going_foot?: number;
+  cover_vehicles?: number; cover_infantry?: number; conceals?: boolean; road?: boolean; major_road?: boolean; rail?: boolean;
+  river?: boolean; bridge?: boolean; place?: string; settlement?: string; population?: number;
+}
+export interface Mark { i: number; kind: number; kind_name: string; name: string; pts: number[] }
+export const MARK = { Objective: 0, PhaseLine: 1, Trp: 2, Note: 3, Nfa: 4 } as const;
+export const MARK_NAMES = ['Objective', 'Phase line', 'Target reference point', 'Note', 'No-fire area'];
+export const PLAN = { Off: 0, GoingTracked: 1, GoingWheeled: 2, GoingFoot: 3, Cover: 4, Slope: 5, Sight: 6, Influence: 7 } as const;
+export const EYES: [number, string][] = [[2, '2 m on foot'], [3, '3 m vehicle'], [10, '10 m rooftop'], [30, '30 m mast']];
+
 // Browser -> server
 export type ClientMessage =
   | { t: 'join'; seat: number; name: string; version: number }
@@ -196,6 +227,17 @@ export type ClientMessage =
   | { t: 'fire'; kind: number; a: number; col?: number; row?: number }
   | { t: 'fireplan'; name: string; pool: number; targets: [number, number][]; cycles: number; at: number }
   | { t: 'firestate' }
+  | { t: 'plan'; unit: number; wps: Wp[]; seq: number }
+  | { t: 'route'; unit: number; wps: Wp[] }
+  | { t: 'planbox'; mode: number; col: number; row: number; w: number; h: number; step: number }
+  | { t: 'plankey'; mode: number }
+  | { t: 'sight'; col: number; row: number; eye: number }
+  | { t: 'ruler'; a: [number, number]; b: [number, number]; mode: number; eye: number }
+  | { t: 'hexinfo'; col: number; row: number }
+  | { t: 'marks' }
+  | { t: 'grid' }
+  | { t: 'garage'; op: number; hid: number; kind: number; unit?: number }
+  | { t: 'mark'; op: number; i: number; name?: string; xy?: number[] }
   | { t: 'speed'; index: number };
 
 // Server -> browser
@@ -206,7 +248,7 @@ export type ServerMessage =
   | { t: 'clock'; speed: number; pace: number; capped: boolean; by: string }
   | { t: 'view'; view: View; speed: number; pace: number; capped: boolean }
   | { t: 'events'; events: GameEvent[] }
-  | { t: 'order'; unit: number; delay: number; kind?: 'move' | 'hold' | 'follow'; target?: number; error?: string }
+  | { t: 'order'; unit: number; delay: number; kind?: 'move' | 'hold' | 'follow' | 'route'; target?: number; error?: string; legs?: number }
   | { t: 'cmd'; kind: number; arg: number; count: number; lo: number; hi: number; failed: { unit: number; why: string }[] }
   | { t: 'info'; unit: number; info: UnitInfo }
   | { t: 'company'; data: CompanyData }
@@ -215,5 +257,15 @@ export type ServerMessage =
   | { t: 'fire'; kind: number; a: number; result: number; why: string }
   | { t: 'fireplan'; result: number; why: string }
   | { t: 'firestate'; data: FireState }
+  | { t: 'plan'; seq: number; unit: number; data: RoutePlan }
+  | { t: 'planbox'; data: PlanBox }
+  | { t: 'plankey'; mode: number; data: PlanKeyData }
+  | { t: 'sight'; data: SightData }
+  | { t: 'ruler'; data: RulerData }
+  | { t: 'hexinfo'; data: HexInfo }
+  | { t: 'marks'; data: { marks: Mark[] } }
+  | { t: 'grid'; data: { e0: number; n0: number } }
+  | { t: 'garage'; op: number; kind: number; result: number; why: string }
+  | { t: 'mark'; op: number; result: number }
   | { t: 'notice'; text: string }
   | { t: 'error'; text: string };

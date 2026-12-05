@@ -11,6 +11,7 @@ import {
   sendCmd, sendFollow, sendHold, sendMove, spotter, state, teamOf, unitById, type Report,
 } from './app.ts';
 import { companyButton, companyHtml, fireHtml, pickHtml, placeHtml, type CompanyHooks } from './company.ts';
+import { hexIntelHtml, mapSheetHtml, toolActive, toolCardHtml, tools, toolsButton, toolsTap, type ToolHooks } from './maptools.ts';
 import { detailsHtml, ordersHtml } from './details.ts';
 import type { Ui } from './ui.ts';
 
@@ -32,7 +33,8 @@ export function desktopUi(): Ui {
   let detailsOpen = false;
   let lastDetail = '';
   // The company/fire panel: what it shows ('' closed), and the place on its place page.
-  let panel: '' | 'company' | 'place' | 'fire' = '';
+  let panel: '' | 'company' | 'place' | 'fire' | 'map' = '';
+  let lastHex: Hex | null = null; // the hex last clicked on open map: its terrain in the Map panel
   let placeId = -1;
   let lastPanel = '';
   const askInfo = (now = false) => {
@@ -113,7 +115,8 @@ export function desktopUi(): Ui {
         <tr><td>Doing</td><td>${s.text}</td></tr>
         <tr><td>Command delay now</td><td>${u.delay} min</td></tr>
       </table>
-      <div class="hint">${u.militia ? 'Militia hold their town and take no orders.' : 'Right-click to move: Shift careful, Ctrl assault, Alt road march. Right-click one of your units to follow it in formation. H holds.'}</div>
+      <div class="hint">${u.militia ? 'Militia hold their town and take no orders.' : 'Right-click to move: Shift careful, Ctrl assault, Alt road march. Hold W and right-click to lay waypoints; the next right-click sends the route. Right-click one of your units to follow it in formation. H holds.'}</div>
+      ${state.waypoints.length ? `<div class="hint"><b>Route:</b> ${state.waypoints.length} waypoint${state.waypoints.length === 1 ? '' : 's'} laid${state.plan?.min !== undefined ? `, about ${Math.round(state.plan.min)} min so far` : ''}. Right-click the destination to send it; Esc clears.</div>` : ''}
       ${u.militia || !m ? '' : `<div class="o-h">Orders${state.team ? ' for the team' : ''}</div>${ordersHtml(m)}`}
       ${u.militia ? '' : `<div class="o-h">Fire support</div><div class="o-grid">${selectedGun()
         ? '<button class="o-btn" data-act="pick-blind"><b>Fire blind…</b><small>then click the target</small></button>'
@@ -125,7 +128,32 @@ export function desktopUi(): Ui {
     el.querySelector('details')?.addEventListener('toggle', (e) => { detailsOpen = (e.target as HTMLDetailsElement).open; });
   };
 
+  // W held: right-clicks lay waypoints.
+  let wHeld = false;
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'w' || e.key === 'W') wHeld = true;
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.key === 'w' || e.key === 'W') wHeld = false;
+  });
+  window.addEventListener('blur', () => (wHeld = false));
+
   // ---- the company and fire support panel --------------------------------------------------
+
+  const toolHooks: ToolHooks = {
+    close() {
+      showPanel();
+    },
+    render() {
+      lastPanel = '';
+      showPanel();
+      state.dirty = true;
+    },
+    show(col, row) {
+      state.renderer?.centerOn(col, row);
+      state.dirty = true;
+    },
+  };
 
   const hooks: CompanyHooks = {
     openPlace(id) {
@@ -156,19 +184,29 @@ export function desktopUi(): Ui {
 
   const showPanel = () => {
     const el = $('company');
-    const open = !!panel || !!state.pick;
+    const open = !!panel || !!state.pick || toolActive();
     el.classList.toggle('hidden', !open);
     document.body.classList.toggle('picking', !!state.pick);
     $('btn-company').classList.toggle('on', panel === 'company' || panel === 'place');
     $('btn-fire').classList.toggle('on', panel === 'fire');
+    $('btn-map').classList.toggle('on', panel === 'map');
+    document.body.classList.toggle('picking', !!state.pick || toolActive());
     if (!open) return;
     let title = '', html = '';
-    if (state.pick) {
+    if (toolActive()) {
+      title = 'Map tools';
+      html = toolCardHtml().replace(/Tap /g, 'Click ').replace(/tap /g, 'click ');
+    } else if (state.pick) {
       title = state.pick.kind === 'route' ? 'New supply route' : state.pick.kind === 'plan' ? 'New fire plan' : 'Fire support';
       html = pickHtml().replace('Tap the map', 'Click the map').replace(/Tap /g, 'Click ').replace(/tap /g, 'click ');
     } else if (panel === 'company') {
       title = 'The company';
       html = companyHtml().replace('Tap a place on the map', 'Click a place on the map');
+    } else if (panel === 'map') {
+      title = 'Map';
+      html = mapSheetHtml().replace(/Tap /g, 'Click ').replace(/tap /g, 'click ').replace(/tapped/g, 'clicked')
+        + (lastHex ? `<div class="o-h">Terrain at hex ${lastHex.col},${lastHex.row}</div>${hexIntelHtml(lastHex)}
+          <div class="o-grid"><button class="o-btn" data-tool="ruler" data-col="${lastHex.col}" data-row="${lastHex.row}"><b>Measure from here</b></button><button class="o-btn" data-tool="sight" data-col="${lastHex.col}" data-row="${lastHex.row}"><b>Sight from here</b></button></div>` : '<p class="o-note">Click open map to read the ground there.</p>');
     } else if (panel === 'place') {
       title = placeById(placeId)?.name ?? 'Place';
       html = `<button class="back" data-act="to-company">← The company</button>${placeHtml(placeId)}`;
@@ -215,15 +253,20 @@ export function desktopUi(): Ui {
         const b = (e.target as HTMLElement).closest('button');
         if (!b) return;
         if (b.dataset.act === 'to-company') return openPanel('company');
+        if (toolsButton(b, toolHooks)) return showPanel();
         if (companyButton(b, hooks)) showPanel();
       });
       $('company-close').onclick = () => {
+        tools.rulerArmed = false;
+        tools.ruler = null;
+        tools.mark = null;
         state.pick = null;
         openPanel('');
         state.dirty = true;
       };
       $('btn-company').onclick = () => openPanel(panel === 'company' || panel === 'place' ? '' : 'company');
       $('btn-fire').onclick = () => openPanel(panel === 'fire' ? '' : 'fire');
+      $('btn-map').onclick = () => openPanel(panel === 'map' ? '' : 'map');
       if (state.seat !== 0) $('btn-company').classList.add('hidden');
       for (const id of ['bar', 'units', 'detail', 'reports', 'status']) $(id).classList.remove('hidden');
       $('side-name').textContent = SEAT_NAMES[state.seat];
@@ -250,6 +293,12 @@ export function desktopUi(): Ui {
     onCompany() {
       if (panel) showPanel();
     },
+    onMapTools() {
+      if (panel === 'map' || toolActive()) showPanel();
+    },
+    onPlan() {
+      showDetail();
+    },
     report(e: Report) {
       const list = $('report-list');
       const li = document.createElement('li');
@@ -261,6 +310,13 @@ export function desktopUi(): Ui {
     },
     tap(sx, sy) {
       const r = state.renderer!;
+      if (toolActive()) {
+        const h = r.hexAt(sx, sy);
+        if (h) toolsTap(h);
+        showPanel();
+        state.dirty = true;
+        return;
+      }
       if (state.pick) {
         const h = r.hexAt(sx, sy);
         const p = state.pick;
@@ -278,6 +334,11 @@ export function desktopUi(): Ui {
       // A click on a place, with nothing selected before and no unit there, opens its page.
       const h = !u && state.selected < 0 ? r.hexAt(sx, sy) : null;
       const place = h ? placeAt(h) : undefined;
+      if (h && !place) {
+        lastHex = h;
+        if (tools.layer === 6) tools.sightFrom = h;
+        if (panel === 'map') showPanel();
+      }
       if (place) {
         placeId = place.id;
         openPanel('place');
@@ -296,7 +357,15 @@ export function desktopUi(): Ui {
       const h = r.hexAt(sx, sy);
       if (!h) return;
       const mode = e.shiftKey ? MoveMode.Careful : e.ctrlKey ? MoveMode.Assault : e.altKey ? MoveMode.Road : MoveMode.Hasty;
+      // Holding W lays a waypoint (MRK-56); the next plain right-click sends the whole route.
+      if (wHeld && state.waypoints.length < 15) {
+        state.waypoints.push([h.col, h.row, mode, 0]);
+        state.dirty = true;
+        showDetail();
+        return;
+      }
       sendMove({ col: h.col, row: h.row, mode });
+      showDetail();
     },
     hover(h: Hex | null) {
       const m = state.map;

@@ -96,6 +96,51 @@ export class Room {
       case 'company': return this.raw(p, 'company', this.sim.companyText(this.side(p)));
       case 'influence': return this.raw(p, 'influence', this.sim.influenceText(this.side(p)));
       case 'firestate': return this.raw(p, 'firestate', this.sim.fireStateText(this.side(p)));
+      // Map tools (MRK-56). Terrain answers (layers, sight, ruler, hex) are the map's, for anyone
+      // seated; routes are for one's own units, markings the company's.
+      case 'plan': {
+        if (p.seat < 0 || !Array.isArray(msg.wps)) return;
+        const json = this.sim.planRouteText(this.side(p), msg.unit | 0, msg.wps.slice(0, 16));
+        if (p.link.isOpen()) p.link.send(`{"t":"plan","seq":${msg.seq | 0},"unit":${msg.unit | 0},"data":${json}}`);
+        return;
+      }
+      case 'route': {
+        if (p.seat < 0 || !Array.isArray(msg.wps)) return;
+        const wps = msg.wps.slice(0, 16);
+        const delay = this.sim.orderRoute(this.side(p), msg.unit | 0, wps);
+        this.viewDirty = true;
+        return this.send(p, {
+          t: 'order', unit: msg.unit | 0, delay, kind: 'route', legs: wps.length,
+          error: delay === -2 ? 'Not your unit.' : delay < 0 ? 'That route can\'t be ordered.' : undefined,
+        });
+      }
+      case 'planbox': return this.raw(p, 'planbox', this.sim.planBoxText(msg.mode | 0, msg.col | 0, msg.row | 0, Math.min(512, msg.w | 0), Math.min(512, msg.h | 0), msg.step | 0));
+      case 'plankey':
+        if (p.seat >= 0 && p.link.isOpen()) p.link.send(`{"t":"plankey","mode":${msg.mode | 0},"data":${this.sim.planKeyText(msg.mode | 0)}}`);
+        return;
+      case 'sight': return this.raw(p, 'sight', this.sim.viewshedText(msg.col | 0, msg.row | 0, Number(msg.eye) || 3));
+      case 'ruler': {
+        if (!Array.isArray(msg.a) || !Array.isArray(msg.b)) return;
+        return this.raw(p, 'ruler', this.sim.rulerText(msg.a[0] | 0, msg.a[1] | 0, msg.b[0] | 0, msg.b[1] | 0, msg.mode | 0, Number(msg.eye) || 3));
+      }
+      case 'hexinfo': return this.raw(p, 'hexinfo', this.sim.hexInfoText(msg.col | 0, msg.row | 0));
+      case 'marks': return this.raw(p, 'marks', this.sim.markingsText(this.side(p)));
+      case 'grid': return this.raw(p, 'grid', this.sim.gridOriginText());
+      case 'garage': {
+        if (p.seat < 0) return;
+        const r = this.sim.garage(this.side(p), msg.op | 0, msg.hid | 0, msg.kind | 0, (msg.unit ?? -1) | 0);
+        this.viewDirty = true;
+        return this.send(p, { t: 'garage', op: msg.op | 0, kind: msg.kind | 0, result: r.result, why: r.result === -2 ? 'Not yours.' : r.why });
+      }
+      case 'mark': {
+        if (p.seat < 0) return;
+        const xy = Array.isArray(msg.xy) ? msg.xy.slice(0, 128).map((v) => v | 0) : [];
+        const result = this.sim.mark(this.side(p), msg.op | 0, msg.i | 0, String(msg.name ?? ''), xy);
+        this.send(p, { t: 'mark', op: msg.op | 0, result });
+        // Everyone at the company's seat sees the new markings.
+        for (const q of this.players) if (q.seat >= 0 && this.side(q) === this.side(p)) this.raw(q, 'marks', this.sim.markingsText(this.side(q)));
+        return;
+      }
       case 'ccmd': {
         if (p.seat < 0) return;
         const r = this.sim.companyCmd(this.side(p), msg.kind | 0, msg.a | 0, (msg.b ?? 0) | 0);

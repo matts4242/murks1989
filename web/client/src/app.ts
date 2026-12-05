@@ -6,7 +6,7 @@ import { hexCenterX, hexCenterY, type Hex } from '../../shared/hex.ts';
 import { MoveMode } from '../../shared/murks.ts';
 import {
   CMD, type ClientMessage, type CompanyData, type FireState, type GameEvent, type Place, type SeatInfo, type TeamView,
-  type UnitInfo, type UnitView, type View,
+  type UnitInfo, type UnitView, type View, type RoutePlan, type Wp,
 } from '../../shared/protocol.ts';
 import { hexDistance } from '../../shared/hex.ts';
 import type { LoadedMap } from './mapdata.ts';
@@ -49,6 +49,12 @@ export const state = {
   // or (desktop) the next click calls for fire / fires blind.
   pick: null as Pick | null,
   companyOpen: false,                  // a company or fire sheet/panel is open: refresh faster
+  // Routes (MRK-56): waypoints laid before the destination waiting for Send, and the route the
+  // rules would take through them, asked for whenever the route changes.
+  waypoints: [] as Wp[],
+  plan: null as RoutePlan | null,
+  planSeq: 0,
+  planFor: '',
 };
 
 export type Pick =
@@ -104,6 +110,7 @@ export function selectUnit(id: number, platoon = false): void {
   state.selected = u ? id : -1;
   state.team = !!u && !platoon && inFormation(u);
   state.pending = null;
+  state.waypoints = [];
   state.followTarget = -1;
   state.inspect = -1;
   state.dirty = true;
@@ -117,7 +124,49 @@ export function sendMove(p: PendingMove): void {
   const u = orderUnit();
   if (!u) return;
   state.lastMode = p.mode;
-  send({ t: 'move', unit: u.id, col: p.col, row: p.row, mode: p.mode });
+  if (state.waypoints.length) send({ t: 'route', unit: u.id, wps: [...state.waypoints, [p.col, p.row, p.mode, 0]] });
+  else send({ t: 'move', unit: u.id, col: p.col, row: p.row, mode: p.mode });
+  state.waypoints = [];
+}
+
+// The route waiting for Send: the waypoints, then the destination.
+export function currentRoute(): Wp[] {
+  const p = state.pending;
+  return p ? [...state.waypoints, [p.col, p.row, p.mode, 0]] : [...state.waypoints];
+}
+
+// The destination becomes a waypoint; the next tap on the map adds the next leg.
+export function addWaypoint(): boolean {
+  const p = state.pending;
+  if (!p || state.waypoints.length >= 15) return false;
+  state.waypoints.push([p.col, p.row, p.mode, 0]);
+  state.pending = null;
+  state.dirty = true;
+  return true;
+}
+
+// Takes the last waypoint off: it becomes the destination again.
+export function undoWaypoint(): void {
+  const w = state.waypoints.pop();
+  if (w) state.pending = { col: w[0], row: w[1], mode: w[2] as PendingMove['mode'] };
+  state.dirty = true;
+}
+
+// The plan of the route waiting for Send, or null while the one for this route is on its way.
+export function currentPlan(): RoutePlan | null {
+  askPlan();
+  return state.plan;
+}
+
+// Asks for the plan of the route waiting for Send when it changed.
+function askPlan(): void {
+  const u = orderUnit();
+  const route = currentRoute();
+  const key = u && route.length ? `${u.id}:${JSON.stringify(route)}` : '';
+  if (key === state.planFor) return;
+  state.planFor = key;
+  state.plan = null;
+  if (key) send({ t: 'plan', unit: u!.id, wps: route, seq: ++state.planSeq });
 }
 
 export function sendFollow(target: number): void {
@@ -290,6 +339,7 @@ export function savePlan(): void {
 let lastCompany = -1e9, lastFire = -1e9, lastInfluence = -1e9;
 export function poll(): void {
   if (state.seat < 0 || !state.view) return;
+  askPlan();
   const t = performance.now();
   if (state.seat === 0 && t - lastCompany > (state.companyOpen || state.pick ? 2000 : 6000)) {
     lastCompany = t;

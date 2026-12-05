@@ -11,12 +11,15 @@ import {
   CORNER_X, CORNER_Y, EDGE_CORNERS, F_MAJOR_RIVER, F_MAJOR_ROAD, HEX_WIDTH, HexGrid, ROW_SPACING,
   hexCenterX, hexCenterY, neighborCol, neighborRow, worldToHex, type Hex, Terrain,
 } from '../../shared/hex.ts';
-import type { MapInfo, Place, Route, UnitView } from '../../shared/protocol.ts';
+import type { MapInfo, Mark, Place, Route, UnitView } from '../../shared/protocol.ts';
 import { drawCounter } from './symbols.ts';
 
 // What goes on the map besides terrain and counters (MRK-51).
 export interface Overlay {
   dest?: { from: Hex; col: number; row: number; mode: number }; // a move waiting for Send
+  waypoints?: { col: number; row: number; mode: number }[];    // waypoints before it (MRK-56)
+  routeFrom?: Hex;                                             // where the route starts
+  routePath?: number[];                                        // the rules' path, col,row pairs
   follow?: { from: Hex; to: Hex };                            // a unit offered to follow another
   teamColour?: (u: UnitView) => string | undefined;            // the tab on own counters
   // The company and fire support (MRK-55, MRK-54).
@@ -26,7 +29,24 @@ export interface Overlay {
   fires?: { col: number; row: number; firing: boolean; blind: boolean }[]; // fire requests
   planTargets?: { col: number; row: number; label: string; live: boolean }[]; // fire plan targets
   routePick?: { source: number } | null;                      // a new supply route: its source
+  tools?: ToolsOverlay;                                        // map tools (MRK-56)
 }
+
+// Map tools (MRK-56): layer images as bricks of cells (a cell = `step` hexes, odd rows half a hex
+// over when step is 1), the grid's origin, markings, a marking being placed, the ruler.
+export interface BrickImage { col: number; row: number; step: number; canvas: HTMLCanvasElement }
+export interface ToolsOverlay {
+  plan: BrickImage | null;
+  sight: BrickImage | null;
+  grid: { e0: number; n0: number } | null;
+  marks: Mark[];
+  markDraft: { kind: number; pts: number[] } | null;
+  ruler: { a: Hex; b: Hex | null; path: number[] | null; colour: string } | null;
+}
+const INK = '#0b0d12';
+const HALO = 'rgba(255,255,255,0.92)';
+const NFA_COL = '#d1342b';
+const NFA_RADIUS_M = 1150;
 
 // Owner colours of places: the company, the hostiles, the rivals, nobody (as far as known).
 const OWNER_COLOURS: Record<number, string> = { 0: '#80c0ff', 1: '#ff8080', 2: '#f0a050', [-1]: '#cfc8b4' };
@@ -416,15 +436,181 @@ export class MapRenderer {
     g.fillStyle = BACKGROUND;
     g.fillRect(0, 0, this.width, this.height);
     this.drawTerrain();
+    if (overlay.tools?.plan) this.drawBrick(overlay.tools.plan);
+    if (overlay.tools?.sight) this.drawBrick(overlay.tools.sight);
     this.drawInfluence(overlay.influence);
+    if (overlay.tools?.grid) this.drawGrid(overlay.tools.grid);
     this.drawTowns();
     if (hover && this.pxPerHex() >= 8) this.outlineHex(hover.col, hover.row, 'rgba(255,255,255,0.7)', 1.5);
     this.drawRoutes(units, selected);
     this.drawSupplyRoutes(overlay.routes);
+    if (overlay.tools) this.drawMarks(overlay.tools.marks, overlay.tools.markDraft);
     this.drawFire(overlay);
     this.drawOverlay(overlay);
     this.drawUnits(units, selected, mySide, overlay);
     this.drawPlaces(overlay); // over the counters, at the hex's corner, so a garrison never hides it
+    if (overlay.tools?.ruler) this.drawRuler(overlay.tools.ruler);
+  }
+
+  // ---- map tools (MRK-56) ----------------------------------------------------------------
+
+  private drawBrick(b: BrickImage): void {
+    const cellW = (HEX_WIDTH * b.step) / 2, cellH = ROW_SPACING * b.step;
+    const x0 = HEX_WIDTH * b.col, y0 = hexCenterY(b.row) - cellH / 2;
+    const g = this.g;
+    g.save();
+    g.imageSmoothingEnabled = false;
+    g.drawImage(b.canvas, this.toScreenX(x0), this.toScreenY(y0), b.canvas.width * cellW * this.camera.scale, b.canvas.height * cellH * this.camera.scale);
+    g.restore();
+  }
+
+  // The kilometre grid on the map's own projected metres, with the two-figure numbers of the
+  // lines at the top and left edges (every 10 km when the squares would be too small).
+  private drawGrid(o: { e0: number; n0: number }): void {
+    const g = this.g;
+    const step = 1000 * this.camera.scale >= 22 ? 1000 : 10000;
+    const wx0 = this.toWorldX(0), wx1 = this.toWorldX(this.width), wy0 = this.toWorldY(0), wy1 = this.toWorldY(this.height);
+    g.save();
+    g.font = 'bold 11px system-ui, sans-serif';
+    g.textBaseline = 'top';
+    g.lineJoin = 'round';
+    const label = (text: string, x: number, y: number) => {
+      g.lineWidth = 3;
+      g.strokeStyle = 'rgba(255,255,255,0.85)';
+      g.strokeText(text, x, y);
+      g.fillStyle = '#102060';
+      g.fillText(text, x, y);
+    };
+    for (let e = Math.ceil((o.e0 + wx0) / step) * step; e <= o.e0 + wx1; e += step) {
+      const x = Math.round(this.toScreenX(e - o.e0)) + 0.5;
+      const heavy = e % 10000 === 0 && step === 1000;
+      g.strokeStyle = heavy ? 'rgba(10,25,90,0.7)' : 'rgba(10,25,90,0.42)';
+      g.lineWidth = heavy ? 1.8 : 1;
+      g.beginPath(); g.moveTo(x, 0); g.lineTo(x, this.height); g.stroke();
+      g.textAlign = 'left';
+      label(String(Math.floor(e / 1000) % 100).padStart(2, '0'), x + 3, 58);
+    }
+    for (let n = Math.ceil((o.n0 - wy1) / step) * step; n <= o.n0 - wy0; n += step) {
+      const y = Math.round(this.toScreenY(o.n0 - n)) + 0.5;
+      const heavy = n % 10000 === 0 && step === 1000;
+      g.strokeStyle = heavy ? 'rgba(10,25,90,0.7)' : 'rgba(10,25,90,0.42)';
+      g.lineWidth = heavy ? 1.8 : 1;
+      g.beginPath(); g.moveTo(0, y); g.lineTo(this.width, y); g.stroke();
+      g.textAlign = 'left';
+      label(String(Math.floor(n / 1000) % 100).padStart(2, '0'), 3, y + 3);
+    }
+    g.restore();
+  }
+
+  private haloText(text: string, x: number, y: number, size = 12, colour = INK): void {
+    const g = this.g;
+    g.font = `bold ${size}px system-ui, sans-serif`;
+    g.lineWidth = 4;
+    g.strokeStyle = HALO;
+    g.strokeText(text, x, y);
+    g.fillStyle = colour;
+    g.fillText(text, x, y);
+  }
+
+  private haloLine(pts: [number, number][], w: number, colour = INK, dash: number[] = []): void {
+    const g = this.g;
+    g.setLineDash(dash);
+    for (const [lw, c] of [[w + 3, HALO], [w, colour]] as const) {
+      g.lineWidth = lw;
+      g.strokeStyle = c;
+      g.beginPath();
+      pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+      g.stroke();
+    }
+    g.setLineDash([]);
+  }
+
+  // Markings as Godot draws them: an objective's ring, a phase line, a target reference
+  // point's cross, a note's pin, a no-fire area's red circle (1 km round its point).
+  private drawMarks(marks: Mark[], draft: ToolsOverlay['markDraft']): void {
+    const g = this.g;
+    g.save();
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.textBaseline = 'middle';
+    const all: { kind: number; name: string; pts: number[]; draft?: boolean }[] = [...marks];
+    if (draft && draft.pts.length) all.push({ kind: draft.kind, name: '', pts: draft.pts, draft: true });
+    for (const m of all) {
+      const pts: [number, number][] = [];
+      for (let i = 0; i + 1 < m.pts.length; i += 2) pts.push([this.toScreenX(m.pts[i]), this.toScreenY(m.pts[i + 1])]);
+      if (!pts.length) continue;
+      const [x, y] = pts[0];
+      if (m.kind !== 1 && m.kind !== 4 && (x < -200 || y < -200 || x > this.width + 200 || y > this.height + 200)) continue;
+      g.textAlign = 'left';
+      switch (m.kind) {
+        case 0: // objective
+          g.lineWidth = 6; g.strokeStyle = HALO;
+          g.beginPath(); g.arc(x, y, 15, 0, Math.PI * 2); g.stroke();
+          g.lineWidth = 2.5; g.strokeStyle = INK; g.stroke();
+          g.fillStyle = INK; g.beginPath(); g.arc(x, y, 2.5, 0, Math.PI * 2); g.fill();
+          this.haloText(m.name, x + 19, y, 13);
+          break;
+        case 1: // phase line
+          this.haloLine(pts, 2.5, INK, m.draft ? [8, 6] : []);
+          if (m.name) {
+            this.haloText(m.name, pts[0][0] + 6, pts[0][1] - 10, 12);
+            const [lx, ly] = pts[pts.length - 1];
+            this.haloText(m.name, lx + 6, ly - 10, 12);
+          }
+          for (const [px, py] of pts) {
+            g.fillStyle = INK; g.beginPath(); g.arc(px, py, m.draft ? 4 : 2, 0, Math.PI * 2); g.fill();
+          }
+          break;
+        case 2: // target reference point
+          for (const [lw, c] of [[5, HALO], [2, INK]] as const) {
+            g.lineWidth = lw; g.strokeStyle = c;
+            g.beginPath(); g.moveTo(x - 8, y - 8); g.lineTo(x + 8, y + 8); g.moveTo(x - 8, y + 8); g.lineTo(x + 8, y - 8); g.stroke();
+          }
+          g.lineWidth = 1.5; g.strokeStyle = INK; g.beginPath(); g.arc(x, y, 5, 0, Math.PI * 2); g.stroke();
+          this.haloText(m.name, x + 12, y, 12);
+          break;
+        case 3: // note
+          g.fillStyle = '#ffe680'; g.strokeStyle = INK; g.lineWidth = 1.5;
+          g.beginPath(); g.moveTo(x, y); g.lineTo(x - 5, y - 10); g.lineTo(x + 5, y - 10); g.closePath(); g.fill(); g.stroke();
+          g.beginPath(); g.arc(x, y - 13, 6, 0, Math.PI * 2); g.fill(); g.stroke();
+          if (m.name) this.haloText(m.name.length > 40 ? m.name.slice(0, 38) + '…' : m.name, x + 9, y - 13, 12);
+          break;
+        case 4: { // no-fire area
+          const rr = NFA_RADIUS_M * this.camera.scale;
+          g.fillStyle = 'rgba(209,52,43,0.08)';
+          g.beginPath(); g.arc(x, y, rr, 0, Math.PI * 2); g.fill();
+          g.lineWidth = 5; g.strokeStyle = HALO; g.stroke();
+          g.lineWidth = 2.5; g.strokeStyle = NFA_COL; g.stroke();
+          g.fillStyle = NFA_COL; g.beginPath(); g.arc(x, y, 2.5, 0, Math.PI * 2); g.fill();
+          if (m.name) this.haloText(m.name.startsWith('NFA') ? m.name : `NFA ${m.name}`, x + 6, y - Math.max(12, rr * 0.7), 12, NFA_COL);
+          break;
+        }
+      }
+    }
+    g.restore();
+  }
+
+  // The ruler: a straight line from start to end, and the route for the chosen mobility.
+  private drawRuler(r: NonNullable<ToolsOverlay['ruler']>): void {
+    const g = this.g;
+    g.save();
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    const ax = this.toScreenX(hexCenterX(r.a.col, r.a.row)), ay = this.toScreenY(hexCenterY(r.a.row));
+    if (r.path && r.path.length >= 2) {
+      const pts: [number, number][] = [[ax, ay]];
+      for (let i = 0; i + 1 < r.path.length; i += 2) pts.push([this.toScreenX(hexCenterX(r.path[i], r.path[i + 1])), this.toScreenY(hexCenterY(r.path[i + 1]))]);
+      this.haloLine(pts, 3, r.colour);
+    }
+    if (r.b) {
+      const bx = this.toScreenX(hexCenterX(r.b.col, r.b.row)), by = this.toScreenY(hexCenterY(r.b.row));
+      this.haloLine([[ax, ay], [bx, by]], 2, '#ffd04a', [9, 6]);
+      g.fillStyle = '#ffd04a'; g.strokeStyle = INK; g.lineWidth = 2;
+      g.beginPath(); g.arc(bx, by, 6, 0, Math.PI * 2); g.fill(); g.stroke();
+    }
+    g.fillStyle = '#ffd04a'; g.strokeStyle = INK; g.lineWidth = 2;
+    g.beginPath(); g.arc(ax, ay, 6, 0, Math.PI * 2); g.fill(); g.stroke();
+    g.restore();
   }
 
   // The move waiting for Send (a target and a dashed line in the mode's colour) or the unit
@@ -433,18 +619,50 @@ export class MapRenderer {
     const g = this.g;
     g.save();
     g.lineCap = 'round';
+    const wps = o.waypoints ?? [];
+    if (o.dest || wps.length) {
+      // The route: the rules' own path when it has come, else straight legs; a numbered ring at
+      // each waypoint.
+      const sx = (c: number, r: number) => this.toScreenX(hexCenterX(c, r)), sy = (r: number) => this.toScreenY(hexCenterY(r));
+      const from = o.routeFrom ?? o.dest?.from;
+      const pts: [number, number][] = [];
+      if (from) pts.push([sx(from.col, from.row), sy(from.row)]);
+      if (o.routePath && o.routePath.length >= 2) {
+        for (let i = 0; i + 1 < o.routePath.length; i += 2) pts.push([sx(o.routePath[i], o.routePath[i + 1]), sy(o.routePath[i + 1])]);
+      } else {
+        for (const w of wps) pts.push([sx(w.col, w.row), sy(w.row)]);
+        if (o.dest) pts.push([sx(o.dest.col, o.dest.row), sy(o.dest.row)]);
+      }
+      const c = MODE_COLOURS[o.dest?.mode ?? wps[wps.length - 1]?.mode ?? 0] ?? MODE_COLOURS[0];
+      g.setLineDash(o.routePath ? [] : [10, 7]);
+      g.lineJoin = 'round';
+      for (const [w, col] of [[5, 'rgba(0,0,0,0.55)'], [3, c]] as const) {
+        g.lineWidth = w;
+        g.strokeStyle = col;
+        g.beginPath();
+        pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+        g.stroke();
+      }
+      g.setLineDash([]);
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = 'bold 12px system-ui, sans-serif';
+      wps.forEach((w, i) => {
+        const x = sx(w.col, w.row), y = sy(w.row);
+        g.fillStyle = 'rgba(16,20,24,0.9)';
+        g.strokeStyle = MODE_COLOURS[w.mode] ?? c;
+        g.lineWidth = 2.5;
+        g.beginPath();
+        g.arc(x, y, 10, 0, Math.PI * 2);
+        g.fill();
+        g.stroke();
+        g.fillStyle = '#fff';
+        g.fillText(String(i + 1), x, y + 0.5);
+      });
+    }
     if (o.dest) {
-      const x0 = this.toScreenX(hexCenterX(o.dest.from.col, o.dest.from.row)), y0 = this.toScreenY(hexCenterY(o.dest.from.row));
       const x1 = this.toScreenX(hexCenterX(o.dest.col, o.dest.row)), y1 = this.toScreenY(hexCenterY(o.dest.row));
       const c = MODE_COLOURS[o.dest.mode] ?? MODE_COLOURS[0];
-      g.setLineDash([10, 7]);
-      g.lineWidth = 5;
-      g.strokeStyle = 'rgba(0,0,0,0.55)';
-      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
-      g.lineWidth = 3;
-      g.strokeStyle = c;
-      g.stroke();
-      g.setLineDash([]);
       const r = Math.max(12, this.pxPerHex() * 0.45);
       for (const [w, col] of [[5, 'rgba(0,0,0,0.6)'], [2.5, c]] as const) {
         g.lineWidth = w;

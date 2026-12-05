@@ -10,6 +10,7 @@
 // position). The server sends each player nothing else about the enemy.
 #include "murks/sim.hpp"
 #include "murks/planning.hpp"
+#include "murks/render_data.hpp"
 
 #include <cstdarg>
 #include <cstdio>
@@ -193,12 +194,18 @@ MK_EXPORT(mk_text_len) int mk_text_len() { return (int)g_text.size(); }
 // ---- setup -------------------------------------------------------------------------------
 
 // Raw MURKSMAP bytes (the caller inflates the .murkz). 1 on success.
+namespace {
+void clear_plan_cache(); // the planning layers are the map's: rebuilt for a new one
+}
+
 MK_EXPORT(mk_load_map) int mk_load_map(const uint8_t *data, int size) {
+    clear_plan_cache();
     return W().load_map(data, (size_t)size) ? 1 : 0;
 }
 
 // Procedural map for tests: chunks_x x chunks_y chunks of 64 x 64 hexes.
 MK_EXPORT(mk_generate) void mk_generate(uint32_t seed, int chunks_x, int chunks_y) {
+    clear_plan_cache();
     W().generate(seed, chunks_x, chunks_y);
 }
 
@@ -687,6 +694,45 @@ void write_holding(Json &j, const murks::World &w, int hid) {
         j.close_arr();
         const int hq = w.acting_hq(0);
         j.kv("trains_here", hq >= 0 && !w.units[hq].moving() && murks::hex_distance(h.pos, w.units[hq].pos) <= std::max(3, h.radius));
+        if (h.kind == murks::HK_GARAGE && !h.wrecked) {
+            // The workshop (MRK-73): its jobs in order and what it can take on now.
+            j.open_obj("workshop");
+            j.open_arr("jobs");
+            for (int i = 0; i < (int)w.garage_jobs.size(); ++i) {
+                const murks::GarageJob &g = w.garage_jobs[i];
+                if (g.garage != hid) continue;
+                j.open_obj();
+                j.kv("index", i);
+                j.kv("kind", (int)g.kind);
+                j.kv("unit", g.unit);
+                j.kv("unit_name", g.unit >= 0 ? w.units[g.unit].name : std::string());
+                j.kv("model", g.model);
+                j.kv("count", g.count);
+                j.kv("built", g.built);
+                j.kv("handed", g.handed);
+                j.kv("minutes_left", g.due >= 0 ? (int64_t)std::max<int64_t>(0, g.due - w.time_min) : (int64_t)-1);
+                j.kv("minutes_each", g.minutes_each);
+                j.close_obj();
+            }
+            j.close_arr();
+            j.open_arr("options");
+            for (const auto &o : w.garage_options(hid)) {
+                j.open_obj();
+                j.kv("kind", (int)o.kind);
+                j.kv("unit", o.unit);
+                j.kv("unit_name", o.unit >= 0 ? w.units[o.unit].name : std::string());
+                j.kv("model", o.model);
+                j.kv("count", o.count);
+                j.kv("dm", o.dm);
+                j.kv("men", o.men);
+                j.kv("hours", o.hours);
+                j.kv("why", o.why);
+                j.close_obj();
+            }
+            j.close_arr();
+            j.kv("replacements", w.stock.replacements);
+            j.close_obj();
+        }
     }
     if (hid == 0) {
         // The seat of the company: its stage and what the next one needs.
@@ -866,6 +912,21 @@ MK_EXPORT(mk_company_cmd) int mk_company_cmd(int side, int kind, int a, int b) {
     return -1;
 }
 
+// Field garages (MRK-73): op 1 order work at garage `hid` (kind 0 make up `unit`'s losses, 1 a
+// new tank platoon, 2 a new mech platoon), op 2 cancel job `kind` (its index). The company's only.
+// Returns 0, -1 with the reason in mk_text, -2 not allowed.
+MK_EXPORT(mk_garage) int mk_garage(int side, int op, int hid, int kind, int unit) {
+    murks::World &w = W();
+    g_text.clear();
+    if (side != murks::SIDE_PLAYER) return -2;
+    if (op == 1) {
+        g_text = w.order_garage_job(hid, kind, unit);
+        return g_text.empty() ? 0 : -1;
+    }
+    if (op == 2) return w.cancel_garage_job(kind) ? 0 : -1;
+    return -1;
+}
+
 // The sphere of influence as a mask (0 none, 1 held, 2 in sight, 3 contested) over a box of
 // hexes, base64 in JSON. Empty when the scenario keeps no influence.
 MK_EXPORT(mk_influence) int mk_influence(int side) {
@@ -1025,6 +1086,405 @@ MK_EXPORT(mk_fire_state) int mk_fire_state(int side) {
     j.close_arr();
     j.close_obj();
     return answer(j);
+}
+
+// ---- map tools (MRK-56): routes with waypoints, planning layers, sight, ruler, markings ------
+
+namespace {
+// Waypoints as int32 quads in mk_alloc memory: col, row, move mode, halt minutes.
+std::vector<murks::Waypoint> read_route(const murks::World &w, const int32_t *p, int n) {
+    std::vector<murks::Waypoint> r;
+    for (int i = 0; i < n && i < murks::MAX_WAYPOINTS; ++i) {
+        murks::Waypoint wp;
+        wp.at = {p[i * 4], p[i * 4 + 1]};
+        if (!w.map.in_bounds(wp.at)) break;
+        wp.mode = (murks::MoveMode)std::max(0, std::min((int)p[i * 4 + 2], (int)murks::MV_ASSAULT));
+        wp.halt_min = (int16_t)std::max(0, std::min((int)p[i * 4 + 3], murks::MAX_WAYPOINT_HALT));
+        r.push_back(wp);
+    }
+    return r;
+}
+
+bool own_orderable(const murks::World &w, int side, int id) {
+    if (id < 0 || id >= (int)w.units.size()) return false;
+    const murks::Unit &u = w.units[id];
+    return u.side == side && u.alive && !u.removed && !u.militia;
+}
+
+int team_led_by(const murks::World &w, int id) {
+    const murks::Unit &u = w.units[id];
+    if (u.group >= 0 && u.group < (int)w.groups.size() && w.groups[u.group].alive && w.groups[u.group].leader == id) return u.group;
+    return -1;
+}
+
+void write_profile(Json &j, const murks::Profile &pf) {
+    j.open_obj("profile");
+    j.open_arr("km");
+    for (const auto &p : pf.pts) { j.comma(); j.num(std::round(p.km * 100) / 100); }
+    j.close_arr();
+    j.open_arr("ground");
+    for (const auto &p : pf.pts) { j.comma(); j.num(p.ground); }
+    j.close_arr();
+    j.open_arr("cover");
+    for (const auto &p : pf.pts) { j.comma(); j.num(p.cover); }
+    j.close_arr();
+    j.open_arr("terrain");
+    for (const auto &p : pf.pts) { j.comma(); j.num(p.terrain); }
+    j.close_arr();
+    j.kv("block", pf.block);
+    j.kv("eye", (double)pf.eye_m);
+    j.kv("target", (double)pf.target_m);
+    j.kv("climb", (double)pf.climb_m);
+    j.kv("descent", (double)pf.descent_m);
+    j.kv("steepest", (double)pf.steepest_pct);
+    j.close_obj();
+}
+
+void write_path(Json &j, const char *key, const murks::World &w, const std::vector<int> &path) {
+    j.open_arr(key);
+    for (int idx : path) {
+        const murks::HexCoord h = w.map.coord_of(idx);
+        j.comma();
+        j.num(h.col);
+        j.s += ',';
+        j.num(h.row);
+    }
+    j.close_arr();
+}
+
+// Whole-map planning tints per mode, as palette indices (built once: they are the terrain's).
+struct PlanCache {
+    std::vector<uint8_t> idx;
+    std::vector<uint32_t> palette;
+};
+PlanCache g_plan[murks::PLAN_COUNT];
+
+void clear_plan_cache() {
+    for (auto &pc : g_plan) pc = PlanCache{};
+}
+
+const PlanCache &plan_cache(const murks::World &w, int mode) {
+    PlanCache &pc = g_plan[mode];
+    if (pc.idx.size() == (size_t)w.map.cols() * w.map.rows()) return pc;
+    std::vector<uint8_t> rgba;
+    murks::build_plan_rgba(w, mode, rgba);
+    pc.idx.assign((size_t)w.map.cols() * w.map.rows(), 0);
+    pc.palette.assign(1, 0);
+    for (size_t i = 0; i < pc.idx.size(); ++i) {
+        const uint32_t t = rgba[i * 4] | (rgba[i * 4 + 1] << 8) | (rgba[i * 4 + 2] << 16) | ((uint32_t)rgba[i * 4 + 3] << 24);
+        if ((t >> 24) == 0) continue;
+        size_t k = 0;
+        while (k < pc.palette.size() && pc.palette[k] != t) ++k;
+        if (k == pc.palette.size()) {
+            if (k >= 255) continue;
+            pc.palette.push_back(t);
+        }
+        pc.idx[i] = (uint8_t)k;
+    }
+    return pc;
+}
+
+void write_tint(Json &j, uint32_t t) {
+    char hex[16];
+    snprintf(hex, sizeof hex, "%02x%02x%02x%02x", t & 255, (t >> 8) & 255, (t >> 16) & 255, (t >> 24) & 255);
+    j.str(hex);
+}
+} // namespace
+
+// The route a unit would take through its waypoints (int32 quads: col, row, mode, halt), leg by
+// leg as the rules path it, and the order's delay. {legs: [{min, km}], path: [c,r,...], delay,
+// adjust}; delay -1 with `why` when the route can't be ordered; {} for another side's unit.
+MK_EXPORT(mk_plan_route) int mk_plan_route(int side, int unit_id, const int32_t *wps, int n) {
+    murks::World &w = W();
+    Json j;
+    j.open_obj();
+    if (own_orderable(w, side, unit_id)) {
+        const std::vector<murks::Waypoint> route = read_route(w, wps, n);
+        murks::HexCoord from = w.units[unit_id].pos;
+        std::vector<int> all;
+        j.open_arr("legs");
+        float total = 0;
+        for (const auto &wp : route) {
+            std::vector<int> path;
+            const float mins = w.plan_leg(unit_id, from, wp.at, wp.mode, path);
+            j.open_obj();
+            j.kv("min", (double)std::round(mins));
+            j.kv("km", path.size() * 0.5);
+            j.close_obj();
+            if (mins >= 0) {
+                total += mins + wp.halt_min;
+                all.insert(all.end(), path.begin(), path.end());
+            }
+            from = wp.at;
+        }
+        j.close_arr();
+        j.kv("min", (double)std::round(total));
+        write_path(j, "path", w, all);
+        bool adj = false;
+        const int gid = team_led_by(w, unit_id);
+        const int delay = route.empty() ? -1 : w.route_delay(unit_id, route, &adj);
+        j.kv("delay", delay);
+        j.kv("adjust", adj);
+        j.kv("team", gid >= 0);
+        if (delay < 0) j.kv("why", route.empty() ? "No route." : "That route can't be ordered: water or the map's edge in the way.");
+    }
+    j.close_obj();
+    return answer(j);
+}
+
+// Order a route (a team leader: the whole team). The command delay, -1 not possible, -2 not yours.
+MK_EXPORT(mk_order_route) int mk_order_route(int side, int unit_id, const int32_t *wps, int n) {
+    murks::World &w = W();
+    if (!own_orderable(w, side, unit_id)) return -2;
+    const std::vector<murks::Waypoint> route = read_route(w, wps, n);
+    if (route.empty()) return -1;
+    const int gid = team_led_by(w, unit_id);
+    if (gid >= 0) return w.order_group_route(gid, route);
+    if (w.route_delay(unit_id, route) < 0) return -1;
+    w.detach(unit_id); // a team member given its own route leaves the formation
+    return w.order_route(unit_id, route);
+}
+
+// A planning layer over a box of hexes (every `step`th hex): {mode, name, col, row, w, h, step,
+// palette: ["rrggbbaa"...], idx: base64 of one palette index per cell}. Terrain only, so any side.
+MK_EXPORT(mk_plan_box) int mk_plan_box(int mode, int col0, int row0, int bw, int bh, int step) {
+    murks::World &w = W();
+    Json j;
+    j.open_obj();
+    if (mode > murks::PLAN_OFF && mode < murks::PLAN_SIGHT && bw > 0 && bh > 0) {
+        step = std::max(1, std::min(step, 64));
+        col0 = std::max(0, col0);
+        row0 = std::max(0, row0);
+        bw = std::min(bw, (w.map.cols() - col0 + step - 1) / step);
+        bh = std::min(bh, (w.map.rows() - row0 + step - 1) / step);
+        bw = std::max(0, std::min(bw, 512));
+        bh = std::max(0, std::min(bh, 512));
+        const PlanCache &pc = plan_cache(w, mode);
+        std::vector<uint8_t> cells((size_t)bw * bh);
+        for (int y = 0; y < bh; ++y)
+            for (int x = 0; x < bw; ++x) {
+                const int c = col0 + x * step, r = row0 + y * step;
+                cells[(size_t)y * bw + x] = (c < w.map.cols() && r < w.map.rows()) ? pc.idx[(size_t)r * w.map.cols() + c] : 0;
+            }
+        j.kv("mode", mode);
+        j.kv("col", col0);
+        j.kv("row", row0);
+        j.kv("w", bw);
+        j.kv("h", bh);
+        j.kv("step", step);
+        j.open_arr("palette");
+        for (uint32_t t : pc.palette) { j.comma(); write_tint(j, t); }
+        j.close_arr();
+        j.kv("idx", base64(cells.data(), cells.size()));
+    }
+    j.close_obj();
+    return answer(j);
+}
+
+// A planning mode's name and colour key: {name, key: [{tint, label, note}]}.
+MK_EXPORT(mk_plan_key) int mk_plan_key(int mode) {
+    Json j;
+    j.open_obj();
+    if (mode >= 0 && mode < murks::PLAN_COUNT) {
+        j.kv("name", murks::plan_mode_name(mode));
+        std::vector<murks::PlanKey> key;
+        murks::plan_key(mode, key);
+        j.open_arr("key");
+        for (const auto &k : key) {
+            j.open_obj();
+            j.key("tint");
+            write_tint(j, k.rgba);
+            j.kv("label", k.label);
+            j.kv("note", k.note);
+            j.close_obj();
+        }
+        j.close_arr();
+    }
+    j.close_obj();
+    return answer(j);
+}
+
+// Line of sight from a hex at an eye height to 12 km: {col, row, w, h, mask (base64: 0 out of
+// range, 1 dead ground, 2 seen), seen, total}. Terrain only.
+MK_EXPORT(mk_viewshed) int mk_viewshed(int col, int row, double eye_m) {
+    murks::World &w = W();
+    Json j;
+    j.open_obj();
+    if (w.map.in_bounds(col, row)) {
+        murks::Viewshed vs;
+        murks::viewshed(w, {col, row}, (float)std::max(1.0, std::min(eye_m, 60.0)), murks::SPOT_TARGET_M, murks::SIGHT_RADIUS_HEXES, vs);
+        std::vector<uint8_t> mask((size_t)vs.w * vs.h);
+        const uint32_t seen_t = murks::sight_tint(0), dead_t = murks::sight_tint(1);
+        for (size_t i = 0; i < mask.size(); ++i) {
+            const uint8_t *px = &vs.rgba[i * 4];
+            const uint32_t t = px[0] | (px[1] << 8) | (px[2] << 16) | ((uint32_t)px[3] << 24);
+            mask[i] = t == seen_t ? 2 : t == dead_t ? 1 : 0;
+        }
+        j.kv("from_col", col);
+        j.kv("from_row", row);
+        j.kv("eye", eye_m);
+        j.kv("col", vs.origin.col);
+        j.kv("row", vs.origin.row);
+        j.kv("w", vs.w);
+        j.kv("h", vs.h);
+        j.kv("mask", base64(mask.data(), mask.size()));
+        j.kv("seen", vs.seen);
+        j.kv("total", vs.total);
+    }
+    j.close_obj();
+    return answer(j);
+}
+
+// The ruler from hex a to hex b: straight km, grid bearing, both grid references, the travel
+// time for tracked, wheeled and foot in `mode` (0 move, 1 road march, 2 deliberate) with each
+// route, and the elevation profile along the line with the sight line (eye eye_m).
+MK_EXPORT(mk_ruler) int mk_ruler(int ac, int ar, int bc, int br, int mode, double eye_m) {
+    murks::World &w = W();
+    Json j;
+    j.open_obj();
+    if (w.map.in_bounds(ac, ar) && w.map.in_bounds(bc, br)) {
+        const murks::Vec2 a = murks::hex_center({ac, ar}), b = murks::hex_center({bc, br});
+        j.kv("km", std::hypot(b.x - a.x, b.y - a.y) / 1000.0);
+        j.kv("bearing", murks::grid_bearing(a.x, a.y, b.x, b.y));
+        j.kv("gr_a", murks::grid_ref(w.map, a.x, a.y));
+        j.kv("gr_b", murks::grid_ref(w.map, b.x, b.y));
+        mode = std::max(0, std::min(mode, (int)murks::MV_ASSAULT));
+        static const char *kMob[3] = {"Tracked", "Wheeled", "On foot"};
+        j.open_arr("routes");
+        for (int m = 0; m < 3; ++m) {
+            const murks::RouteEstimate r = w.route_estimate({ac, ar}, {bc, br}, m, mode);
+            j.open_obj();
+            j.kv("mobility", kMob[m]);
+            j.kv("found", r.found);
+            if (r.found) {
+                j.kv("min", (double)std::round(r.minutes));
+                j.kv("km", (double)r.km);
+                j.kv("road_km", (double)r.road_km);
+                write_path(j, "path", w, r.path);
+            }
+            j.close_obj();
+        }
+        j.close_arr();
+        murks::Profile pf;
+        murks::profile_line(w, {ac, ar}, {bc, br}, (float)std::max(1.0, std::min(eye_m, 60.0)), murks::SPOT_TARGET_M, pf);
+        write_profile(j, pf);
+    }
+    j.close_obj();
+    return answer(j);
+}
+
+// What the map says of a hex (terrain intelligence): terrain, elevation, slope, off-road going
+// per mobility, cover, roads and water, the place, the grid reference.
+MK_EXPORT(mk_hex_info) int mk_hex_info(int col, int row) {
+    murks::World &w = W();
+    Json j;
+    j.open_obj();
+    if (w.map.in_bounds(col, row)) {
+        const murks::HexCoord h{col, row};
+        const murks::Hex &x = w.map.at(h);
+        const murks::Vec2 c = murks::hex_center(h);
+        j.kv("col", col);
+        j.kv("row", row);
+        j.kv("gr", murks::grid_ref(w.map, c.x, c.y));
+        j.kv("terrain", murks::terrain_name(x.terrain));
+        j.kv("terrain_kind", (int)x.terrain);
+        j.kv("elevation", (int)x.elev);
+        j.kv("cover", (int)x.cover);
+        static const char *kDir[6] = {"east", "north-east", "north-west", "west", "south-west", "south-east"};
+        int dir;
+        const double pct = murks::hex_slope(w.map, col, row, dir);
+        j.kv("slope_pct", pct);
+        j.kv("slope_class", murks::slope_class(pct));
+        j.kv("slope_down", dir >= 0 ? kDir[dir] : "");
+        const int idx = w.map.index(h);
+        j.kv("going_tracked", (double)murks::hex_going(w, idx, murks::M_TRACKED));
+        j.kv("going_wheeled", (double)murks::hex_going(w, idx, murks::M_WHEELED));
+        j.kv("going_foot", (double)murks::hex_going(w, idx, murks::M_FOOT));
+        j.kv("cover_vehicles", (double)murks::terrain_cover_factor(x.terrain, false));
+        j.kv("cover_infantry", (double)murks::terrain_cover_factor(x.terrain, true));
+        j.kv("conceals", murks::terrain_conceals(x.terrain));
+        j.kv("road", (x.features & murks::F_ROAD) != 0);
+        j.kv("major_road", (x.features & murks::F_MAJOR_ROAD) != 0);
+        j.kv("rail", (x.features & murks::F_RAIL) != 0);
+        j.kv("river", (x.features & murks::F_RIVER) != 0);
+        j.kv("bridge", (x.features & murks::F_BRIDGE) != 0);
+        j.kv("place", w.place_name(h));
+        if (x.settlement != murks::NO_SETTLEMENT) {
+            const murks::Settlement &s = w.map.settlements[x.settlement];
+            j.kv("settlement", s.name);
+            j.kv("population", s.population);
+        }
+    }
+    j.close_obj();
+    return answer(j);
+}
+
+// The map grid's origin: easting = e0 + x, northing = n0 - y (world metres).
+MK_EXPORT(mk_grid_origin) int mk_grid_origin() {
+    murks::World &w = W();
+    double e0 = 0, n0 = 0;
+    murks::grid_origin(w.map, e0, n0);
+    Json j;
+    j.open_obj();
+    j.kv("e0", e0);
+    j.kv("n0", n0);
+    j.close_obj();
+    return answer(j);
+}
+
+// The company's map markings: [{i, kind, kind_name, name, pts: [x,y,...] world metres}].
+MK_EXPORT(mk_markings) int mk_markings(int side) {
+    murks::World &w = W();
+    Json j;
+    j.open_obj();
+    j.open_arr("marks");
+    if (side == murks::SIDE_PLAYER) {
+        for (size_t i = 0; i < w.markings.size(); ++i) {
+            const murks::Marking &m = w.markings[i];
+            j.open_obj();
+            j.kv("i", (int)i);
+            j.kv("kind", (int)m.kind);
+            j.kv("kind_name", murks::mark_kind_name(m.kind));
+            j.kv("name", m.name);
+            j.open_arr("pts");
+            for (int v : m.xy) { j.comma(); j.num(v); }
+            j.close_arr();
+            j.close_obj();
+        }
+    }
+    j.close_arr();
+    j.close_obj();
+    return answer(j);
+}
+
+// Markings: op 1 add (kind, the name, n points as int32 x,y world metres), 2 rename mark i,
+// 3 remove mark i, 4 clear all. The company's only (-2). Returns the index / 0, -1 not possible.
+MK_EXPORT(mk_mark) int mk_mark(int side, int op, int kind_or_i, const char *name, const int32_t *xy, int n) {
+    murks::World &w = W();
+    if (side != murks::SIDE_PLAYER) return -2;
+    std::string nm = name ? name : "";
+    if (nm.size() > (size_t)murks::MAX_MARK_NAME) {
+        size_t k = murks::MAX_MARK_NAME;
+        while (k > 0 && ((uint8_t)nm[k] & 0xC0) == 0x80) --k;
+        nm.resize(k);
+    }
+    switch (op) {
+    case 1: {
+        if (kind_or_i < 0 || kind_or_i >= murks::MK_COUNT || n < 1) return -1;
+        murks::Marking m;
+        m.kind = (uint8_t)kind_or_i;
+        m.name = nm;
+        for (int i = 0; i < n && i < murks::MAX_MARK_POINTS; ++i) {
+            m.xy.push_back(xy[i * 2]);
+            m.xy.push_back(xy[i * 2 + 1]);
+        }
+        return w.add_marking(m);
+    }
+    case 2: return w.rename_marking(kind_or_i, nm) ? 0 : -1;
+    case 3: return w.remove_marking(kind_or_i) ? 0 : -1;
+    case 4: w.markings.clear(); return 0;
+    }
+    return -1;
 }
 
 // Quick save and load of the whole simulation (not the map). mk_save leaves the bytes in a

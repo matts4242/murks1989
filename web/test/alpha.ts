@@ -364,6 +364,125 @@ try {
   check(plan.targets.length === 4 && plan.cycles === 3, `${plan.name} saved: ${plan.targets.length / 2} targets, pool ${plan.pool}, ${plan.at < 0 ? 'on call' : 'timed'}`);
   await cp.close();
 
+  // ---- map tools on a phone (MRK-56) ----
+  const mp = await open({ width: 390, height: 844, isMobile: true, hasTouch: true });
+  await mp.waitForFunction(() => !(document.getElementById('start') as HTMLButtonElement).disabled, { timeout: 60000 });
+  await mp.tap('#start');
+  await mp.waitForFunction(() => document.getElementById('overlay')!.classList.contains('hidden'), { timeout: 20000 });
+  await settle(mp);
+  {
+    // A route with a waypoint, its time shown before Send.
+    await mp.evaluate(() => { const m = (window as any).murks; const u = m.view.units.find((u: any) => u.own && u.type === 1); m.renderer.centerOn(u.col + 3, u.row - 2); m.dirty = true; });
+    await settle(mp);
+    const tk = await unitPos(mp, 1);
+    await mp.touchscreen.tap(Math.round(tk.x), Math.round(tk.y));
+    await sleep(250);
+    if (await mp.evaluate(() => (window as any).murks.team)) await mp.tap('#m-card [data-act=platoon]').catch(() => undefined);
+    await mp.touchscreen.tap(Math.round(tk.x + 70), Math.round(tk.y - 120));
+    await mp.waitForFunction(() => /About .* on the move/.test(document.getElementById('m-card')!.textContent ?? ''), { timeout: 8000 });
+    const first = await mp.evaluate(() => document.querySelector('#m-card .m-note')!.textContent);
+    check(true, `the move card gives the route before Send: ${first}`);
+    await mp.tap('#m-card [data-act=waypoint]');
+    await mp.touchscreen.tap(Math.round(tk.x + 150), Math.round(tk.y - 60));
+    await mp.waitForFunction(() => /2 legs/.test(document.getElementById('m-card')!.textContent ?? '') && /About/.test(document.getElementById('m-card')!.textContent ?? ''), { timeout: 8000 });
+    const legs = await mp.evaluate(() => (window as any).murks.plan);
+    check(legs.legs.length === 2 && legs.path.length > 4, `a waypoint makes it two legs: ${legs.legs.map((l: any) => l.min).join(' + ')} min, path of ${legs.path.length / 2} hexes drawn`);
+    await settle(mp);
+    await mp.screenshot({ path: OUT + PREFIX + '24_phone_route.png' });
+    await mp.tap('#m-card [data-act=send]');
+    await mp.waitForFunction((id) => { const u = (window as any).murks.view.units.find((x: any) => x.id === id); return u.order_in !== undefined || u.moving; }, { timeout: 8000 }, tk.id);
+    check(true, `${tk.name} takes the two-leg route`);
+    await mp.tap('#m-card [data-act=deselect]').catch(() => undefined);
+    // The Map sheet: a planning layer with its key.
+    await mp.tap('#m-dock [data-act=map]');
+    await mp.waitForFunction(() => !!document.querySelector('#m-sheet [data-layer="1"]'), { timeout: 5000 });
+    await mp.tap('#m-sheet [data-layer="1"]');
+    await mp.waitForFunction(() => document.querySelectorAll('#m-sheet .t-key > div').length > 3, { timeout: 15000 });
+    check(true, `going layer with its key: ${await mp.evaluate(() => document.querySelectorAll('#m-sheet .t-key > div').length)} rows`);
+    await mp.screenshot({ path: OUT + PREFIX + '25_phone_map_sheet.png' });
+    await mp.tap('#m-sheet-close');
+    await mp.waitForFunction(() => !!(window as any).murksTools.box, { timeout: 20000 });
+    await settle(mp);
+    await mp.screenshot({ path: OUT + PREFIX + '26_phone_going_layer.png' });
+    // Line of sight from the tapped hex.
+    await mp.tap('#m-dock [data-act=map]');
+    await mp.tap('#m-sheet [data-layer="6"]');
+    await mp.waitForFunction(() => /hexes within 12 km/.test(document.getElementById('m-sheet-body')!.textContent ?? ''), { timeout: 15000 });
+    check(true, (await mp.evaluate(() => document.querySelector('#m-sheet .o-note')!.textContent!.split('.')[0])) ?? '');
+    await mp.tap('#m-sheet-close');
+    await settle(mp);
+    await mp.screenshot({ path: OUT + PREFIX + '27_phone_sight.png' });
+    await mp.tap('#m-dock [data-act=map]');
+    await mp.tap('#m-sheet [data-layer="0"]');
+    // The ruler: start, end, the answer with a profile.
+    await mp.tap('#m-sheet [data-tool=ruler]');
+    await mp.waitForFunction(() => (window as any).murksTools.rulerArmed, { timeout: 5000 });
+    await mp.touchscreen.tap(110, 260);
+    await sleep(200);
+    await mp.touchscreen.tap(290, 330);
+    await mp.waitForFunction(() => !!document.querySelector('#m-card .t-profile'), { timeout: 10000 });
+    const ruler = await mp.evaluate(() => document.querySelector('#m-card .m-head')!.textContent);
+    check(true, `Measure: ${ruler}`);
+    await mp.tap('#m-card [data-mob="1"]');
+    await settle(mp);
+    await mp.screenshot({ path: OUT + PREFIX + '28_phone_ruler.png' });
+    await mp.tap('#m-card [data-act=tool-close]');
+    // Markings: an objective and a phase line; rename, delete.
+    await mp.evaluate(() => document.getElementById('m-toasts')!.replaceChildren());
+    await mp.tap('#m-dock [data-act=map]');
+    await mp.tap('#m-sheet [data-tool=mark][data-kind="0"]');
+    await mp.touchscreen.tap(200, 260);
+    await mp.waitForSelector('#t-mark-name', { timeout: 5000 });
+    await mp.$eval('#t-mark-name', (el) => ((el as HTMLInputElement).value = 'OBJ WOLF'));
+    await mp.tap('#m-card [data-act=mark-add]');
+    await mp.waitForFunction(() => (window as any).murksTools.marks.some((m: any) => m.name === 'OBJ WOLF'), { timeout: 8000 });
+    await mp.tap('#m-dock [data-act=map]');
+    await mp.tap('#m-sheet [data-tool=mark][data-kind="1"]');
+    for (const [x, y] of [[80, 300], [190, 250], [300, 290]]) {
+      await mp.touchscreen.tap(x, y);
+      await sleep(150);
+    }
+    await mp.tap('#m-card [data-act=mark-finish]');
+    await mp.waitForSelector('#t-mark-name', { timeout: 5000 });
+    await mp.tap('#m-card [data-act=mark-add]');
+    await mp.waitForFunction(() => (window as any).murksTools.marks.length === 2, { timeout: 8000 });
+    const marks = await mp.evaluate(() => (window as any).murksTools.marks.map((m: any) => `${m.kind_name || 'Phase line'} ${m.name}`));
+    check(true, `markings added: ${marks.join(', ')}`);
+    await settle(mp);
+    await mp.screenshot({ path: OUT + PREFIX + '29_phone_marks.png' });
+    await mp.tap('#m-dock [data-act=map]');
+    await mp.waitForSelector('#m-sheet [data-mark-rename="0"]', { timeout: 5000 });
+    await mp.tap('#m-sheet [data-mark-rename="0"]');
+    await mp.waitForSelector('#m-sheet [data-rename-input="0"]', { timeout: 5000 });
+    await mp.$eval('#m-sheet [data-rename-input="0"]', (el) => ((el as HTMLInputElement).value = 'OBJ BEAR'));
+    await mp.tap('#m-sheet [data-mark-save="0"]');
+    await mp.waitForFunction(() => (window as any).murksTools.marks[0]?.name === 'OBJ BEAR', { timeout: 8000 });
+    await mp.waitForSelector('#m-sheet [data-mark-delete="1"]', { timeout: 5000 });
+    await mp.tap('#m-sheet [data-mark-delete="1"]');
+    await mp.waitForFunction(() => (window as any).murksTools.marks.length === 1, { timeout: 8000 });
+    check(true, 'a marking renamed (OBJ BEAR) and one deleted');
+    await mp.tap('#m-sheet-close');
+    // Terrain intelligence of a tapped hex.
+    const open_ = await mp.evaluate(() => {
+      const m = (window as any).murks;
+      const r = m.renderer;
+      const busy = [...m.view.units, ...(m.company?.places ?? [])];
+      for (let sy = 330; sy < 560; sy += 23) {
+        for (let sx = 60; sx < 340; sx += 23) {
+          const h = r.hexAt(sx, sy);
+          if (h && busy.every((u: any) => Math.abs(u.col - h.col) + Math.abs(u.row - h.row) > 3)) return { x: sx, y: sy };
+        }
+      }
+      return { x: 200, y: 420 };
+    });
+    await mp.touchscreen.tap(open_.x, open_.y);
+    await mp.waitForFunction(() => !!document.querySelector('#m-card .t-intel'), { timeout: 8000 });
+    const intel = await mp.evaluate(() => [...document.querySelectorAll('#m-card .t-intel tr')].map((r) => r.textContent).slice(0, 4).join(' | '));
+    check(/Grid ref/.test(intel) && /Off-road/.test(intel), `hex card: ${intel}`);
+    await mp.screenshot({ path: OUT + PREFIX + '30_phone_hex_intel.png' });
+  }
+  await mp.close();
+
   // ---- saves (MRK-53): play, reload, Continue; and the sphere of influence ----
   const ctx = await browser.createBrowserContext();
   const sp = await ctx.newPage();
@@ -397,6 +516,26 @@ try {
   await settle(sp);
   await sp.screenshot({ path: OUT + PREFIX + '23_influence_map.png' });
   check(true, 'the sphere of influence is shaded on the map');
+  // A field garage's workshop (MRK-73): the engineers build a garage, its page offers tanks and mech vehicles.
+  {
+    const eng = await sp.evaluate(() => (window as any).murks.view.units.find((u: any) => u.own && u.type === 7).id);
+    await sp.evaluate((id) => (window as any).murks.send({ t: 'cmd', units: [id], kind: 8, arg: 4 }), eng);
+    await sp.evaluate(() => (window as any).murks.send({ t: 'speed', index: 4 }));
+    await sp.waitForFunction(() => ((window as any).murks.company?.places ?? []).some((p: any) => p.kind === 4 && p.own), { timeout: 90000 });
+    await sp.evaluate(() => (window as any).murks.send({ t: 'speed', index: 0 }));
+    await sp.tap('#m-dock [data-act=company]');
+    await sp.waitForFunction(() => !!document.querySelector('#m-sheet .c-place.o0'), { timeout: 8000 });
+    const gid = await sp.evaluate(() => (window as any).murks.company.places.find((p: any) => p.kind === 4 && p.own).id);
+    await sp.tap(`#m-sheet [data-place="${gid}"]`);
+    await sp.waitForFunction(() => /Workshop/.test(document.getElementById('m-sheet-body')!.textContent ?? ''), { timeout: 8000 });
+    const shop = await sp.evaluate(() => [...document.querySelectorAll('#m-sheet .c-shop .o-btn')].map((b) => b.textContent).join(' | '));
+    check(/New tank platoon/.test(shop) && /New mech platoon/.test(shop) && /DM 800,000/.test(shop) && /costs DM/.test(shop),
+      `the garage's workshop: ${shop.slice(0, 160)}`);
+    await sp.evaluate(() => { const b = [...document.querySelectorAll('#m-sheet .o-h')].find((h) => /Workshop/.test(h.textContent ?? '')); b?.scrollIntoView(); });
+    await sleep(300);
+    await sp.screenshot({ path: OUT + PREFIX + '31_phone_garage.png' });
+    await sp.tap('#m-sheet-close');
+  }
   await sp.tap('#m-dock [data-act=menu]');
   await sleep(400);
   await sp.screenshot({ path: OUT + PREFIX + '17_influence_menu.png' });

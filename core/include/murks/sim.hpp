@@ -459,6 +459,66 @@ constexpr float REPLACEMENT_MORALE = 50.0f;
 constexpr int REINF_MIN_DELAY_MIN = 2 * 1440;
 constexpr int REINF_EXTRA_DELAY_MIN = 1440;
 constexpr float REINFORCEMENT_MORALE = 70.0f;
+
+// Field garages build vehicles (work board MRK-73, user request 2026-12-05). At a field garage of
+// the company's own (built by its engineers, not wrecked) the company orders a new tank platoon
+// (GARAGE_NEW_TANKS x T-55A), a new mech platoon (GARAGE_NEW_MECH x BMP-1 with their squads), or
+// vehicles of a tank or mech platoon's own model to make up its losses. A job is paid in cash
+// when ordered (hull and spares bought on the market) and its crews come from the replacement
+// pool (CompanyStock::replacements: men levied in the towns); a new mech platoon also takes its
+// squads' men. The garage works one vehicle at a time, jobs in the order given (up to
+// GARAGE_MAX_JOBS). A new platoon joins the company at the garage with its last vehicle (fresh
+// crews: GARAGE_NEW_MORALE, readiness GARAGE_NEW_READINESS), fuelled and armed from the company's
+// stores as far as they go. Vehicles to make up losses wait at the garage until the platoon
+// stands there (at_garage) and mix in as reinforcements do; if the platoon is wiped out first
+// the job ends and the vehicles are lost to the books. Cancelling gives back the cash of the
+// vehicles not yet begun and the men not yet handed over. A wrecked garage loses its work.
+// Prices and times are first estimates: late-1980s prices of used vehicles (a T-55 went to Egypt
+// at about $200,000 new; Soviet internal prices put a BMP-1 near a T-55 and a BTR at under
+// half), at DM 1.88 to the dollar, and a field workshop's days to make one fit to fight.
+enum GarageJobKind : uint8_t { GJ_MAKE_UP = 0, GJ_TANK_PLATOON, GJ_MECH_PLATOON, GJ_COUNT };
+constexpr int GARAGE_MAX_JOBS = 4;
+constexpr int GARAGE_NEW_TANKS = 4;  // a new tank platoon: 4x T-55A, as the company's own
+constexpr int GARAGE_NEW_MECH = 3;   // a new mech platoon: 3x BMP-1
+constexpr float GARAGE_NEW_MORALE = 60.0f;
+constexpr float GARAGE_NEW_READINESS = 80.0f;
+struct GarageModel {
+    const char *key;  // whole word in Unit::equipment
+    double dm;        // Deutsche Mark a vehicle
+    int minutes;      // the garage's time for one
+    int crew;         // men a vehicle (squads apart)
+};
+// The model a garage builds for a platoon of this equipment and type (tank: T-55A, mech: BMP-1
+// when the equipment names no model it knows).
+const GarageModel &garage_model(const std::string &equipment, int type);
+struct GarageJob {
+    int garage = -1;      // the holding (HK_GARAGE)
+    uint8_t kind = GJ_MAKE_UP;
+    int unit = -1;        // GJ_MAKE_UP: the platoon
+    int count = 0;        // vehicles
+    int built = 0;        // finished
+    int handed = 0;       // GJ_MAKE_UP: handed over to the platoon
+    int64_t due = -1;     // the vehicle in work is done then (-1: none in work)
+    int64_t ordered = 0;
+    double dm_each = 0;   // paid per vehicle (for refunds)
+    int minutes_each = 0;
+    int crew_each = 0;
+    int squad_men = 0;    // GJ_MECH_PLATOON: the squads' men in all
+    std::string model;
+};
+// What a garage can be asked for now: a new platoon of each kind and making up each short tank or
+// mech platoon, with the cost and why not (empty when it can be ordered).
+struct GarageOption {
+    uint8_t kind = GJ_MAKE_UP;
+    int unit = -1;
+    std::string model;
+    int count = 0;
+    double dm = 0;
+    int men = 0;
+    int hours = 0;
+    std::string why;
+};
+
 struct Reinforcement {
     int unit = -1;       // the unit they are for
     int count = 0;       // vehicles, guns or trucks asked for
@@ -1083,6 +1143,14 @@ public:
     std::vector<Reinforcement> reinforcements;
     int vehicles_short(const Unit &u) const;
     int request_reinforcements(int unit_id, std::string *why = nullptr);
+    // Field garages (MRK-73): the work in hand, what each garage can take on, an order ("" or
+    // why not) and a cancellation (the job's index in garage_jobs).
+    std::vector<GarageJob> garage_jobs;
+    std::vector<GarageOption> garage_options(int garage) const;
+    std::string order_garage_job(int garage, int kind, int unit_id);
+    bool cancel_garage_job(int index);
+    // Vehicles already on order for a platoon (reinforcements from the rear and garage work).
+    int vehicles_on_order(int unit_id) const;
     const Reinforcement *reinforcement_for(int unit_id) const;
     static int men_per_squad(const Unit &squads);
     float replace_rate(const Unit &u) const { return replace_rate(u, acting_hq(0) >= 0 && units[acting_hq(0)].type != U_HQ); }
@@ -1155,6 +1223,8 @@ private:
     static float replace_rate(const Unit &u, bool acting);
     void replace_losses(int hq, bool acting); // hourly: the replacement pool fills squads (MRK-10)
     void deliver_reinforcements(int hq);       // hourly: arrived reinforcements go to units at the trains (MRK-07)
+    void update_garages();                     // hourly: garage work, new platoons, vehicles handed over (MRK-73)
+    std::string garage_option_why(int garage, int kind, int unit_id, GarageOption &out) const;
     void update_building();                    // hourly: engineers at work, finished garages and depots
     void wreck(Holding &h);                    // an enemy wrecks a garage or depot
     void update_convoys();               // every tick: the convoy state machine

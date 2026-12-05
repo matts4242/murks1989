@@ -29,6 +29,17 @@ interface Exports {
   mk_fire(side: number, kind: number, a: number, col: number, row: number): number;
   mk_fire_plan(side: number, name: number, pool: number, hexes: number, n: number, cycles: number, at: number): number;
   mk_fire_state(side: number): number;
+  mk_plan_route(side: number, unit: number, wps: number, n: number): number;
+  mk_order_route(side: number, unit: number, wps: number, n: number): number;
+  mk_plan_box(mode: number, col: number, row: number, w: number, h: number, step: number): number;
+  mk_plan_key(mode: number): number;
+  mk_viewshed(col: number, row: number, eye: number): number;
+  mk_ruler(ac: number, ar: number, bc: number, br: number, mode: number, eye: number): number;
+  mk_hex_info(col: number, row: number): number;
+  mk_markings(side: number): number;
+  mk_grid_origin(): number;
+  mk_garage(side: number, op: number, hid: number, kind: number, unit: number): number;
+  mk_mark(side: number, op: number, kindOrI: number, name: number, xy: number, n: number): number;
   mk_map_info(): number;
   mk_hexes(): number;
   mk_hex_count(): number;
@@ -188,6 +199,65 @@ export class MurksSim {
   }
   fireStateText(side: number): string {
     return this.text(this.x.mk_fire_state(side));
+  }
+  // Map tools (MRK-56). Waypoints: [col, row, mode, halt minutes] each.
+  private withInts<T>(ints: number[], f: (ptr: number) => T): T {
+    const a = new Int32Array(ints.length ? ints : [0]);
+    const ptr = this.x.mk_alloc(a.byteLength);
+    try {
+      new Uint8Array(this.x.memory.buffer, ptr, a.byteLength).set(new Uint8Array(a.buffer));
+      return f(ptr);
+    } finally {
+      this.x.mk_free(ptr);
+    }
+  }
+  private withText<T>(text: string, f: (ptr: number) => T): T {
+    const bytes = new TextEncoder().encode(text + '\0');
+    const ptr = this.x.mk_alloc(bytes.length);
+    try {
+      new Uint8Array(this.x.memory.buffer, ptr, bytes.length).set(bytes);
+      return f(ptr);
+    } finally {
+      this.x.mk_free(ptr);
+    }
+  }
+  planRouteText(side: number, unit: number, wps: number[][]): string {
+    const ws = wps.slice(0, 16);
+    return this.withInts(ws.flatMap((w) => [w[0] | 0, w[1] | 0, w[2] | 0, w[3] | 0]), (p) => this.text(this.x.mk_plan_route(side, unit | 0, p, ws.length)));
+  }
+  orderRoute(side: number, unit: number, wps: number[][]): number {
+    const ws = wps.slice(0, 16);
+    return this.withInts(ws.flatMap((w) => [w[0] | 0, w[1] | 0, w[2] | 0, w[3] | 0]), (p) => this.x.mk_order_route(side, unit | 0, p, ws.length));
+  }
+  planBoxText(mode: number, col: number, row: number, w: number, h: number, step: number): string {
+    return this.text(this.x.mk_plan_box(mode | 0, col | 0, row | 0, w | 0, h | 0, step | 0));
+  }
+  planKeyText(mode: number): string {
+    return this.text(this.x.mk_plan_key(mode | 0));
+  }
+  viewshedText(col: number, row: number, eye: number): string {
+    return this.text(this.x.mk_viewshed(col | 0, row | 0, eye));
+  }
+  rulerText(ac: number, ar: number, bc: number, br: number, mode: number, eye: number): string {
+    return this.text(this.x.mk_ruler(ac | 0, ar | 0, bc | 0, br | 0, mode | 0, eye));
+  }
+  hexInfoText(col: number, row: number): string {
+    return this.text(this.x.mk_hex_info(col | 0, row | 0));
+  }
+  // Field garages (MRK-73): op 1 order (kind 0 make up `unit`, 1 tank platoon, 2 mech platoon), 2 cancel job `kind`.
+  garage(side: number, op: number, hid: number, kind: number, unit = -1): { result: number; why: string } {
+    const result = this.x.mk_garage(side, op | 0, hid | 0, kind | 0, unit | 0);
+    return { result, why: result === -1 ? this.text(this.x.mk_text_len()) : '' };
+  }
+  gridOriginText(): string {
+    return this.text(this.x.mk_grid_origin());
+  }
+  markingsText(side: number): string {
+    return this.text(this.x.mk_markings(side));
+  }
+  mark(side: number, op: number, kindOrI: number, name = '', xy: number[] = []): number {
+    const pts = xy.slice(0, 128);
+    return this.withText(name.slice(0, 80), (np) => this.withInts(pts, (p) => this.x.mk_mark(side, op | 0, kindOrI | 0, np, p, pts.length >> 1)));
   }
   mapInfo(): MapInfo {
     return JSON.parse(this.text(this.x.mk_map_info()));

@@ -155,6 +155,8 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("holding_at", "hex"), &MurksWorld::holding_at);
     ClassDB::bind_method(D_METHOD("set_training", "hid", "on"), &MurksWorld::set_training);
     ClassDB::bind_method(D_METHOD("train_engineers", "hid"), &MurksWorld::train_engineers);
+    ClassDB::bind_method(D_METHOD("order_garage_job", "hid", "kind", "unit_id"), &MurksWorld::order_garage_job);
+    ClassDB::bind_method(D_METHOD("cancel_garage_job", "index"), &MurksWorld::cancel_garage_job);
     ClassDB::bind_method(D_METHOD("build", "id", "kind"), &MurksWorld::build);
     ClassDB::bind_method(D_METHOD("levy", "hid", "kind"), &MurksWorld::levy);
     ClassDB::bind_method(D_METHOD("set_supply_route", "source", "dest"), &MurksWorld::set_supply_route);
@@ -1726,6 +1728,41 @@ Dictionary MurksWorld::get_holding(int hid) const {
         if ((r.active || r.suspended_at >= 0) && (r.source == hid || r.dest == hid)) rs.push_back(i);
     }
     d["routes"] = rs;
+    if (h.kind == murks::HK_GARAGE && !h.wrecked) {
+        // The workshop (MRK-73): its jobs in order, and what it can take on now.
+        Array jobs;
+        for (int i = 0; i < (int)world_.garage_jobs.size(); ++i) {
+            const murks::GarageJob &j = world_.garage_jobs[i];
+            if (j.garage != hid) continue;
+            Dictionary jd;
+            jd["index"] = i;
+            jd["kind"] = (int)j.kind;
+            jd["unit"] = j.unit;
+            jd["unit_name"] = j.unit >= 0 ? to_gd(world_.units[j.unit].name) : String();
+            jd["model"] = to_gd(j.model);
+            jd["count"] = j.count;
+            jd["built"] = j.built;
+            jd["handed"] = j.handed;
+            jd["minutes_left"] = j.due >= 0 ? (int64_t)std::max<int64_t>(0, j.due - world_.time_min) : (int64_t)-1;
+            jobs.append(jd);
+        }
+        d["garage_jobs"] = jobs;
+        Array opts;
+        for (const auto &o : world_.garage_options(hid)) {
+            Dictionary od;
+            od["kind"] = (int)o.kind;
+            od["unit"] = o.unit;
+            od["unit_name"] = o.unit >= 0 ? to_gd(world_.units[o.unit].name) : String();
+            od["model"] = to_gd(o.model);
+            od["count"] = o.count;
+            od["dm"] = o.dm;
+            od["men"] = o.men;
+            od["hours"] = o.hours;
+            od["why"] = to_gd(o.why);
+            opts.append(od);
+        }
+        d["garage_options"] = opts;
+    }
     return d;
 }
 
@@ -1739,6 +1776,11 @@ Array MurksWorld::get_holdings() const {
 int MurksWorld::holding_at(Vector2i hex) const { return world_.holding_at({hex.x, hex.y}); }
 bool MurksWorld::set_training(int hid, bool on) { return world_.set_training(hid, on); }
 String MurksWorld::train_engineers(int hid) { return to_gd(world_.train_engineers(hid)); }
+String MurksWorld::order_garage_job(int hid, int kind, int unit_id) {
+    if (!generated_) return "no world";
+    return to_gd(world_.order_garage_job(hid, kind, unit_id));
+}
+bool MurksWorld::cancel_garage_job(int index) { return generated_ && world_.cancel_garage_job(index); }
 String MurksWorld::build(int id, int kind) { return own_unit(world_, id) ? to_gd(world_.build(id, kind)) : String("not your unit"); }
 String MurksWorld::levy(int hid, int kind) { return to_gd(world_.levy(hid, kind)); }
 

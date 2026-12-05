@@ -17,6 +17,7 @@ import {
   TEAM_COLOURS, decodeInfluence, escapeHtml, orderUnit, placeById, poll, selectionIds, send, sendHold, state, teamOf, togglePause,
   unitById, type Report,
 } from './app.ts';
+import { onToolsMessage, stopTools, tools, toolsOverlay, toolsPoll } from './maptools.ts';
 import { desktopUi } from './desktop.ts';
 import { registerWorker, watchInstall } from './install.ts';
 import { prepareLocal, type LocalGame, type ScenarioName } from './local.ts';
@@ -28,7 +29,7 @@ import type { Ui } from './ui.ts';
 
 const SITE = import.meta.env.MODE === 'site'; // the alpha on spiralnet.io
 const LOCAL = import.meta.env.MODE === 'alpha' || SITE;
-const VERSION = 'alpha 0.4';
+const VERSION = 'alpha 0.5';
 const LEVY_NAMES = ['Food', 'Fuel', 'Cash', 'Men'];
 const AUTOSAVE_MIN = 15; // game minutes between autosaves while the clock runs (MRK-53)
 const OUT_VICTORY = 1;
@@ -38,6 +39,7 @@ const touchScreen = matchMedia('(pointer: coarse)').matches;
 const MOBILE = params.get('ui') === 'mobile' || (params.get('ui') !== 'desktop' && (touchScreen || Math.min(innerWidth, innerHeight) < 600));
 const ui: Ui = MOBILE ? mobileUi({ local: LOCAL, site: SITE, version: VERSION }) : desktopUi();
 (window as unknown as { murks: typeof state }).murks = state; // for tests and the console
+(window as unknown as { murksTools: typeof tools }).murksTools = tools;
 
 if (SITE) {
   watchInstall();
@@ -230,6 +232,25 @@ async function onMessage(m: ServerMessage): Promise<void> {
       state.info.set(m.unit, m.info);
       ui.onInfo?.(m.unit);
       break;
+    case 'planbox':
+    case 'plankey':
+    case 'sight':
+    case 'ruler':
+    case 'hexinfo':
+    case 'marks':
+    case 'grid':
+    case 'mark':
+      onToolsMessage(m);
+      if (m.t === 'mark') report({ text: m.result >= 0 ? (m.op === 1 ? 'Marking added.' : m.op === 3 ? 'Marking deleted.' : m.op === 4 ? 'All markings cleared.' : 'Marking renamed.') : m.result === -2 ? 'Markings are the company\u2019s.' : 'Could not change the markings (off the map, or 500 already).', notice: true });
+      ui.onMapTools?.();
+      break;
+    case 'plan':
+      if (m.seq === state.planSeq) {
+        state.plan = m.data;
+        ui.onPlan?.();
+        state.dirty = true;
+      }
+      break;
     case 'company':
       state.company = m.data;
       ui.onCompany?.();
@@ -260,6 +281,12 @@ async function onMessage(m: ServerMessage): Promise<void> {
         : m.kind === FIRE.Prioritise ? 'Fire mission moved to the front' : m.kind === FIRE.FirePlan ? 'Fire plan' : 'Fire plan deleted';
       report({ text: ok ? (m.kind === FIRE.FirePlan ? `${what}: ${m.result} call${m.result === 1 ? '' : 's'} for fire made.` : m.kind <= 2 ? `${what}: sent to the guns.` : `${what}.`) : `${what}: ${m.why || 'not possible.'}`, notice: true });
       send({ t: 'firestate' });
+      break;
+    }
+    case 'garage': {
+      const what = m.op === 2 ? 'Garage work cancelled' : m.kind === 1 ? 'A new tank platoon ordered' : m.kind === 2 ? 'A new mech platoon ordered' : 'Vehicles ordered';
+      report({ text: m.result >= 0 ? `${what}.` : `${m.op === 2 ? 'Cancel' : 'Garage'}: ${m.why || 'not possible.'}`, notice: true });
+      send({ t: 'company' });
       break;
     }
     case 'fireplan':
@@ -358,6 +385,7 @@ function chunk(a: number[]): [number, number][] {
 function frame(): void {
   const r = state.renderer!;
   poll();
+  toolsPoll(r);
   if (state.dirty || r.busy()) {
     state.dirty = false;
     const sel = new Set(selectionIds());
@@ -377,7 +405,11 @@ function frame(): void {
       fires: state.fire?.requests.map((q) => ({ col: q.col, row: q.row, firing: q.state === 'firing', blind: q.blind })),
       planTargets,
       routePick: pick?.kind === 'route' ? { source: pick.source } : null,
+      tools: toolsOverlay(),
       dest: state.pending && ou ? { from: ou, col: state.pending.col, row: state.pending.row, mode: state.pending.mode } : undefined,
+      waypoints: ou ? state.waypoints.map((w) => ({ col: w[0], row: w[1], mode: w[2] })) : undefined,
+      routeFrom: ou ? { col: ou.col, row: ou.row } : undefined,
+      routePath: state.plan?.path,
       follow: follow && ou ? { from: ou, to: follow } : undefined,
       teamColour: (u) => {
         const t = teamOf(u);
@@ -493,7 +525,9 @@ function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
         send({ t: 'speed', index: Number(e.key) });
         break;
       case 'Escape':
+        stopTools();
         state.pick = null;
+        state.waypoints = [];
         state.selected = -1;
         state.pending = null;
         state.followTarget = -1;

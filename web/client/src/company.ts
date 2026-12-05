@@ -5,7 +5,7 @@
 // app.ts keeps fresh; the buttons send orders and the answers arrive as notices.
 
 import { hexDistance } from '../../shared/hex.ts';
-import { CCMD, FIRE, PLACE_KINDS, type Place, type Route } from '../../shared/protocol.ts';
+import { CCMD, FIRE, GARAGE, PLACE_KINDS, type Place, type Route, type Workshop } from '../../shared/protocol.ts';
 import { escapeHtml, placeById, savePlan, send, state, unitById } from './app.ts';
 
 const OWNER_NAMES: Record<number, string> = { 0: 'yours', 1: 'held by the hostiles', 2: 'held by a rival band', [-1]: 'nobody holds it, as far as you know' };
@@ -96,6 +96,36 @@ export function companyHtml(): string {
     <p class="o-note">On the map: a pennant for a town, a badge for the rest (F farm, P fuel, A ammunition, G field garage, D supply depot), in the holder’s colour. Blue shading is the sphere of influence.</p>`;
 }
 
+// ---- a field garage's workshop (MRK-73) ----------------------------------------------------
+
+const days_ = (h: number) => (h < 48 ? `${h} h` : `${n1(h / 24)} days`);
+
+function workshopHtml(p: Place, ws: Workshop): string {
+  const jobs = ws.jobs.map((j, k) => {
+    const what = j.kind === GARAGE.MakeUp ? `${j.count}x ${escapeHtml(j.model)} for ${escapeHtml(j.unit_name)}` : `New ${j.kind === GARAGE.TankPlatoon ? 'tank' : 'mech'} platoon, ${j.count}x ${escapeHtml(j.model)}`;
+    const inWork = j.minutes_left >= 0 ? `vehicle ${j.built + 1} of ${j.count} ready in ${days_(Math.ceil(j.minutes_left / 60))}` : '';
+    const state_ = j.built >= j.count
+      ? (j.kind === GARAGE.MakeUp ? `<em class="warn">all built: ${escapeHtml(j.unit_name)} must come to the garage (halted, out of the fight)</em>` : 'joining the company')
+      : inWork || (k === 0 ? 'starting' : 'waiting its turn');
+    const ready = j.kind === GARAGE.MakeUp && j.built > j.handed && j.built < j.count ? ` · ${j.built - j.handed} ready for collection` : '';
+    return `<div class="c-route">
+      <div><b>${what}</b> <span>${j.built} of ${j.count} built</span></div>
+      <p class="o-note">${state_}${ready}.</p>
+      <div class="o-grid">${btn(`data-garage-cancel="${j.index}"`, 'Cancel', 'cash back for vehicles not begun')}</div>
+    </div>`;
+  }).join('');
+  const opts = ws.options.map((o) => {
+    const title = o.kind === GARAGE.MakeUp ? `Make up ${escapeHtml(o.unit_name)}` : o.kind === GARAGE.TankPlatoon ? 'New tank platoon' : 'New mech platoon';
+    const hint = o.count > 0 ? `${o.count}x ${escapeHtml(o.model)} · DM ${n0(o.dm)} · ${o.men} men · ${days_(o.hours)}` : '';
+    const why = escapeHtml(o.why).replace(/\d{4,}/g, (n) => Number(n).toLocaleString('en'));
+    return btn(`data-garage-order="${o.kind}" data-hid="${p.id}" data-unit="${o.unit}"`, title, o.why ? `${hint}${hint ? '<br>' : ''}${why}` : hint, !!o.why);
+  }).join('');
+  return `<div class="o-h">Workshop <small>one vehicle at a time</small></div>
+    ${jobs || '<p class="o-note">Nothing in hand.</p>'}
+    <div class="o-grid c-shop">${opts}</div>
+    <p class="o-note">Paid in cash when ordered; the crews come from the replacement pool (${ws.replacements} men now: levy men in a town). A new platoon joins at the garage; vehicles to make up losses wait here for their platoon.</p>`;
+}
+
 // ---- a place -----------------------------------------------------------------------------
 
 export function placeHtml(id: number): string {
@@ -150,6 +180,7 @@ export function placeHtml(id: number): string {
       ${p.trains_here ? row('Field trains', 'here') : ''}
     </table>
     ${seatHtml(p)}
+    ${p.workshop ? workshopHtml(p, p.workshop) : ''}
     ${training}${levies}
     <div class="o-h">Supply routes</div>
     ${routes.map(routeHtml).join('') || '<p class="o-note">None from or to here.</p>'}
@@ -238,6 +269,15 @@ export function companyButton(b: HTMLElement, hooks: CompanyHooks): boolean {
   if (d.ccmd !== undefined) {
     send({ t: 'ccmd', kind: Number(d.ccmd), a: Number(d.a ?? -1), b: Number(d.b ?? 0) });
     navigator.vibrate?.(25);
+    return true;
+  }
+  if (d.garageOrder !== undefined) {
+    send({ t: 'garage', op: 1, hid: Number(d.hid), kind: Number(d.garageOrder), unit: Number(d.unit ?? -1) });
+    navigator.vibrate?.(25);
+    return true;
+  }
+  if (d.garageCancel !== undefined) {
+    send({ t: 'garage', op: 2, hid: -1, kind: Number(d.garageCancel) });
     return true;
   }
   if (d.fire !== undefined) {

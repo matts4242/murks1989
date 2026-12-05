@@ -162,6 +162,13 @@ try {
   a.send({ t: 'ccmd', kind: 1, a: home!.id, b: 1 });
   const train = (await a.waitFor((m) => m.t === 'ccmd')) as { result: number; why: string };
   check(train.result === 0, `militia training started in ${home!.name}`);
+  // Field garages (MRK-73): the company's own only, and only at a garage.
+  b.send({ t: 'garage', op: 1, hid: home!.id, kind: 1 });
+  const bgar = (await b.waitFor((m) => m.t === 'garage')) as { result: number };
+  check(bgar.result === -2, "the opposing force cannot order work at the company's garages");
+  a.send({ t: 'garage', op: 1, hid: home!.id, kind: 1 });
+  const agar = (await a.waitFor((m) => m.t === 'garage')) as { result: number; why: string };
+  check(agar.result === -1 && /field garage/.test(agar.why), `a town is no garage: ${agar.why}`);
   a.send({ t: 'firestate' });
   const fs = (await a.waitFor((m) => m.t === 'firestate')) as { data: { guns: { id: number; name: string }[] } };
   const gun = fs.data.guns[0];
@@ -179,6 +186,45 @@ try {
   a.send({ t: 'fire', kind: 3, a: fire.result });
   const cancel = (await a.waitFor((m) => m.t === 'fire')) as { result: number };
   check(cancel.result === 0, 'and cancelled');
+
+  // Map tools (MRK-56).
+  {
+    const own = (await a.currentView()).units.find((u) => u.own && !u.militia && u.type === 1)!;
+    const wps: [number, number, number, number][] = [[own.col + 6, own.row - 4, 0, 0], [own.col + 10, own.row - 8, 1, 0]];
+    a.send({ t: 'plan', unit: own.id, wps, seq: 7 });
+    const plan = (await a.waitFor((m) => m.t === 'plan')) as { seq: number; data: { legs?: { min: number }[]; min?: number; delay?: number; path?: number[] } };
+    check(plan.seq === 7 && plan.data.legs?.length === 2 && (plan.data.path?.length ?? 0) > 4, `route plan for ${own.name}: ${plan.data.legs?.map((l) => l.min).join(' + ')} min, order delay ${plan.data.delay} min`);
+    b.send({ t: 'plan', unit: own.id, wps, seq: 8 });
+    const bplan = (await b.waitFor((m) => m.t === 'plan')) as { data: { legs?: unknown } };
+    check(!bplan.data.legs, "the opposing force can't plan the company's routes");
+    b.send({ t: 'route', unit: own.id, wps });
+    const broute = (await b.waitFor((m) => m.t === 'order')) as { delay: number };
+    check(broute.delay === -2, "nor order them");
+    a.send({ t: 'route', unit: own.id, wps });
+    const route = (await a.waitFor((m) => m.t === 'order' && (m as { kind?: string }).kind === 'route')) as { delay: number; legs: number };
+    check(route.delay >= 0 && route.legs === 2, `a two-leg route ordered (arrives in ${route.delay} min)`);
+    a.send({ t: 'planbox', mode: 1, col: own.col - 40, row: own.row - 40, w: 80, h: 80, step: 1 });
+    const box = (await a.waitFor((m) => m.t === 'planbox', 20000)) as { data: { w?: number; palette?: string[]; idx?: string } };
+    check(box.data.w === 80 && (box.data.palette?.length ?? 0) > 2 && !!box.data.idx, `going layer: 80x80 hexes, ${box.data.palette?.length} tints`);
+    a.send({ t: 'sight', col: own.col, row: own.row, eye: 10 });
+    const sight = (await a.waitFor((m) => m.t === 'sight')) as { data: { seen?: number; total?: number } };
+    check((sight.data.total ?? 0) > 0, `line of sight from 10 m: ${sight.data.seen} of ${sight.data.total} hexes seen`);
+    a.send({ t: 'ruler', a: [own.col, own.row], b: [own.col + 12, own.row - 8], mode: 0, eye: 3 });
+    const ruler = (await a.waitFor((m) => m.t === 'ruler')) as { data: { km?: number; routes?: { min?: number }[]; profile?: { km: number[] } } };
+    check((ruler.data.km ?? 0) > 5 && ruler.data.routes?.length === 3 && (ruler.data.profile?.km.length ?? 0) > 5, `ruler: ${ruler.data.km?.toFixed(1)} km, tracked ${ruler.data.routes?.[0].min} min`);
+    a.send({ t: 'hexinfo', col: own.col, row: own.row });
+    const hex = (await a.waitFor((m) => m.t === 'hexinfo')) as { data: { gr?: string; terrain?: string } };
+    check(!!hex.data.gr && !!hex.data.terrain, `hex: ${hex.data.terrain}, GR ${hex.data.gr}`);
+    a.send({ t: 'mark', op: 1, i: 0, name: 'OBJ WOLF', xy: [own.col * 500, own.row * 433] });
+    const mark = (await a.waitFor((m) => m.t === 'mark')) as { result: number };
+    const marks = (await a.waitFor((m) => m.t === 'marks')) as { data: { marks: { name: string }[] } };
+    check(mark.result >= 0 && marks.data.marks.some((m) => m.name === 'OBJ WOLF'), 'the company marks OBJ WOLF on the map');
+    b.send({ t: 'mark', op: 4, i: 0 });
+    const bmark = (await b.waitFor((m) => m.t === 'mark')) as { result: number };
+    b.send({ t: 'marks' });
+    const bmarks = (await b.waitFor((m) => m.t === 'marks')) as { data: { marks: unknown[] } };
+    check(bmark.result === -2 && bmarks.data.marks.length === 0, "the opposing force neither clears nor sees the company's markings");
+  }
 
   // The real-time clock: 5 game minutes per real second.
   const before = (await a.currentView()).time;
