@@ -199,15 +199,6 @@ The prebuilt extension is in `game/bin/` (`libmurks.windows.template_debug.x86_6
 | Fire: hold fire | Never shoots |
 | Break contact | When the unit falls back on its own: below 30% strength or morale 25 (heavy losses), below 60% or morale 45 (light losses), or only when morale drops under 8 (never) |
 
-## Play in a browser
-
-The game also runs in a web browser: Godot's web export, single-threaded (no special server headers needed), with the C++ core compiled to WebAssembly and committed as `game/bin/libmurks.web.template_release.wasm32.nothreads.wasm` alongside the Linux and Windows libraries. The page is about 68 MB to download (the Godot engine 41 MB, the map and relief data 20 MB, the game's core 2 MB); the map loads in about a second once downloaded. It needs WebGL 2 (any current desktop browser).
-
-- **Online:** `.github/workflows/web.yml` exports the game and publishes it on GitHub Pages on every push to main. Turn it on once: Settings > Pages > Build and deployment > Source: **GitHub Actions**; the game is then at `https://matts4242.github.io/murks1989/`.
-- **Locally:** `tools/export_web.sh` (Godot 4.5-stable as `godot`; it fetches the official web export templates once) writes `build/web/`; serve it, e.g. `python3 -m http.server -d build/web 8000`, and open `http://localhost:8000` (opening `index.html` as a file does not work: browsers only load WebAssembly over HTTP).
-- **After a change to `core/` or `extension/`:** rebuild the WebAssembly core with `tools/build_web.sh` and commit it, as for the other libraries. It must be built with Emscripten 4.0.10, the version Godot's 4.5-stable web templates were built with (the script installs it); the browser console shows the engine's version as "Build configuration: Emscripten ...".
-- In the browser the quick save lives in the browser's storage for the page; quitting from the menu only stops the game.
-
 ## Measured performance
 
 Measured in a 2-core cloud Linux VM. Your PC will be faster.
@@ -311,7 +302,7 @@ game/         Godot project: scripts/main.gd (input, clock), map_view.gd (ground
 game/data/    Baked real map (.murkz = zlib-compressed MURKSMAP)
 tools/        bake_region.py (real-data pipeline), finish_map.cpp (adds local roads), bake_contours.py (height raster, height figures and spot heights for the topographic mode)
 tests/        core_bench.cpp: headless run of map + sim with timings; hq_loss_test.cpp: checks the HQ-loss rules; rules_test.cpp: checks the Historical Values rules; fire_support_test.cpp: checks gun ranges and the fire support net; fire_request_test.cpp: checks calls for fire, pools, spotters, blind fire, no-fire areas, danger close and fire plans; officer_test.cpp: checks officers (temperament, stopping short, Insist, routing round fire, going to ground, experience, killed and replaced); dismount_test.cpp: checks mounted infantry; suppression_test.cpp: checks suppression; team_detach_test.cpp: checks detaching and rejoining team members; route_test.cpp: checks waypoint routes and route edits; sandbox_test.cpp: checks the sandbox (placing, removing, start time, hostile AI off, no outcome, save/load); three_way_test.cpp: checks the three-way scenario (setup, hostiles and rivals fighting each other, kills and reports, hunters' targets, holdings, outcome, save/load and replay); civilians_test.cpp: checks civilians (traffic, services, danger, congestion, no damage, separate dice, save/load); holdings_test.cpp: checks holdings, capture, loyalty, requisition, militia, supply routes and convoys; planning_test.cpp: checks the planning map and tools against the rules (going against move_cost, line of sight against the spotting model, tints and keys, the ruler's route and time against a unit ordered there, the profile's sight line, grid references, markings through save/load); attrition_test.cpp: kill-rate harness (`attrition_test calibrate`); playtest.cpp: real-map 4-day scripted runs over many seeds (`playtest game/data/poland_1989.murkz 4 active 1989 12`, add `three-way` for the 1v1v1, needs zlib; set MURKS_NO_CIVILIANS=1 to run without civilians); render_shot.cpp: draws flat-coloured hexes with the road, river and rail meshes to an image without Godot and times the chunk builds (`render_shot game/data/poland_1989.murkz shot.ppm 470 860 40`, or `... bench`, needs zlib); oob_assign_test.cpp: checks moving units in the order of battle (under another HQ, into a team, back to the company HQ, no loops, a lost HQ, list order, save/load)
-SConstruct    Builds the extension into game/bin/ (also for the web: tools/build_web.sh; export: tools/export_web.sh)
+SConstruct    Builds the extension into game/bin/
 CMakeLists.txt  Builds the core, benchmark and finish_map on their own (handy in Visual Studio)
 ```
 

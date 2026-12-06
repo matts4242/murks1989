@@ -22,6 +22,3 @@ build/
 # Python
 __pycache__/
 *.pyc
-
-# Emscripten SDK (tools/build_web.sh installs it here)
-emsdk/
