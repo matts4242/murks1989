@@ -3365,6 +3365,10 @@ func _run_uitest() -> void:
 	check.call(hud._reinforcement_line({"reinf_count": 1, "reinf_due_in": 0, "reinf_at_trains": false}).contains("waiting at the trains"), "arrived reinforcements wait at the trains for a unit that is away")
 	var tank_at: Vector2i = world.get_holding(home_id)["hex"] + Vector2i(6, 4)
 	var own_tank: int = world.sandbox_place(0, 1, tank_at)
+	# It fights it out (no break-off, no stand-off): its officer's temperament must not decide
+	# whether this check gets its lost vehicle.
+	world.set_stance(own_tank, 0, 2) # fire at will, never break contact
+	world.set_standoff(own_tank, 0)
 	world.sandbox_place(1, 1, tank_at + Vector2i(3, 0))
 	world.sandbox_place(1, 1, tank_at + Vector2i(3, 1))
 	for i in 120:
