@@ -1,0 +1,50 @@
+# Exports the game for the web and publishes it on GitHub Pages on every push to main.
+# One-time setup in the repository: Settings > Pages > Build and deployment > Source: GitHub Actions.
+# The extension's WebAssembly build is committed (game/bin/*.wasm, from tools/build_web.sh), so
+# this needs no compiler: only Godot 4.5-stable and its web export templates.
+name: Web build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Godot 4.5-stable
+        run: |
+          curl -fsSL -o godot.zip https://github.com/godotengine/godot/releases/download/4.5-stable/Godot_v4.5-stable_linux.x86_64.zip
+          unzip -q godot.zip
+          echo "GODOT=$PWD/Godot_v4.5-stable_linux.x86_64" >> "$GITHUB_ENV"
+      - name: Cache the web export templates
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/godot/export_templates/4.5.stable
+          key: godot-web-templates-4.5-stable
+      - name: Export
+        run: tools/export_web.sh
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+  deploy:
+    needs: export
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
