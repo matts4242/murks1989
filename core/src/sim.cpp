@@ -308,6 +308,7 @@ int World::spawn(int formation, int8_t side, UnitType type, const std::string &n
     u.morale = side == SIDE_PLAYER ? 75 : 65;
     u.elements_max = u.elements = element_count(u);
     u.ai_next = rng_.range_int(0, 30);
+    assign_officer(u);
     formations[formation].members.push_back(u.id);
     units.push_back(u);
     return u.id;
@@ -349,6 +350,7 @@ void World::setup_scenario(int extra_groups, int kind) {
     rng_.reseed(seed * 31ull + 7);
     // The weather's own dice (the random model, outside the real 1989 reports).
     wx_rng_.reseed(seed * 131ull + 0xA11CEull);
+    off_rng_.reseed(seed * 977ull + 0x0FF1CEull); // officers' names and temperaments
     {
         const double u = wx_rng_.uniform();
         set_weather(u < 0.4 ? W_CLEAR : (u < 0.85 ? W_OVERCAST : W_FOG), (float)wx_rng_.range(0.0, 0.3));
@@ -784,6 +786,7 @@ void World::add_militia_squad(Holding &h) {
     m.holding = (int)(&h - &holdings[0]);
     m.squad_men = MILITIA_SQUAD_MEN;
     m.ai_next = rng_.range_int(0, 30);
+    assign_officer(m);
     formations[m.formation].members.push_back(m.id);
     units.push_back(m);
     h.militia_unit = m.id;
@@ -1702,6 +1705,15 @@ float World::move_cost(const Unit &u, int from_idx, int to_idx, bool planning) c
     if (map.at_index(to_idx).terrain == T_WATER) return -1;
     const bool road = road_step(from_idx, to_idx);
     float c = step_minutes(unit_type_info(u.type).mobility, u.mode, from_idx, to_idx, road, planning);
+    // Officers route round known enemy fire: a cautious one goes well out of his way, a bold one
+    // hardly (estimates). Insisted orders go the way the player planned.
+    if (planning && c > 0 && u.temperament != OT_NONE && !u.insist && !threat_[u.side].empty()) {
+        const float r = danger_ratio(u, map.coord_of(to_idx));
+        if (r > 0.0f) {
+            static const float w[3] = {0.15f, 0.4f, 0.8f};
+            c *= 1.0f + w[std::clamp(effective_temperament(u), 0, 2)] * std::min(3.0f, r);
+        }
+    }
     // Civilian traffic on the road slows a column (MRK-34; first estimate: +25% a vehicle, at
     // most double). Driving only: routes are planned on empty roads.
     if (!planning && road && c > 0) {
@@ -1836,6 +1848,168 @@ template <typename F> void World::for_units_near(HexCoord h, int radius, F &&fn)
     for (int by = std::max(0, by0 - br); by <= std::min(bucket_rows_ - 1, by0 + br); ++by)
         for (int bx = std::max(0, bx0 - br); bx <= std::min(bucket_cols_ - 1, bx0 + br); ++bx)
             for (int id : buckets_[(size_t)by * bucket_cols_ + bx]) fn(units[id]);
+}
+
+// ------------------------------------------------------------------------------------
+// Officers
+// ------------------------------------------------------------------------------------
+
+namespace {
+// Name pools by side: the company's are Polish and German (a hired company in Poland), the 7th
+// Guards' Russian, the Free Corps' German.
+const char *kFirstPL[] = {"Jan", "Piotr", "Krzysztof", "Andrzej", "Tomasz", "Marek", "Paweł", "Jerzy", "Zbigniew", "Ryszard",
+                          "Klaus", "Dieter", "Uwe", "Jürgen", "Frank", "Bernd"};
+const char *kLastPL[] = {"Kowalski", "Nowak", "Wiśniewski", "Wójcik", "Kamiński", "Lewandowski", "Zieliński", "Szymański",
+                         "Dąbrowski", "Kozłowski", "Brandt", "Krüger", "Vogel", "Hartmann", "Lange", "Schulz"};
+const char *kFirstRU[] = {"Sergei", "Aleksandr", "Dmitri", "Nikolai", "Viktor", "Yuri", "Oleg", "Igor", "Andrei", "Vladimir"};
+const char *kLastRU[] = {"Ivanov", "Petrov", "Sokolov", "Kuznetsov", "Popov", "Volkov", "Morozov", "Lebedev", "Kozlov", "Orlov"};
+const char *kFirstDE[] = {"Karl", "Werner", "Horst", "Günter", "Heinz", "Rolf", "Manfred", "Wolfgang"};
+const char *kLastDE[] = {"Kessler", "Richter", "Wagner", "Becker", "Hoffmann", "Krause", "Neumann", "Schmitt"};
+template <size_t N> const char *pick(Rng &r, const char *(&a)[N]) { return a[r.range_int(0, (int)N - 1)]; }
+} // namespace
+
+float officer_stop_ratio(int t) {
+    switch (t) {
+        case OT_BOLD: return 2.5f;
+        case OT_CAUTIOUS: return 0.6f;
+        default: return 1.2f;
+    }
+}
+
+const char *temperament_name(int t) {
+    switch (t) {
+        case OT_BOLD: return "bold";
+        case OT_STEADY: return "steady";
+        case OT_CAUTIOUS: return "cautious";
+        default: return "";
+    }
+}
+
+void World::assign_officer(Unit &u) {
+    const int side = u.side;
+    std::string first, last;
+    if (side == SIDE_HOSTILE) {
+        first = pick(off_rng_, kFirstRU);
+        last = pick(off_rng_, kLastRU);
+    } else if (side == SIDE_RIVAL) {
+        first = pick(off_rng_, kFirstDE);
+        last = pick(off_rng_, kLastDE);
+    } else {
+        first = pick(off_rng_, kFirstPL);
+        last = pick(off_rng_, kLastPL);
+    }
+    const bool nco = u.militia || u.carrier >= 0; // town militia and dismounted squads: a sergeant leads
+    const char *rank = nco ? "Sgt." : u.type == U_HQ ? "Capt." : (side == SIDE_HOSTILE && off_rng_.chance(0.4) ? "Sr. Lt." : "Lt.");
+    u.officer = std::string(rank) + " " + first + " " + last;
+    const double t = off_rng_.uniform();
+    u.temperament = t < 0.25 ? OT_BOLD : t < 0.75 ? OT_STEADY : OT_CAUTIOUS;
+    u.experience = (float)off_rng_.range(10.0, 50.0);
+    u.trust = 80;
+    u.officer_alive = true;
+    u.officer_replaced_at = -1;
+}
+
+int World::effective_temperament(const Unit &u) const {
+    if (u.temperament == OT_NONE) return OT_NONE;
+    if (!u.officer_alive) return OT_CAUTIOUS; // a sergeant in charge keeps the men's heads down
+    int t = u.temperament;
+    if (u.trust < 40 && t < OT_CAUTIOUS) ++t; // an officer who no longer trusts his orders hedges
+    return t;
+}
+
+void World::rebuild_danger() {
+    danger_built_ = time_min;
+    const size_t n = (size_t)map.cols() * map.rows();
+    for (int side = 0; side < SIDE_COUNT; ++side) {
+        auto &d = threat_[side];
+        if (d.size() != n) {
+            d.assign(n, 0.0f);
+        } else {
+            for (int i : threat_touched_[side]) d[(size_t)i] = 0.0f; // only what was written
+        }
+        threat_touched_[side].clear();
+    }
+    for (const auto &t : units) {
+        if (!t.alive || t.removed || t.embarked) continue;
+        const auto &tt = unit_type_info(t.type);
+        if (tt.indirect || t.type == U_TRUCK) continue; // direct fire only: what a unit can drive into
+        const int r = weapon_range(t);
+        const float power = tt.firepower * (float)t.elements;
+        if (power <= 0.0f || r <= 0) continue;
+        for (int side = 0; side < SIDE_COUNT; ++side) {
+            if (side == t.side) continue;
+            const bool now = seen_by(t, side);
+            if (!now && time_min - t.last_seen[side] > 30) continue; // not known to that side
+            const HexCoord at = now ? t.pos : t.last_seen_pos[side];
+            auto &d = threat_[side];
+            for (int dr = -r; dr <= r; ++dr)
+                for (int dc = -r; dc <= r; ++dc) {
+                    const HexCoord h{at.col + dc, at.row + dr};
+                    if (!map.in_bounds(h) || hex_distance(at, h) > r) continue;
+                    const int idx = map.index(h);
+                    if (d[(size_t)idx] == 0.0f) threat_touched_[side].push_back(idx);
+                    d[(size_t)idx] += power;
+                }
+        }
+    }
+}
+
+float World::danger_ratio(const Unit &u, HexCoord h) const {
+    const auto &d = threat_[u.side];
+    if (d.empty() || !map.in_bounds(h)) return 0.0f;
+    const float threat = d[(size_t)map.index(h)];
+    if (threat <= 0.0f) return 0.0f;
+    const float own = std::max(0.5f, unit_type_info(u.type).firepower * (float)std::max(1, u.elements));
+    return threat / own;
+}
+
+bool World::order_insist(int id) {
+    if (id < 0 || id >= (int)units.size()) return false;
+    Unit &u = units[id];
+    if (!u.alive || u.removed || u.temperament == OT_NONE) return false;
+    if (!u.pending.active && !u.moving() && !u.on_route()) return false;
+    if (u.pending.active) u.pending.insist = true;
+    else u.insist = true;
+    u.gone_to_ground = false;
+    u.morale = std::max(0.0f, u.morale - INSIST_MORALE);
+    u.trust = std::max(0.0f, u.trust - INSIST_TRUST);
+    if (u.side == SIDE_PLAYER)
+        push_event(EV_ORDER, u.id, false,
+                   fmt("%s carries out %s's orders as given: you insisted (morale -%.0f, his trust %.0f).", u.officer.c_str(),
+                       u.name.c_str(), INSIST_MORALE, u.trust));
+    return true;
+}
+
+void World::update_officers() {
+    for (auto &u : units) {
+        if (!u.alive || u.removed || u.temperament == OT_NONE) continue;
+        // Experience from action; a little trust comes back each quiet hour.
+        if (time_min - u.last_fired <= 60 || time_min - u.last_hit <= 60) u.experience = std::min(100.0f, u.experience + 0.6f);
+        else u.trust = std::min(100.0f, u.trust + 1.0f);
+        if (!u.officer_alive && u.officer_replaced_at >= 0 && time_min >= u.officer_replaced_at) {
+            assign_officer(u);
+            u.experience = 10;
+            if (u.side == SIDE_PLAYER)
+                push_event(EV_INFO, u.id, false,
+                           fmt("%s takes command of %s (%s).", u.officer.c_str(), u.name.c_str(), temperament_name(u.temperament)));
+        }
+    }
+}
+
+void World::officer_casualty(Unit &u, int lost, int before) {
+    if (u.temperament == OT_NONE || !u.officer_alive || lost <= 0 || before <= 0 || u.elements <= 0) return;
+    if (!rng_.chance(std::min(1.0, (double)lost / before))) return; // he was in one of the elements lost
+    const std::string dead = u.officer;
+    const char *last = u.side == SIDE_HOSTILE ? pick(off_rng_, kLastRU) : u.side == SIDE_RIVAL ? pick(off_rng_, kLastDE) : pick(off_rng_, kLastPL);
+    u.officer = std::string("Sgt. ") + last;
+    u.officer_alive = false;
+    u.officer_replaced_at = time_min + OFFICER_REPLACE_MIN;
+    u.morale = std::max(0.0f, u.morale - 8.0f);
+    if (u.side == SIDE_PLAYER)
+        push_event(EV_DESTROYED, u.id, true,
+                   fmt("%s, leading %s, is killed. %s takes command, cautious and slower to act, until a replacement comes "
+                       "(about a day).",
+                       dead.c_str(), u.name.c_str(), u.officer.c_str()));
 }
 
 // ------------------------------------------------------------------------------------
@@ -2298,6 +2472,9 @@ int World::command_delay(const Unit &u) const {
     }
     if (u.zone == Z_HOT && (time_min - u.last_fired < 10 || time_min - u.last_hit < 10)) d *= 1.5f;
     d *= 1.0f + (100.0f - u.readiness) / 200.0f;
+    // The officer: experience speeds his orders (x1.15 green ... x0.85 veteran); a sergeant
+    // standing in is slower (x1.5).
+    if (u.temperament != OT_NONE) d *= (1.15f - 0.3f * u.experience / 100.0f) * (u.officer_alive ? 1.0f : 1.5f);
     return (int)std::ceil(d);
 }
 
@@ -2492,6 +2669,7 @@ void World::add_dismounts(int cid) {
     d.carrier = cid;
     d.embarked = true;
     d.alive = false;
+    if (c.temperament != OT_NONE) assign_officer(d); // a sergeant leads the squads on foot
     formations[c.formation].members.push_back(d.id);
     units.push_back(d);
     units[cid].dismounts = d.id;
@@ -2900,6 +3078,9 @@ void World::update_orders() {
         if (paths_this_tick_ >= MAX_PATHS_PER_TICK) continue; // spread heavy route-finding over ticks
         u.pending.active = false;
         OrderKind kind = u.pending.kind;
+        u.insist = u.pending.insist; // a new order is carried out as given only if insisted on
+        u.pending.insist = false;
+        u.gone_to_ground = false;
         // A team member's own order detaches it from the formation when the order arrives, not
         // when it is given, so it keeps station until then (MRK-22). Rejoin puts it back.
         const bool member = u.group >= 0 && u.group < (int)groups.size() && groups[u.group].alive &&
@@ -3131,6 +3312,7 @@ void World::tick() {
     ++time_min;
     clock_started_ = true;
 
+    if (time_min - danger_built_ >= 5) rebuild_danger(); // what the officers know of enemy fire
     update_orders();
     update_routes();
     update_groups();
@@ -3731,9 +3913,52 @@ void World::update_movement() {
             if (u.order != O_RETREAT) continue; // gone to ground: no one moves forward
             speed *= 0.5f;                      // crawling back out of it
         }
+        // The officer goes to ground under heavy fire, halting an advance until it eases (at
+        // suppression 75 bold, 55 steady, 40 cautious; he moves on once below 60% of that). Not
+        // when the player insisted, nor when falling back.
+        const int tmp = effective_temperament(u);
+        const bool officer_moves = tmp != OT_NONE && !u.insist && u.order == O_MOVE && !u.militia;
+        if (officer_moves) {
+            static const float ground[3] = {75.0f, 55.0f, 40.0f};
+            const float g = ground[std::clamp(tmp, 0, 2)];
+            if (u.suppression >= (u.gone_to_ground ? g * 0.6f : g)) {
+                if (!u.gone_to_ground && u.side == SIDE_PLAYER)
+                    push_event(EV_INFO, u.id, false,
+                               fmt("%s (%s) halts %s under heavy fire %s: they wait for it to ease.", u.officer.c_str(),
+                                   temperament_name(tmp), u.name.c_str(), place_name(u.pos).c_str()));
+                u.gone_to_ground = true;
+                continue;
+            }
+            if (u.gone_to_ground && u.side == SIDE_PLAYER)
+                push_event(EV_INFO, u.id, false, fmt("%s: the fire has eased, %s moves on.", u.officer.c_str(), u.name.c_str()));
+            u.gone_to_ground = false;
+        }
         u.progress += speed;
         bool halted_by_enemy = false;
         while (u.moving() && u.progress >= u.step_cost) {
+            // The officer stops short of ground covered by known enemy fire he judges too strong
+            // for his unit (see officer_stop_ratio), before stepping into it.
+            if (officer_moves) {
+                const HexCoord nx = map.coord_of(u.path[u.path_i]);
+                const float thr = officer_stop_ratio(tmp) * (u.mode == MV_ASSAULT ? 2.0f : 1.0f) * (1.0f + u.experience / 200.0f);
+                const float rn = danger_ratio(u, nx);
+                if (rn > thr && danger_ratio(u, u.pos) <= thr) {
+                    if (u.side == SIDE_PLAYER) {
+                        const int left = (int)(u.path.size() - u.path_i);
+                        push_event(EV_ORDER, u.id, true,
+                                   fmt("%s (%s) halts %s %s, %.1f km short: known enemy fire ahead, %.1f times its own. "
+                                       "Insist to go on.",
+                                       u.officer.c_str(), temperament_name(tmp), u.name.c_str(), place_name(u.pos).c_str(),
+                                       left * 0.5, rn));
+                    }
+                    u.path.clear();
+                    u.path_i = 0;
+                    u.progress = 0;
+                    clear_route(u);
+                    halted_by_enemy = true;
+                    break;
+                }
+            }
             // Only an assault may move into a hex the enemy holds. Anyone else halts in front
             // of it - and has found the enemy, seen or not.
             if (u.mode != MV_ASSAULT) {
@@ -4107,8 +4332,11 @@ void World::update_combat() {
                                fmt("%s: %d truck%s lost with %.0f L diesel, %.1f t ammunition, %.0f kg food.", t.name.c_str(),
                                    kills, kills == 1 ? "" : "s", lost_l, lost_t, lost_kg));
             }
+            const int before_kills = t.elements;
             t.elements -= kills;
             t.strength = 100.0f * t.elements / t.elements_max;
+            officer_casualty(t, kills, before_kills); // one of those may have been the officer's
+            if (kills > 0 && u.temperament != OT_NONE) u.experience = std::min(100.0f, u.experience + 0.5f * kills);
             if (kills > 0 && t.dismounts >= 0 && units[t.dismounts].embarked && units[t.dismounts].elements > 0) {
                 // Squads aboard a knocked-out vehicle are lost with it (an estimate: no bail-out).
                 Unit &d = units[t.dismounts];
@@ -4135,6 +4363,7 @@ void World::update_combat() {
                 const bool own_hit = t.side == SIDE_PLAYER, own_shot = u.side == SIDE_PLAYER;
                 if (own_hit && !t.militia) stats_.losses++;
                 else if (!own_hit && own_shot) stats_.kills++;
+                if (u.temperament != OT_NONE) u.experience = std::min(100.0f, u.experience + 2.0f);
                 std::string foe = side_word(t.side);
                 foe[0] = (char)std::toupper((unsigned char)foe[0]);
                 // Three-way: the other two fighting each other. Word of it only if the company saw it.
@@ -4180,6 +4409,18 @@ void World::update_morale_and_sop() {
         if (u.mode == MV_ASSAULT && u.moving()) {
             s_thr *= 0.6f;
             m_thr *= 0.6f;
+        }
+        // The officer breaks off a losing fight sooner (cautious) or later (bold), unless the
+        // player insisted; never where the standing order is to fight to the end.
+        const int tmp = effective_temperament(u);
+        if (tmp != OT_NONE && !u.insist && u.brk != BC_NEVER) {
+            if (tmp == OT_CAUTIOUS) {
+                s_thr += 10.0f;
+                m_thr += 8.0f;
+            } else if (tmp == OT_BOLD) {
+                s_thr = std::max(0.0f, s_thr - 10.0f);
+                m_thr = std::max(5.0f, m_thr - 8.0f);
+            }
         }
         if (u.type == U_HQ) { // a headquarters displaces early rather than fight it out
             s_thr = std::max(s_thr, 60.0f);
@@ -4349,6 +4590,7 @@ void World::update_logistics() {
     // Holdings first: who holds what, loyalty, militia; then the trains draw from the depot they
     // stand at, so what a convoy or a requisition brought in is handed out this same hour.
     update_weather();
+    update_officers();
     update_holdings();
     update_trains_at_depot(hq);
     replace_losses(hq, acting);
@@ -4912,7 +5154,7 @@ bool World::set_start_time(int day, int hour) {
 // ------------------------------------------------------------------------------------
 
 namespace {
-constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'J'}; // v19: units' HQ links (MRK-36); v18: fire plans; v17: no-fire areas, danger close; v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
+constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'K'}; // v20: officers; v19: units' HQ links (MRK-36); v18: fire plans; v17: no-fire areas, danger close; v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
 
 struct SaveWriter {
     std::vector<uint8_t> b;
@@ -5027,6 +5269,9 @@ template <typename A, typename U> void io_unit(A &a, U &u) {
     a.pod(u.fs_pool); a.pod(u.fs_mission);
     // v19: put under another HQ in the order of battle (MRK-36).
     a.pod(u.attached_hq);
+    // v20: officers.
+    a.str(u.officer); a.pod(u.temperament); a.pod(u.experience); a.pod(u.trust); a.pod(u.officer_alive);
+    a.pod(u.officer_replaced_at); a.pod(u.insist); a.pod(u.gone_to_ground); a.pod(u.pending.insist);
 }
 
 template <typename A, typename H> void io_holding(A &a, H &h) {
@@ -5120,6 +5365,7 @@ std::vector<uint8_t> World::save_state() const {
         w.pod(q.danger_close); // v17
         w.pod(q.planned);      // v18
     }
+    w.pod(off_rng_.state()); // v19
     w.pod(next_fire_plan); w.pod((uint32_t)fire_plans.size()); // v18
     for (const auto &fp : fire_plans) {
         w.pod(fp.id); w.str(fp.name); w.pod(fp.pool); w.pod((uint32_t)fp.targets.size());
@@ -5228,6 +5474,8 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
         r.pod(q.danger_close);
         r.pod(q.planned);
     }
+    uint64_t off_rs = 0;
+    r.pod(off_rs);
     int32_t next_fp = 1;
     uint32_t n_fp = 0;
     r.pod(next_fp); r.pod(n_fp);
@@ -5340,6 +5588,8 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     fire_requests = std::move(frs);
     next_fire_plan = next_fp;
     fire_plans = std::move(fps);
+    off_rng_.set_state(off_rs);
+    danger_built_ = -1000; // rebuilt from what each side knows at the next tick
     used_diesel_l_ = used_l;
     used_ammo_t_ = used_t;
     formations = std::move(fs);

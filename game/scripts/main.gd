@@ -736,6 +736,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			# once; otherwise the order menu opens.
 			if mb.shift_pressed and not _own_selected().is_empty():
 				_add_waypoint(_screen_to_world(mb.position))
+			elif mb.ctrl_pressed and not _own_selected().is_empty():
+				# Ctrl+right-click: the armed move (or a hasty move), insisted on.
+				_order_move_to(_screen_to_world(mb.position))
+				_insist_selected()
 			elif move_mode >= 0 and not _own_selected().is_empty():
 				_order_move_to(_screen_to_world(mb.position))
 			else:
@@ -1533,6 +1537,8 @@ func _on_command(name: String) -> void:
 		for id in _own_selected():
 			world.set_fs_pool(id, pool)
 		hud.show_toast("Fire support pool %d: calls for fire go there, and guns in it take only calls made there." % pool, 5.0)
+	elif name == "insist":
+		_insist_selected()
 	elif name == "reinforce":
 		var asked := 0
 		var shortest := 1 << 30
@@ -2411,6 +2417,29 @@ func _run_uitest() -> void:
 	check.call(not hud.fscc_panel.visible, "Shift+I closes it")
 	for q in world.get_fire_requests():
 		world.cancel_fire_request(int(q["id"]))
+	await _frames(2)
+
+	# Officers: the panel names the unit's officer; Ctrl+right-click sends a move insisted on, and
+	# More orders > Insist does the same for an order on its way.
+	selected = [rc]
+	_refresh_selection_panel()
+	await _frames(2)
+	var rc_info: Dictionary = world.get_unit_info(rc)
+	check.call(rc_info.has("officer") and hud.unit_text.text.contains(String(rc_info["officer"])),
+		"the unit panel names the officer (%s, %s)" % [rc_info.get("officer", "?"), rc_info.get("temperament", "?")])
+	var ev := InputEventMouseButton.new()
+	ev.button_index = MOUSE_BUTTON_RIGHT
+	ev.ctrl_pressed = true
+	ev.position = xf * world.hex_to_world(rc_hex + Vector2i(3, 0))
+	ev.global_position = ev.position
+	ev.pressed = true
+	get_viewport().push_input(ev)
+	var up := ev.duplicate() as InputEventMouseButton
+	up.pressed = false
+	get_viewport().push_input(up)
+	await _frames(3)
+	check.call(bool(world.get_unit_info(rc).get("insist", false)), "Ctrl+right-click sends a move insisted on")
+	world.order_hold(rc)
 	await _frames(2)
 
 	# Right-click a hex with the whole company selected: the order menu opens; pick Road march here.
@@ -3335,13 +3364,22 @@ func _run_uitest() -> void:
 	check.call(rq_line.contains("2 vehicles on the way") and rq_line.contains("2 d 2 h"), "a request on its way reads: 2 vehicles, 2 d 2 h")
 	check.call(hud._reinforcement_line({"reinf_count": 1, "reinf_due_in": 0, "reinf_at_trains": false}).contains("waiting at the trains"), "arrived reinforcements wait at the trains for a unit that is away")
 	var tank_at: Vector2i = world.get_holding(home_id)["hex"] + Vector2i(6, 4)
-	var own_tank: int = world.sandbox_place(0, 1, tank_at)
-	world.sandbox_place(1, 1, tank_at + Vector2i(3, 0))
-	world.sandbox_place(1, 1, tank_at + Vector2i(3, 1))
-	for i in 120:
-		if int(world.get_unit_info(own_tank).get("vehicles_short", 0)) > 0 or not world.get_unit_info(own_tank)["alive"]:
+	# A fight can knock out a whole platoon in one fire cycle (three tanks, two aimed rounds
+	# each), and a unit wiped out asks for nothing: try again with a fresh one, up to five times.
+	var own_tank := -1
+	for attempt in 5:
+		own_tank = world.sandbox_place(0, 1, tank_at + Vector2i(0, attempt * 6))
+		# It fights it out (no break-off, no stand-off): its officer's temperament must not
+		# decide whether this check gets its lost vehicle.
+		world.set_stance(own_tank, 0, 2) # fire at will, never break contact
+		world.set_standoff(own_tank, 0)
+		world.sandbox_place(1, 1, tank_at + Vector2i(3, attempt * 6)) # one hostile tank platoon
+		for i in 600: # minute by minute, so the check catches the first vehicle lost
+			if int(world.get_unit_info(own_tank).get("vehicles_short", 0)) > 0 or not world.get_unit_info(own_tank)["alive"]:
+				break
+			world.advance(1, 500.0)
+		if world.get_unit_info(own_tank)["alive"]:
 			break
-		world.advance(5, 500.0)
 	var tank_info: Dictionary = world.get_unit_info(own_tank)
 	check.call(own_tank >= 0 and int(tank_info.get("vehicles_short", 0)) > 0, "a tank platoon in a sandbox fight loses a vehicle (%d short)" % int(tank_info.get("vehicles_short", 0)))
 	selected = [own_tank]
@@ -4039,6 +4077,18 @@ func _shot_fire(name: String, zoom: float) -> void:
 
 
 ## `before_capture`, if given, runs once the view has settled (e.g. to open a menu).
+## Insist (officers): the selection's orders under way or on their way are carried out as given.
+func _insist_selected() -> void:
+	var n := 0
+	for id in _own_selected():
+		if world.order_insist(id):
+			n += 1
+	if n > 0:
+		hud.show_toast("Insisted: %d officer%s carry out the orders as given (morale -5, their trust falls)." % [n, "" if n == 1 else "s"], 5.0)
+	else:
+		hud.show_toast("Nothing to insist on: give an order first (Ctrl+right-click sends a move insisted on).", 4.0)
+
+
 ## The FSCC panel's lists: every own gun unit and its state, and the company's calls for fire.
 func _refresh_fscc() -> void:
 	if not hud.fscc_panel.visible:

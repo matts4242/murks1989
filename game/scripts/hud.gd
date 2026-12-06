@@ -683,6 +683,8 @@ func fill_orders(pm: PopupMenu, at_hex: bool, ctx: Dictionary) -> void:
 		_add(more, "Request reinforcements", "cmd", "reinforce", 0, true, -1, "Ask the rear for the vehicles, guns or trucks the unit has lost. They reach the trains in two to three days and join once the unit is there. There is no price, only the wait.")
 	if ord["detached"]:
 		_add(more, "Rejoin team", "cmd", "rejoin", KEY_L | KEY_MASK_SHIFT, true, -1, "A member that left its formation on its own orders takes its place by the leader again.")
+	_add(more, "Insist: carry out the orders as given", "cmd", "insist", 0, true, -1,
+		"The officers carry out the orders under way or on their way exactly as given: no stopping short, no detours round enemy fire, no going to ground. Costs 5 morale and some of each officer's trust; a unit about to break still pulls back. Ctrl+right-click sends a move insisted on.")
 	var st := _submenu(pm, "Standing orders")
 	var fire := _submenu(st, "Fire: " + _choice_name(ROES, int(ord["roe"])))
 	for i in ROES.size():
@@ -1401,6 +1403,23 @@ func _mounted_line(info: Dictionary) -> String:
 ## "1.4 km away", or "beside them" when closer than 100 m ("0.0 km away" reads as an error).
 func _km_away(km: float) -> String:
 	return "beside them" if km < 0.1 else "%.1f km away" % km
+
+
+## The officer in command: name, temperament, experience and trust; a sergeant standing in;
+## orders insisted on; gone to ground.
+func _officer_line(info: Dictionary) -> String:
+	if not info.has("officer"):
+		return ""
+	var t := "[color=#e8d8a8]%s[/color]" % String(info["officer"])
+	if info.get("officer_alive", true):
+		t += " · %s · experience %d · trust %d" % [String(info["temperament"]), int(info["experience"]), int(info["trust"])]
+	else:
+		t += " · [color=#ffcc4d]acting: the officer was killed; a replacement in about %d h[/color]" % ceili(float(info.get("officer_back_in_min", 0)) / 60.0)
+	if info.get("insist", false):
+		t += " · [color=#ffb347]orders insisted on[/color]"
+	if info.get("gone_to_ground", false):
+		t += " · [color=#ff9a6a]gone to ground under fire[/color]"
+	return t + "\n"
 
 
 ## Replacements (MRK-10): squads short, and whether the company's pool is filling them.
@@ -3038,6 +3057,7 @@ func _controls_body() -> Control:
 		["Mouse", [["Left click", "Select a unit (Shift adds or removes)"],
 			["Double-click", "Select its team, or else its whole company"],
 			["Right click", "Order menu at that hex (or send the armed order)"],
+			["Ctrl+right click", "A move insisted on: carried out as given"],
 			["Drag, WASD, arrows", "Pan the map"], ["Wheel", "Zoom"]]],
 		["Orders", [["F  Q  E  R", "Arm the next right-click: move, road march,\ndeliberate move, assault"],
 			["Esc", "Disarm; with nothing armed, the pause menu"],
@@ -3447,6 +3467,7 @@ func show_unit(info: Dictionary, count: int) -> void:
 	if count > 1:
 		t += "   [color=#9fc8ff]+%d more selected[/color]" % (count - 1)
 	t += "\n[color=#b8c0a8]%s · %s · %s[/color]\n" % [info["formation"], info["equipment"], info["location"]]
+	t += _officer_line(info)
 	if info.has("elements_max"):
 		# Combat effectiveness: each element is in the fight or knocked out.
 		var em := int(info["elements_max"])
