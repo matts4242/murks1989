@@ -229,8 +229,8 @@ int main() {
                   v.units[t].experience == w.units[t].experience,
               "officers are saved");
         std::vector<uint8_t> old = blob;
-        old[7] = 'I';
-        check(!v.load_state(old.data(), old.size(), &err), "a v18 save (no officers) is refused");
+        old[7] = 'J';
+        check(!v.load_state(old.data(), old.size(), &err), "a v19 save (no officers) is refused");
     }
 
     if (failures) std::printf("%d check(s) failed\n", failures);
