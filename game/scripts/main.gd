@@ -46,7 +46,7 @@ var route_team := -1          # the team, when the plan is for a team
 var route_preview := {}       # {hex, path, minutes}: from the last waypoint to the cursor
 static var skip_title := false     # New game from the menus: reload straight into play, past the title screen
 static var sandbox_mode := false   # Sandbox (MRK-31): New game from its pause menu starts a fresh sandbox
-static var scenario_kind := 0      # 0 the contract, 1 the three-way (1v1v1); New game keeps it
+static var scenario_kind := 0      # 0 the contract, 1 the three-way (1v1v1), 2 the test scenario; New game keeps it
 var sbx_side := 0                  # sandbox Place tool: 0 own, 1 hostile
 var sbx_kind := 0                  # World::SandboxKind
 var sbx_tool := ""                 # "", "place" or "delete": what a left-click on the map does
@@ -66,6 +66,8 @@ var plan_mode := 0
 var sight_from := Vector2i(-1, -1)
 var sight_eye_index := 1           # into hud.PLAN_EYES: 3 m, as the rules
 var sight_view := {}               # MurksWorld.get_viewshed
+var influence_view := {}           # MurksWorld.get_influence_view (test scenario)
+var influence_built_at := -1       # game minute it was built
 var los_for := -1
 var los_time := -1
 var pings: Array = []
@@ -125,6 +127,10 @@ func _ready() -> void:
 			views_dir = a.substr(8)
 		elif a == "--three-way":
 			scenario_kind = 1
+		elif a == "--test-scenario":
+			scenario_kind = 2  # straight into it, sandbox tools on (with --autotest=: its screenshots)
+			skip_title = true
+			sandbox_mode = true
 
 	camera = Camera2D.new()
 	add_child(camera)
@@ -212,7 +218,13 @@ func _start_world() -> void:
 	_refresh_oob()
 	set_speed(0)
 	var obj: Dictionary = world.get_objectives()
-	if obj.get("three_way", false):
+	if obj.get("test", false):
+		briefing_text = ("Test scenario. Company Murks is at %s with its HQ, a tank platoon, a mech platoon and an engineer platoon. " +
+			"Build a sphere of influence: every hour you score a point for each km² your units have been on in the last day, " +
+			"or had in sight in the last 12 hours (recon sees farthest), and round the places you hold: towns by their loyalty, " +
+			"depots and garages your engineers build (Tools > Planning map > Sphere of influence shows it). " +
+			"There is no enemy on the map and no victory or defeat: place hostiles, or anything else, with the sandbox tools.") % obj.get("home", _home_name())
+	elif obj.get("three_way", false):
 		briefing_text = ("Three-way. Company Murks is billeted at %s. The %s is coming from the east and %s from %s, " +
 			"and they are at war with each other as much as with you.\nOutlast them both, and guard the HQ: without it " +
 			"orders crawl and supplies slow to half.") % [obj.get("home", _home_name()), obj.get("enemy_name", "enemy"),
@@ -226,6 +238,8 @@ func _start_world() -> void:
 		_run_views()
 	elif autotest_dir != "" and scenario_kind == 1:
 		_run_three_way_shots()
+	elif autotest_dir != "" and scenario_kind == 2:
+		_run_test_scenario_shots()
 	elif autotest_dir != "":
 		_run_autotest()
 	elif uitest:
@@ -263,8 +277,9 @@ func _begin_sandbox() -> void:
 	hud.hide_title()
 	_refresh_sandbox_panel()
 	_check_outcome()
-	hud.show_banner("Sandbox: no victory or defeat. Ins places a unit (pick side and type in the panel), Del deletes the selection, " +
-		"Shift+Del arms click-to-delete. Set the start time before the clock moves; Space starts it.", 10.0)
+	hud.show_banner((briefing_text + "\n" if world.get_scenario() == 2 else "") +
+		"Sandbox: no victory or defeat. Ins places a unit (pick side and type in the panel), Del deletes the selection, " +
+		"Shift+Del arms click-to-delete. Set the start time before the clock moves; Space starts it.", 12.0 if world.get_scenario() == 2 else 10.0)
 
 
 func _refresh_sandbox_panel() -> void:
@@ -422,6 +437,8 @@ func _process(delta: float) -> void:
 	_poll_events()
 
 	_refresh_snapshot()
+	if plan_mode == MapView.PLAN_INFLUENCE and int(world.get_time_minutes()) / 15 != influence_built_at / 15:
+		_update_influence_view()
 	groups_cache = world.get_groups()
 	_detect_fire_effects()
 	_prune_selection()
@@ -443,6 +460,8 @@ func _process(delta: float) -> void:
 		hud.refresh(world.get_time_string(), world.is_night(), stats, Engine.get_frames_per_second(),
 			"script %.1f ms · chunks %d" % [script_ms, map_view.chunks.size()])
 		_refresh_situation()
+		if hud.diary_panel.visible and world.get_diary_count() != hud.diary_count:
+			hud.set_diary(world.get_diary())   # a new entry while the diary is open
 		hud.set_speed(speed_index, eff != speed_index)
 		_refresh_selection_panel()
 		_refresh_oob()
@@ -545,13 +564,21 @@ func _update_orders_state() -> void:
 	var detached := false
 	var can_reinforce := false
 	var can_build := false
+	var build_here := false
+	var build_why := ""
 	for id in _own_selected():
 		var mi: Dictionary = world.get_unit_info(id)
 		can_dis = can_dis or bool(mi.get("can_dismount", false))
 		can_mnt = can_mnt or bool(mi.get("can_mount", false))
 		detached = detached or String(mi.get("group_role", "")) == "detached"
 		can_reinforce = can_reinforce or int(mi.get("vehicles_short", 0)) > 0
-		can_build = can_build or (mi.get("engineer", false) and not mi.has("build_kind"))
+		if mi.get("engineer", false) and not mi.has("build_kind"):
+			can_build = true
+			var why := String(mi.get("build_why", ""))
+			if why == "":
+				build_here = true
+			elif build_why == "":
+				build_why = why
 	hud.set_reinforce_state(can_reinforce)
 	var fs_pool := 0
 	var has_guns := false
@@ -565,7 +592,7 @@ func _update_orders_state() -> void:
 		else:
 			has_callers = true
 	hud.set_fs_state(fs_pool, has_guns, has_callers)
-	hud.set_build_state(can_build)
+	hud.set_build_state(can_build, "" if build_here else build_why)
 	hud.set_mount_state(can_dis, can_mnt)
 	hud.set_rejoin_state(detached)
 	var so := -2
@@ -755,6 +782,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		_update_route_preview()
 	elif event is InputEventKey and event.pressed and not event.echo:
 		var ke := event as InputEventKey
+		if ke.shift_pressed and ke.keycode == KEY_D:
+			hud.toggle_diary(world.get_diary())   # the war diary
+			return
 		if ke.shift_pressed and tools.shift_key(ke.keycode):
 			return
 		if ke.shift_pressed and ke.keycode == KEY_DELETE:
@@ -809,7 +839,7 @@ func _on_key(key: Key) -> void:
 		KEY_F7: _on_toggle("Vehicles")
 		KEY_F12: _on_toggle("Civilians")
 		KEY_F8: _on_toggle("Topo")
-		KEY_F10: set_plan_mode((plan_mode + 1) % MapView.PLAN_COUNT)
+		KEY_F10: set_plan_mode((plan_mode + 1) % _plan_count())
 		KEY_F11: _on_toggle("OOB")
 		KEY_F5: quick_save()
 		KEY_F9: quick_load()
@@ -946,6 +976,15 @@ func _on_menu_action(name: String) -> void:
 				get_tree().reload_current_scene()
 			else:
 				_begin_sandbox()
+		"test_scenario":
+			if world.get_scenario() == 2:
+				_begin_sandbox()
+			else:
+				# A fresh world set up for the test scenario, straight into it with the sandbox tools.
+				scenario_kind = 2
+				skip_title = true
+				sandbox_mode = true
+				get_tree().reload_current_scene()
 		"three_way":
 			if world.get_scenario() == 1:
 				sandbox_mode = false
@@ -1000,7 +1039,8 @@ func _on_menu_action(name: String) -> void:
 		"help": hud.toggle_help()
 		"credits": hud.toggle_credits()
 		"legend": hud.toggle_legend()
-		"plan_next": set_plan_mode((plan_mode + 1) % MapView.PLAN_COUNT)
+		"diary": hud.toggle_diary(world.get_diary())
+		"plan_next": set_plan_mode((plan_mode + 1) % _plan_count())
 		"briefing": hud.show_banner(briefing_text, 10.0)
 		"centre":
 			if not selected.is_empty():
@@ -1129,7 +1169,7 @@ func _keyboard_pan(delta: float) -> void:
 	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): dir.y -= 1
 	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): dir.y += 1
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): dir.x -= 1
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): dir.x += 1
+	if (Input.is_key_pressed(KEY_D) and not Input.is_key_pressed(KEY_SHIFT)) or Input.is_key_pressed(KEY_RIGHT): dir.x += 1   # Shift+D: the diary
 	if dir != Vector2.ZERO:
 		camera.position += dir.normalized() * 700.0 * delta / camera.zoom.x
 
@@ -1808,8 +1848,13 @@ func _slope_text(info: Dictionary) -> String:
 
 ## Shows a planning mode (MapView.PLAN_*; 0 = off). Line of sight looks from the point set
 ## with "Look from here", else from the selected unit, else from the HQ.
+## The planning modes on offer: the sphere of influence only in the test scenario.
+func _plan_count() -> int:
+	return MapView.PLAN_COUNT if world != null and world.get_scenario() == 2 else MapView.PLAN_INFLUENCE
+
+
 func set_plan_mode(mode: int) -> void:
-	plan_mode = clampi(mode, 0, MapView.PLAN_COUNT - 1)
+	plan_mode = clampi(mode, 0, _plan_count() - 1)
 	if plan_mode == MapView.PLAN_SIGHT and world.get_hex_info(sight_from).is_empty():
 		var id: int = selected[0] if not selected.is_empty() else 0   # unit 0: the company HQ
 		sight_from = world.get_unit_info(id).get("hex", world.world_to_hex(camera.position))
@@ -1818,8 +1863,24 @@ func set_plan_mode(mode: int) -> void:
 	map_view.set_plan_mode(plan_mode)
 	if plan_mode == MapView.PLAN_SIGHT:
 		_update_sight()
+	elif plan_mode == MapView.PLAN_INFLUENCE:
+		_update_influence_view()
 	else:
 		_show_plan_panel()
+
+
+## The sphere of influence tint, rebuilt every quarter hour of game time while it is shown.
+func _update_influence_view() -> void:
+	if plan_mode != MapView.PLAN_INFLUENCE:
+		return
+	influence_view = world.get_influence_view()
+	influence_built_at = int(world.get_time_minutes())
+	if influence_view.has("image"):
+		map_view.set_sight(influence_view)
+	else:   # nothing under influence: an empty box
+		var img := Image.create(1, 1, false, Image.FORMAT_RGBA8)
+		map_view.set_sight({"image": img, "origin": Vector2i(-10, -10), "size": Vector2i.ONE, "outside": Color(0, 0, 0, 0)})
+	_show_plan_panel()
 
 
 ## Line of sight from `hex` (right-click > Look from here).
@@ -1838,7 +1899,7 @@ func _update_sight() -> void:
 
 func _show_plan_panel() -> void:
 	var names: Array = []
-	for i in MapView.PLAN_COUNT:
+	for i in _plan_count():
 		names.append(world.get_plan_mode_name(i))
 	var info := ""
 	if plan_mode == MapView.PLAN_SIGHT and not sight_view.is_empty():
@@ -1848,6 +1909,12 @@ func _show_plan_panel() -> void:
 		var total := maxi(1, int(sight_view["total"]))
 		info = "From hex %d,%d (%s, %d m), eye %d m: %d of %d hexes within 12 km seen (%d%%)." % [sight_from.x, sight_from.y,
 			where, int(hi.get("elevation", 0)), int(hud.PLAN_EYES[sight_eye_index][0]), seen, total, roundi(100.0 * seen / total)]
+	elif plan_mode == MapView.PLAN_INFLUENCE:
+		var ob: Dictionary = world.get_objectives()
+		info = "Sphere of influence: %.0f km² (%.0f held, %.0f watched%s) · %s points." % [float(ob.get("influence_km2", 0.0)),
+			float(ob.get("influence_held_km2", 0.0)), float(ob.get("influence_watched_km2", 0.0)),
+			(", %.0f contested" % float(ob["influence_contested_km2"])) if float(ob.get("influence_contested_km2", 0.0)) >= 0.5 else "",
+			hud._thousands(int(float(ob.get("influence_points", 0.0))))]
 	hud.show_plan(plan_mode, names, world.get_plan_key(plan_mode) if plan_mode != 0 else [], info, sight_eye_index)
 
 
@@ -1876,6 +1943,17 @@ func _plan_text(info: Dictionary, hex: Vector2i) -> String:
 				return "beyond 12 km of the point"
 			var v: int = (sight_view["mask"] as PackedByteArray)[l.y * sz.x + l.x]
 			return ["beyond 12 km of the point", "dead ground from the point", "seen from the point"][v]
+		MapView.PLAN_INFLUENCE:
+			if not influence_view.has("mask"):
+				return "outside your sphere of influence"
+			var o2: Vector2i = influence_view["origin"]
+			var sz2: Vector2i = influence_view["size"]
+			var l2 := hex - o2
+			if l2.x < 0 or l2.y < 0 or l2.x >= sz2.x or l2.y >= sz2.y:
+				return "outside your sphere of influence"
+			var k: int = (influence_view["mask"] as PackedByteArray)[l2.y * sz2.x + l2.x]
+			return ["outside your sphere of influence", "influence: held (a unit of yours was here in the last day)",
+				"influence: watched (in sight of your units in the last 12 hours)", "contested: an enemy you can see is next to it"][k]
 	return ""
 
 
@@ -3106,6 +3184,8 @@ func _run_uitest() -> void:
 	check.call(not hud.sandbox_panel.visible, "no sandbox panel in the contract")
 	check.call(not hud.title_three_way.disabled and world.get_scenario() == 0 and
 		not bool(world.get_objectives().get("three_way", true)), "title screen: Three-way available; this game is the contract")
+	check.call(not hud.title_test.disabled and hud.title_test.text == "Test scenario" and hud.title_test.tooltip_text.contains("engineer") and
+		not bool(world.get_objectives().get("test", true)), "title screen: Test scenario available (HQ, tank, mech, engineers)")
 	_push_key(KEY_INSERT)
 	await _frames(1)
 	check.call(sbx_tool == "", "Ins does nothing outside the sandbox")
@@ -3417,16 +3497,133 @@ func _run_uitest() -> void:
 			garage = hd
 	check.call(world.get_holdings().size() == places_before + 1 and not garage.is_empty() and garage.get("own", false),
 		"a day later the company has a field garage (%s)" % String(garage.get("name", "none")))
+	# Supply depots: engineers on the town's centre hex are told why not (they used to be refused
+	# anywhere in a town with only "there is already a place here"); one hex off the centre, still
+	# inside the town, the order menu's "Build a supply depot where they stand" starts one.
+	var home_hex: Vector2i = world.get_holding(home_id)["hex"]
+	# The earlier sandbox fight left hostiles about that would drive into the town: clear them, so
+	# a day's building there is not cut short by a fight.
+	var uid := 0
+	while true:
+		var ui: Dictionary = world.get_unit_info(uid)
+		if ui.is_empty():
+			break
+		if int(ui["side"]) != 0 and ui["alive"]:
+			world.sandbox_remove(uid)
+		uid += 1
+	# A place's centre hex with nobody on it: the home town's unless the HQ stands there (main's
+	# earlier checks leave it at home), else the nearest town or village whose centre is free.
+	var centre_hex := home_hex
+	if _units_on_hex(home_hex) > 0:
+		var best := 1 << 30
+		for hd in world.get_holdings():
+			var hh: Vector2i = hd["hex"]
+			var d := absi(hh.x - home_hex.x) + absi(hh.y - home_hex.y)
+			if int(hd["kind"]) == 0 and d < best and _units_on_hex(hh) == 0:
+				best = d
+				centre_hex = hh
+	var eng_c: int = world.sandbox_place(0, 7, centre_hex)
+	selected = [eng_c]
+	selected_holding = -1
+	await _frames(3)
+	var why_c := String(hud.ord.get("build_why", ""))
+	check.call(eng_c >= 0 and Vector2i(world.get_unit_info(eng_c)["hex"]) == centre_hex and hud.ord.get("can_build", false) and why_c.contains("centre of"),
+		"engineers on a town's centre hex: the reason is known (\"%s\")" % why_c)
+	menu_world_pos = world.hex_to_world(centre_hex)
+	_open_order_menu(get_viewport_rect().size * 0.5)
+	await _frames(2)
+	var more_c := _submenu_of(hud.order_popup, "More orders")
+	var greyed := false
+	var said := false
+	if more_c != null:
+		for i in more_c.item_count:
+			if more_c.get_item_text(i) == "Build a supply depot where they stand":
+				greyed = more_c.is_item_disabled(i) and more_c.get_item_tooltip(i).contains("Not here: this is the centre of")
+			said = said or more_c.get_item_text(i).begins_with("Can't build here: this is the centre of")
+	check.call(greyed and said, "the order menu greys \"Build a supply depot where they stand\" and says why")
+	hud.order_popup.hide()
+	_on_command("build_5")
+	check.call(hud.toast.text.begins_with("Nothing built: this is the centre of"), "the command refused says the same: \"%s\"" % hud.toast.text)
+	world.sandbox_remove(eng_c)
+	var ring_hex := home_hex + Vector2i(1, 0)
+	var eng_r: int = world.sandbox_place(0, 7, ring_hex)
+	var at_r: Vector2i = world.get_unit_info(eng_r).get("hex", Vector2i(-1, -1)) if eng_r >= 0 else Vector2i(-1, -1)
+	selected = [eng_r]
+	await _frames(3)
+	check.call(eng_r >= 0 and at_r != home_hex and world.holding_at(at_r) == home_id and String(hud.ord.get("build_why", "")) == "",
+		"engineers one hex off the centre, inside the town, may build (\"%s\")" % String(hud.ord.get("build_why", "")))
+	menu_world_pos = world.hex_to_world(at_r)
+	_open_order_menu(get_viewport_rect().size * 0.5)
+	await _frames(2)
+	var more_r := _submenu_of(hud.order_popup, "More orders")
+	check.call(more_r != null and _menu_pick(more_r, "Build a supply depot where they stand"), "right-click > More orders > Build a supply depot where they stand")
+	hud.order_popup.hide()
+	await _frames(2)
+	var er: Dictionary = world.get_unit_info(eng_r)
+	check.call(hud.toast.text.begins_with("Building a supply depot") and int(er.get("build_kind", 0)) == 5,
+		"it starts a depot in the town: \"%s\"" % hud.toast.text)
+	var depots_before := 0
+	for hd in world.get_holdings():
+		if int(hd["kind"]) == 5:
+			depots_before += 1
+	var until_d := int(world.get_time_minutes()) + 24 * 60 + 61
+	for i in 400:
+		if int(world.get_time_minutes()) >= until_d:
+			break
+		world.advance(mini(60, until_d - int(world.get_time_minutes())), 5000.0)
+	var depot := {}
+	for hd in world.get_holdings():
+		if int(hd["kind"]) == 5 and Vector2i(hd["hex"]) == at_r:
+			depot = hd
+	var diag := ""
+	if depot.is_empty():
+		var er2: Dictionary = world.get_unit_info(eng_r)
+		diag = " [eng alive %s hex %s build_kind %s t=%d until=%d;" % [str(er2.get("alive", "?")), str(er2.get("hex", "?")), str(er2.get("build_kind", 0)), int(world.get_time_minutes()), until_d]
+		for pe in world.poll_events():
+			var tx := String(pe["text"])
+			if int(pe["unit"]) == eng_r or tx.contains("epot") or tx.contains("Engineers"):
+				diag += " %s: %s;" % [String(pe["time_string"]), tx]
+		diag += "]"
+	check.call(not depot.is_empty() and depot.get("own", false) and world.holding_at(home_hex) == home_id,
+		"a day later the depot stands in the town (%s) and the town keeps its centre%s" % [String(depot.get("name", "none")), diag])
 	selected.clear()
 	selected_holding = home_id
 	await _frames(3)
 	check.call(hud.engineers_button.visible, "the home town's panel has Train engineers")
+	var seat_hd: Dictionary = world.get_holding(home_id)
+	check.call(hud.holding_text.text.contains("Seat of the company:") and seat_hd.has("seat") and
+		hud.holding_text.text.contains(String(seat_hd["seat_name"]).capitalize()),
+		"the home town's panel shows the seat of the company (%s)" % String(seat_hd.get("seat_name", "?")))
 	_on_command("holding_engineers_%d" % home_id)
 	check.call(hud.toast.text.begins_with("Engineer course started") or hud.toast.text.begins_with("No engineer course"),
 		"Train engineers starts a course or says why not: \"%s\"" % hud.toast.text)
 	selected_holding = -1
+	# War diary: Shift+D opens it with the entries the HQ has written (the opening one at least,
+	# as the clock has moved), newest first; Esc closes it.
+	_push_shift_key(KEY_D)
+	await _frames(2)
+	check.call(hud.diary_panel.visible and world.get_diary_count() >= 1 and hud.diary_count == world.get_diary_count() and
+		hud.diary_text.text.contains("takes up its billet in"),
+		"Shift+D opens the war diary with its %d entr%s" % [world.get_diary_count(), "y" if world.get_diary_count() == 1 else "ies"])
+	_push_key(KEY_ESCAPE)
+	await _frames(2)
+	check.call(not hud.diary_panel.visible, "Esc closes the war diary")
 	print("UITEST done: %d passed, %d failed" % [res[0], res[1]])
 	get_tree().quit(1 if res[1] > 0 else 0)
+
+
+## Alive units of any side standing on hex h.
+func _units_on_hex(h: Vector2i) -> int:
+	var n := 0
+	var uid := 0
+	while true:
+		var ui: Dictionary = world.get_unit_info(uid)
+		if ui.is_empty():
+			break
+		if ui["alive"] and Vector2i(ui["hex"]) == h:
+			n += 1
+		uid += 1
+	return n
 
 
 func _frames(n: int) -> void:
@@ -3710,6 +3907,67 @@ func _run_three_way_shots() -> void:
 	await _shot("50_three_way_contact", centre if found else hq, 0.06)
 	await _shot("51_three_way_theater", centre if found else hq, 0.025)
 	print("Autotest (three-way): done (%s)" % ("both in sight" if found else "never both in sight"))
+	get_tree().quit()
+
+
+## --test-scenario --autotest=<dir>: the test scenario's start, and its engineers' order menu.
+func _run_test_scenario_shots() -> void:
+	print("Autotest (test scenario): writing screenshots to ", autotest_dir)
+	DirAccess.make_dir_recursive_absolute(autotest_dir)
+	auto_pause = false
+	_begin_sandbox()
+	var hq: Vector2 = world.hex_to_world(world.get_unit_info(0)["hex"])
+	await _shot("60_test_scenario_start", hq, 0.07)
+	var eng := -1
+	var uid := 0
+	while true:
+		var ui: Dictionary = world.get_unit_info(uid)
+		if ui.is_empty():
+			break
+		if ui.get("engineer", false):
+			eng = uid
+		uid += 1
+	selected = [eng]
+	_update_orders_state()
+	var at: Vector2 = world.hex_to_world(world.get_unit_info(eng)["hex"])
+	menu_world_pos = at
+	await _shot("61_test_scenario_engineers", at, 0.07, func() -> void:
+		_open_order_menu(get_viewport_rect().size * Vector2(0.56, 0.2))
+		var more := _submenu_of(hud.order_popup, "More orders")
+		if more != null:
+			more.popup(Rect2i(hud.order_popup.position + Vector2i(hud.order_popup.size.x - 4, hud.order_popup.size.y - 150), Vector2i.ZERO)))
+	hud.order_popup.hide()
+	# The sphere of influence half a day on, with a recon section pushed out 6 km east.
+	var hq_hex: Vector2i = world.get_unit_info(0)["hex"]
+	world.sandbox_place(0, 3, hq_hex + Vector2i(12, -2))
+	selected = []
+	var until := int(world.get_time_minutes()) + 6 * 60
+	while int(world.get_time_minutes()) < until:
+		world.advance(mini(30, until - int(world.get_time_minutes())), 5000.0)
+	_poll_events()
+	set_plan_mode(MapView.PLAN_INFLUENCE)
+	var ob: Dictionary = world.get_objectives()
+	print("Autotest (test scenario): at %s influence %.1f km2 (%.1f held, %.1f watched), %.0f points; status: %s" % [world.get_time_string(),
+		float(ob.get("influence_km2", 0.0)), float(ob.get("influence_held_km2", 0.0)), float(ob.get("influence_watched_km2", 0.0)),
+		float(ob.get("influence_points", 0.0)), hud.objective_label.text.substr(0, 90)])
+	await _shot("62_test_scenario_influence", hq + Vector2(2500, -300), 0.03)
+	# The war diary the next morning: the opening entry and Saturday's.
+	set_plan_mode(0)
+	var morning := int(world.get_time_minutes()) / 1440 * 1440 + 1440 + 6 * 60 + 5
+	while int(world.get_time_minutes()) < morning:
+		world.advance(mini(60, morning - int(world.get_time_minutes())), 5000.0)
+	_poll_events()
+	hud.toggle_diary(world.get_diary())
+	await _shot("63_test_scenario_diary", hq, 0.05)
+	hud.toggle_diary(world.get_diary())
+	# The seat of the company: the HQ's command post in the town, and what a company base needs.
+	selected = []
+	selected_holding = 0
+	_refresh_snapshot()
+	print("Autotest (test scenario): seat %s" % String(world.get_holding(0).get("seat_name", "?")))
+	await _shot("64_test_scenario_seat", hq, 0.06)
+	selected_holding = -1
+	print("Autotest (test scenario): done (%d diary entries)" % world.get_diary_count())
 	get_tree().quit()
 
 

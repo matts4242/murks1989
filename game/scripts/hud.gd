@@ -109,6 +109,7 @@ var sbx_reveal: CheckBox
 var title_new_game: Button
 var title_campaign: Button
 var title_three_way: Button
+var title_test: Button
 var title_sandbox: Button
 var oob_tree: Tree
 var oob_foot: Label
@@ -237,6 +238,9 @@ var loading: Label
 var help_panel: Control
 var credits_panel: Control
 var legend_panel: Control
+var diary_panel: Control           # the war diary (Shift+D)
+var diary_text: RichTextLabel
+var diary_count := -1              # entries shown
 var title_screen: Control
 var title_brief: RichTextLabel
 var title_continue: Button
@@ -272,6 +276,7 @@ func _ready() -> void:
 	help_panel = _build_dialog("Controls", _controls_body())
 	credits_panel = _build_dialog("Map data credits", _credits_body())
 	legend_panel = _build_dialog("Map legend", _legend_body())
+	diary_panel = _build_dialog("War diary", _diary_body())
 	order_popup = _new_popup()
 	add_child(order_popup)
 	_build_ask()
@@ -557,6 +562,7 @@ func _fill_view(pm: PopupMenu) -> void:
 		for t in g[1]:
 			_add(sub, String(t[1]), "toggle", t[0], int(t[2]), true, 1 if toggle_state.get(t[0], false) else 0)
 	_add(pm, "Map legend", "menu", "legend", KEY_F4)
+	_add(pm, "War diary", "menu", "diary", KEY_MASK_SHIFT | KEY_D)
 	pm.add_separator("Panels")
 	_add(pm, "Order of battle", "toggle", "OOB", KEY_F11, true, 1 if toggle_state.get("OOB", false) else 0)
 	_add(pm, "More reports (10 instead of 3)", "local_log", "", 0, true, 1 if log_open else 0)
@@ -611,6 +617,7 @@ func _fill_help(pm: PopupMenu) -> void:
 	_add(pm, "Controls", "menu", "help", KEY_F1)
 	_add(pm, "Map legend", "menu", "legend", KEY_F4)
 	_add(pm, "Contract briefing", "menu", "briefing")
+	_add(pm, "War diary", "menu", "diary", KEY_MASK_SHIFT | KEY_D)
 	_add(pm, "Map data credits", "menu", "credits", KEY_F2)
 	var dbg := _submenu(pm, "Debug")
 	_add(dbg, "Simulation fidelity zones", "toggle", "Zones", KEY_Z, true, 1 if toggle_state.get("Zones", false) else 0)
@@ -677,8 +684,13 @@ func fill_orders(pm: PopupMenu, at_hex: bool, ctx: Dictionary) -> void:
 	if ord["can_mount"]:
 		_add(more, "Mount up", "cmd", "mount", KEY_COMMA, true, -1, "The squads walk back to their vehicles and climb aboard (2 min once together).")
 	if ord["can_build"]:
-		_add(more, "Build a field garage here", "cmd", "build_4", 0, true, -1, "The engineers build a garage where they stand, in 24 hours if they stay. Requested reinforcements also join units halted there. An enemy in its hex wrecks it.")
-		_add(more, "Build a supply depot here", "cmd", "build_5", 0, true, -1, "The engineers build a depot where they stand, in 24 hours if they stay. Supply routes can carry to it and units halted there resupply from it. An enemy in its hex wrecks it.")
+		# Built where the engineers stand, not at the clicked hex: move them there first.
+		var why := String(ord.get("build_why", ""))
+		var not_here := "" if why == "" else "\n\nNot here: %s." % why
+		_add(more, "Build a field garage where they stand", "cmd", "build_4", 0, why == "", -1, "The engineers build a garage on the hex they stand on (not the one you clicked), in 24 hours if they stay. Towns and villages are fine, but not a place's centre hex. Requested reinforcements also join units halted there. An enemy in its hex wrecks it." + not_here)
+		_add(more, "Build a supply depot where they stand", "cmd", "build_5", 0, why == "", -1, "The engineers build a depot on the hex they stand on (not the one you clicked), in 24 hours if they stay. Towns and villages are fine, but not a place's centre hex. Supply routes can carry to it and units halted there resupply from it. An enemy in its hex wrecks it." + not_here)
+		if why != "":
+			_note(more, "Can't build here: " + why)
 	if ord["can_reinforce"]:
 		_add(more, "Request reinforcements", "cmd", "reinforce", 0, true, -1, "Ask the rear for the vehicles, guns or trucks the unit has lost. They reach the trains in two to three days and join once the unit is there. There is no price, only the wait.")
 	if ord["detached"]:
@@ -1036,6 +1048,30 @@ func _fill_route_menu(pm: PopupMenu) -> void:
 
 
 ## The holding panel: what the place is, its stores and people, militia, routes; actions below.
+## The seat of the company (its home town): the stage it has reached, what that gives, and what
+## the next stage still needs.
+func _seat_text(hd: Dictionary) -> String:
+	var stage := int(hd["seat"])
+	var t := "\n[b]Seat of the company:[/b] [color=#ffd98a]%s[/color]\n" % String(hd["seat_name"]).capitalize()
+	match stage:
+		1:
+			t += "[color=#b8c0a8]The company is quartered here.[/color]\n"
+		2:
+			t += "[color=#b8c0a8]%s[/color]\n" % ("The HQ is at its command post: orders through it are a fifth quicker and its radios reach half as far again." \
+				if hd.get("seat_cp_here", false) else "The command post stands; its help is to be had while the HQ is here.")
+		3:
+			t += "[color=#b8c0a8]Company base: units halted in the town or within 1 km of it rest and draw supplies half as fast again. The command post stands.[/color]\n"
+	var next: Array = hd.get("seat_next", [])
+	if not next.is_empty():
+		t += "For a %s:\n" % ("command post" if stage == 1 else "company base")
+		for n in next:
+			if n["done"]:
+				t += "  [color=#8fd18f]%s: done[/color]\n" % String(n["text"])
+			else:
+				t += "  %s: [color=#e0b060]not yet[/color]\n" % String(n["text"]) if stage == 2 else "  %s\n" % String(n["text"])
+	return t
+
+
 func show_holding(hd: Dictionary, routes: Array, own_holdings: Array) -> void:
 	hold = hd
 	hold_targets = own_holdings
@@ -1070,6 +1106,8 @@ func show_holding(hd: Dictionary, routes: Array, own_holdings: Array) -> void:
 	levy_menu.visible = not hd.get("built", false)
 	route_menu.visible = true
 	t += _bar("Loyalty", float(hd["loyalty"]))
+	if hd.has("seat") and int(hd["seat"]) > 0:
+		t += _seat_text(hd)
 	if hd.get("contested", false):
 		t += "[color=#ff6b4a]Enemy alone in the place for %d min: taken at 120[/color]\n" % int(hd.get("contested_minutes", 0))
 	t += "\n[b]Stores[/b]   diesel %s L · ammo %.1f t · food %s kg · cash %s DM\n" % [
@@ -1321,8 +1359,9 @@ func set_standoff_state(setting: int, default_value: int) -> void:
 
 
 ## Teams: whether the selection holds a detached member (shows Rejoin team).
-func set_build_state(can: bool) -> void:
+func set_build_state(can: bool, why := "") -> void:
 	ord["can_build"] = can
+	ord["build_why"] = why
 
 
 func set_reinforce_state(can: bool) -> void:
@@ -2963,6 +3002,9 @@ func _build_title_screen() -> void:
 	title_three_way = _menu_button("Three-way (1v1v1)", "three_way",
 		"Company Murks, the 7th Guards Remnant and Kessler's Free Corps on one map, each at war with\nthe other two. You win once both of them are broken, by your hand or each other's.")
 	buttons.add_child(title_three_way)
+	title_test = _menu_button("Test scenario", "test_scenario",
+		"For testing: Company Murks's HQ, one tank, one mech and one engineer platoon at the home town,\nno enemy on the map, and the sandbox tools on (no victory or defeat). Place hostiles yourself.")
+	buttons.add_child(title_test)
 	title_continue = _menu_button("Continue from quick save", "continue", "Load the quick save (F5 saves during play).")
 	buttons.add_child(title_continue)
 	buttons.add_child(_menu_button("Controls", "help"))
@@ -3004,6 +3046,7 @@ func _build_pause_menu() -> void:
 	col.add_child(pause_load)
 	col.add_child(_menu_button("Controls", "help", "F1"))
 	col.add_child(_menu_button("Contract briefing", "briefing"))
+	col.add_child(_menu_button("War diary", "diary", "Shift+D: the company's daily record, written by the HQ at 06:00."))
 	col.add_child(_menu_button("Map data credits", "credits", "F2"))
 	col.add_child(HSeparator.new())
 	col.add_child(_menu_button("New game", "new_game", "Start the contract again from 14 April, 06:00."))
@@ -3083,6 +3126,7 @@ func _controls_body() -> Control:
 			["F10", "Planning map: going, cover, slope, line of sight (steps through)"],
 			["F11", "Order of battle panel: click a row to select, double-click for the whole command; drag a row onto an HQ, a platoon or between rows to move it (right-click: menu)"],
 			["F8", "Topographic map: contour lines and heights"],
+			["Shift+D", "War diary: the company's daily record"],
 			["Esc", "Pause menu"]]]]
 	var cols := HBoxContainer.new()
 	cols.add_theme_constant_override("separation", 28)
@@ -3126,7 +3170,7 @@ func _credits_body() -> Control:
 ## The three dialogs share the middle of the screen: opening one closes the others.
 func _toggle_dialog(panel: Control) -> void:
 	var open := not panel.visible
-	for p in [help_panel, credits_panel, legend_panel]:
+	for p in [help_panel, credits_panel, legend_panel, diary_panel]:
 		(p as Control).visible = false
 	panel.visible = open
 
@@ -3143,6 +3187,43 @@ func toggle_legend() -> void:
 	_toggle_dialog(legend_panel)
 
 
+## The war diary: opens it (filled with `entries`, newest first) or closes it.
+func toggle_diary(entries: Array) -> void:
+	set_diary(entries)
+	_toggle_dialog(diary_panel)
+
+
+## Fills the war diary, newest entry first.
+func set_diary(entries: Array) -> void:
+	diary_count = entries.size()
+	if entries.is_empty():
+		diary_text.text = "[color=#a0a89a]Nothing written yet: the HQ opens the diary when the clock first moves, and writes in it every morning at 06:00 for the day before.[/color]"
+		return
+	var t := ""
+	for i in range(entries.size() - 1, -1, -1):
+		var e: Dictionary = entries[i]
+		var hm := String(e["time_string"]).substr(String(e["time_string"]).length() - 5)
+		t += "[font_size=19][color=#ffd98a]%s[/color][/font_size]  [color=#8a9288]%s[/color]\n" % [String(e["title"]), hm]
+		t += String(e["text"]).replace("[", "[lb]") + "\n\n"
+	diary_text.text = t
+
+
+func _diary_body() -> Control:
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(700, 560)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	diary_text = RichTextLabel.new()
+	diary_text.bbcode_enabled = true
+	diary_text.fit_content = true
+	diary_text.scroll_active = false
+	diary_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	diary_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	diary_text.add_theme_font_size_override("normal_font_size", 15)
+	diary_text.add_theme_color_override("default_color", Color(0.9, 0.9, 0.85))
+	scroll.add_child(diary_text)
+	return scroll
+
+
 ## Closes the name dialog (cancelled), or a controls, credits or legend dialog if one is
 ## open; true if it did.
 func close_dialog() -> bool:
@@ -3152,10 +3233,11 @@ func close_dialog() -> bool:
 	if plan_dialog != null and plan_dialog.visible:
 		plan_dialog.visible = false
 		return true
-	if help_panel.visible or credits_panel.visible or legend_panel.visible:
+	if help_panel.visible or credits_panel.visible or legend_panel.visible or diary_panel.visible:
 		help_panel.visible = false
 		credits_panel.visible = false
 		legend_panel.visible = false
+		diary_panel.visible = false
 		return true
 	return false
 
@@ -3621,7 +3703,12 @@ func set_objectives(obj: Dictionary) -> void:
 		else:
 			hq_text = "lost: orders slow, no resupply"
 	if obj.get("sandbox", false):
-		objective_label.text = "[b]Sandbox:[/b] no victory or defeat · hostile AI %s   ·   HQ [color=%s]%s[/color]   ·   kills %d, lost %d" % [
+		var lead := "[b]Sandbox:[/b]"
+		if obj.get("test", false):
+			# The test scenario's score: the sphere of influence now and the points so far.
+			lead = "[b]Test scenario:[/b] sphere of influence [color=#8cc8ff]%.0f km²[/color] · [b]%s points[/b] ·" % [
+				float(obj.get("influence_km2", 0.0)), _thousands(int(float(obj.get("influence_points", 0.0))))]
+		objective_label.text = lead + " no victory or defeat · hostile AI %s   ·   HQ [color=%s]%s[/color]   ·   kills %d, lost %d" % [
 			"on" if obj.get("hostile_ai", true) else "[color=#ffc040]off[/color]", "#7fe07f" if hq_ok else "#ff6050", hq_text,
 			int(obj.get("kills", 0)), int(obj.get("losses", 0))]
 		return

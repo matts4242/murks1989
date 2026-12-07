@@ -26,48 +26,23 @@ through a pull request on spiraloutweb that the owner merges.
 spiralnet.io has static hosting only, so the site runs the single-player alpha: the
 simulation runs inside the page, and the Node server is not used.
 
-## Where things stand (6 December 2026)
+## Where things stand (7 December 2026)
 
-- **`web/` is not on GitHub yet.** It was built in a Claude Cowork session on the
-  branches `web-trial`, then `mobile-ui`, then `mobile-full`. The latest commit is `e807a71`,
-  "Web alpha 0.5: map tools (MRK-56) and field garages that build tanks and mech vehicles
-  (MRK-73)". Those branches were never pushed. They exist only in the git bundle
-  `murks1989-mobile-full.bundle` (28 MB) that the session handed over. To push them, see
-  "First time: bring `web/` into this repository" below.
+- **`web/` is on `main`.** It was built in a Claude Cowork session on the branches
+  `web-trial`, `mobile-ui` and `mobile-full` (pushed to GitHub on 7 December 2026, tip
+  `e807a71`, alpha 0.5), and `mobile-full` was merged into `main`. The merge joined the two
+  save formats into v24: officers and HQ links from `main`, and the war diary, the seat of
+  the company, the sphere of influence and garage work from the web branch. A save from
+  alpha 0.5 (v23) cannot be loaded; the game says so and starts a new one.
+- **Not in the browser yet:** officers, and moving units to another HQ in the order of
+  battle (MRK-36).
+  The rules run in the WebAssembly build (the company's platoons have officers, and an
+  officer stops short of known enemy fire), but `core/wasm/murks_api.cpp` doesn't report
+  them and the client doesn't show them or offer Insist.
 - **Live:** alpha 0.4 (spiraloutweb PR #73, merged 5 December 2026).
 - **Waiting:** alpha 0.5 is in spiraloutweb PR #76 (branch `murks-alpha-0.5`, built from
-  `mobile-full` at `e807a71`). It is open until the owner merges it.
-
-## First time: bring `web/` into this repository
-
-Do this once.
-
-1. Push the branches from the bundle:
-
-   ```sh
-   cd murks1989
-   git fetch /path/to/murks1989-mobile-full.bundle \
-     'refs/heads/*:refs/remotes/bundle/*'
-   git branch -r | grep bundle/          # web-trial, mobile-ui, mobile-full
-   git push origin bundle/mobile-full:refs/heads/mobile-full
-   ```
-
-   `mobile-full` contains `web-trial` and `mobile-ui`, so pushing it is enough.
-
-2. Open a pull request from `mobile-full` into `main`. It will conflict in `core/`.
-   `mobile-full` branched from an older `main`. Since then, `main` has gained officers, fire
-   plans, no-fire areas, HQ links (MRK-36) and real 1989 weather, and the web branch has
-   added its own core changes (the C interface, follow in formation, field garages, map
-   tools). Resolve the conflicts as follows:
-   - Keep both sets of rules.
-   - Give the save format one new version number above both sides: `main` is at v20 and the
-     web branch at v23, so the merged format is v24 (`kSaveMagic` in `core/src/sim.cpp`).
-     Update the tests that check the refused older version.
-   - Rebuild `murks.wasm` and run every test listed under "Release" below.
-   - Expose the new rules (officers, fire plans and so on) through `murks_api.cpp`. That can
-     come in later pull requests.
-
-3. After the merge, `web/` on `main` is the game. Work on the Godot client stops.
+  `mobile-full` at `e807a71`). It is open until the owner merges it. The next release is
+  built from `main`, as below.
 
 ## Release: from a merged change to the live site
 
