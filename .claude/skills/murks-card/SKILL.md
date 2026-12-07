@@ -5,6 +5,8 @@ description: How to carry a Murks 1989 work-board card (MRK-nn) from pick-up to 
 
 # Working a Murks 1989 card
 
+> **Murks 1989 is now a browser game.** The game players get is `web/`, a TypeScript client with the core compiled to WebAssembly, published at murks.spiralnet.io. The Godot steps below (godot-cpp, the .so/.dll rebuilds, the GDScript UI test) apply only to the retired Godot client. For a web change: test the core with the rules tests (sections 3 and 5), rebuild `web/server/murks.wasm` with `core/wasm/build.sh`, and run the web tests. To release, follow `docs/deploy-spiralnet.md`. Never merge the spiraloutweb pull request.
+
 Murks 1989 is a one-map wargame: a C++ simulation core (`core/`, no engine dependency) inside
 Godot 4.5 through a GDExtension (`extension/src/murks_world.cpp` binds it as `MurksWorld`), with
 GDScript UI in `game/scripts/` (`main.gd` input, the UI test and the screenshot run; `hud.gd`

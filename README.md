@@ -1,5 +1,7 @@
 # Murks 1989 — proof of concept
 
+> **Murks 1989 is now a browser game.** It is played at [murks.spiralnet.io](https://murks.spiralnet.io) and built from `web/`: a TypeScript client, with the C++ core below compiled to WebAssembly. The Godot client this README describes (`game/`, `extension/`) is retired. To publish a release on spiralnet.io, see [docs/deploy-spiralnet.md](docs/deploy-spiralnet.md).
+
 A one-map mercenary wargame prototype: one continuous 500 m hex map, one pausable clock, C++ simulation core running inside Godot 4 through GDExtension.
 
 This build proves the risky technical core of the design plan (roadmap phase 1, plus a first cut of phase 2):
