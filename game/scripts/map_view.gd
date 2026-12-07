@@ -30,7 +30,8 @@ const PLAN_OFF := 0
 const PLAN_COVER := 4
 const PLAN_SLOPE := 5
 const PLAN_SIGHT := 6
-const PLAN_COUNT := 7
+const PLAN_INFLUENCE := 7          # the sphere of influence (test scenario only): a local box, as sight
+const PLAN_COUNT := 8
 
 var build_budget_ms := 6.0       # per frame
 var world: MurksWorld
@@ -119,7 +120,7 @@ func set_plan_mode(mode: int) -> void:
 	plan_mode = clampi(mode, PLAN_OFF, PLAN_COUNT - 1)
 	if plan_mode == PLAN_OFF:
 		terrain_mat.set_shader_parameter("plan_mode", 0)
-	elif plan_mode == PLAN_SIGHT:
+	elif plan_mode == PLAN_SIGHT or plan_mode == PLAN_INFLUENCE:
 		terrain_mat.set_shader_parameter("plan_mode", 2)
 	else:
 		if plan_built != plan_mode:

@@ -11,6 +11,7 @@
 #include <godot_cpp/variant/packed_int32_array.hpp>
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 using namespace godot;
@@ -82,6 +83,9 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("build_plan_image", "mode"), &MurksWorld::build_plan_image);
     ClassDB::bind_method(D_METHOD("get_plan_key", "mode"), &MurksWorld::get_plan_key);
     ClassDB::bind_method(D_METHOD("get_plan_mode_name", "mode"), &MurksWorld::get_plan_mode_name);
+    ClassDB::bind_method(D_METHOD("get_influence_view"), &MurksWorld::get_influence_view);
+    ClassDB::bind_method(D_METHOD("get_diary"), &MurksWorld::get_diary);
+    ClassDB::bind_method(D_METHOD("get_diary_count"), &MurksWorld::get_diary_count);
     ClassDB::bind_method(D_METHOD("get_viewshed", "hex", "eye_m"), &MurksWorld::get_viewshed);
     ClassDB::bind_method(D_METHOD("get_route_estimate", "from", "to", "mobility", "mode"), &MurksWorld::get_route_estimate);
     ClassDB::bind_method(D_METHOD("get_profile", "points", "eye_m"), &MurksWorld::get_profile);
@@ -154,6 +158,8 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("holding_at", "hex"), &MurksWorld::holding_at);
     ClassDB::bind_method(D_METHOD("set_training", "hid", "on"), &MurksWorld::set_training);
     ClassDB::bind_method(D_METHOD("train_engineers", "hid"), &MurksWorld::train_engineers);
+    ClassDB::bind_method(D_METHOD("order_garage_job", "hid", "kind", "unit_id"), &MurksWorld::order_garage_job);
+    ClassDB::bind_method(D_METHOD("cancel_garage_job", "index"), &MurksWorld::cancel_garage_job);
     ClassDB::bind_method(D_METHOD("build", "id", "kind"), &MurksWorld::build);
     ClassDB::bind_method(D_METHOD("levy", "hid", "kind"), &MurksWorld::levy);
     ClassDB::bind_method(D_METHOD("set_supply_route", "source", "dest"), &MurksWorld::set_supply_route);
@@ -407,6 +413,52 @@ String MurksWorld::get_plan_mode_name(int mode) const {
 
 // Line of sight from a hex at an eye height to 12 km, as the rules check it (target 2.5 m).
 // {origin: Vector2i, size: Vector2i, image: Image (RGBA8 tint per hex), seen: int, total: int}
+Array MurksWorld::get_diary() const {
+    Array out;
+    for (const auto &e : world_.diary) {
+        Dictionary d;
+        d["time"] = (int64_t)e.time;
+        d["title"] = to_gd(e.title);
+        d["time_string"] = to_gd(murks::World::time_string_at(e.time));
+        d["text"] = to_gd(e.text);
+        out.push_back(d);
+    }
+    return out;
+}
+
+int MurksWorld::get_diary_count() const { return (int)world_.diary.size(); }
+
+// The sphere of influence: a box of hexes round it with one tint each (as get_viewshed, but
+// nothing outside the box), and a mask per hex (InfluenceKind) for the status bar.
+Dictionary MurksWorld::get_influence_view() const {
+    Dictionary d;
+    if (!generated_) return d;
+    murks::Viewshed vs;
+    murks::influence_view(world_, vs);
+    d["held_km2"] = world_.influence_count().held * murks::HEX_KM2;
+    d["watched_km2"] = world_.influence_count().watched * murks::HEX_KM2;
+    d["time"] = (int64_t)world_.time_min;
+    if (vs.w <= 0 || vs.h <= 0) return d;
+    PackedByteArray bytes;
+    bytes.resize((int64_t)vs.rgba.size());
+    std::memcpy(bytes.ptrw(), vs.rgba.data(), vs.rgba.size());
+    d["origin"] = Vector2i(vs.origin.col, vs.origin.row);
+    d["size"] = Vector2i(vs.w, vs.h);
+    d["image"] = Image::create_from_data(vs.w, vs.h, false, Image::FORMAT_RGBA8, bytes);
+    PackedByteArray mask;
+    mask.resize((int64_t)vs.w * vs.h);
+    const uint32_t held_t = murks::influence_tint(murks::INF_HELD), watched_t = murks::influence_tint(murks::INF_WATCHED),
+                   cont_t = murks::influence_tint(murks::INF_CONTESTED);
+    for (int64_t i = 0; i < (int64_t)vs.w * vs.h; ++i) {
+        const uint8_t *px = &vs.rgba[(size_t)i * 4];
+        const uint32_t t = px[0] | (px[1] << 8) | (px[2] << 16) | ((uint32_t)px[3] << 24);
+        mask.set(i, t == held_t ? murks::INF_HELD : t == watched_t ? murks::INF_WATCHED : t == cont_t ? murks::INF_CONTESTED : 0);
+    }
+    d["mask"] = mask;
+    d["outside"] = Color(0, 0, 0, 0);
+    return d;
+}
+
 Dictionary MurksWorld::get_viewshed(Vector2i hex, float eye_m) const {
     Dictionary d;
     murks::HexCoord from{hex.x, hex.y};
@@ -819,6 +871,16 @@ Dictionary MurksWorld::get_objectives() const {
     d["enemy_start"] = sf >= 0 ? world_.formations[sf].start_combat : 0;
     // Three-way: the second hunter, Kessler's Free Corps.
     d["three_way"] = world_.scenario == murks::SC_THREE_WAY;
+    d["test"] = world_.scenario == murks::SC_TEST; // the test scenario (small company, empty map)
+    if (world_.influence_on()) {
+        // The sphere of influence: now, at the last hourly count, and the score.
+        const murks::InfluenceCount ic = world_.influence_count();
+        d["influence_km2"] = ic.km2();
+        d["influence_held_km2"] = ic.held * murks::HEX_KM2;
+        d["influence_watched_km2"] = ic.watched * murks::HEX_KM2;
+        d["influence_contested_km2"] = ic.contested * murks::HEX_KM2;
+        d["influence_points"] = world_.influence_points;
+    }
     const std::vector<int> hunters = world_.hunter_formations();
     const int rf = hunters.size() > 1 ? hunters[1] : -1;
     d["rival_name"] = rf >= 0 ? to_gd(world_.formations[rf].name) : String();
@@ -1055,6 +1117,9 @@ Dictionary MurksWorld::get_unit_info(int id) const {
             d["build_kind"] = (int)u.build_kind;
             d["build_name"] = murks::holding_kind_name(u.build_kind);
             d["build_left"] = (int)std::max<int64_t>(0, u.build_done - world_.time_min);
+        } else {
+            // Why they cannot start a garage or a depot where they stand ("" when they can).
+            d["build_why"] = to_gd(world_.build_check(u, murks::HK_DEPOT));
         }
     }
     d["morale"] = u.morale;
@@ -1587,6 +1652,39 @@ Dictionary MurksWorld::get_holding(int hid) const {
                                                              : "Independent";
     d["own"] = own;
     d["location"] = to_gd(world_.place_name(h.pos));
+    if (hid == 0) {
+        // The seat of the company: its stage and what the next one needs.
+        d["seat"] = (int)world_.seat_stage;
+        d["seat_name"] = murks::seat_stage_name(world_.seat_stage);
+        const murks::SeatNeeds n = world_.seat_needs();
+        Array next;
+        auto need = [&next](const char *text, bool done) {
+            Dictionary x;
+            x["text"] = text;
+            x["done"] = done;
+            next.push_back(x);
+        };
+        if (world_.seat_stage == murks::SEAT_BILLET) {
+            char line[160];
+            if (n.hq_here)
+                std::snprintf(line, sizeof line, "The HQ halted in the town: setting up, %d h %02d min to go", n.cp_left / 60, n.cp_left % 60);
+            else
+                std::snprintf(line, sizeof line, "%s", n.hq ? "The HQ halted in the town for 6 hours (masts, wire, map room)"
+                                                          : "An HQ: the company has none");
+            Dictionary x;
+            x["text"] = to_gd(line);
+            x["done"] = false;
+            next.push_back(x);
+        } else if (world_.seat_stage == murks::SEAT_CP) {
+            need("A supply depot of our own within 3 km", n.depot);
+            need("A field garage of our own within 3 km", n.garage);
+            need("A militia squad of the town's own", n.militia);
+            need("Loyalty 60: people who stand with us", n.loyalty);
+        }
+        d["seat_next"] = next;
+        d["seat_cp_here"] = world_.hq_of(murks::SIDE_PLAYER) >= 0 &&
+                            world_.at_command_post(world_.units[world_.hq_of(murks::SIDE_PLAYER)]);
+    }
     // Garrison: own militia exactly; others' when seen.
     int militia = 0;
     bool militia_seen = false;
@@ -1664,6 +1762,41 @@ Dictionary MurksWorld::get_holding(int hid) const {
         if ((r.active || r.suspended_at >= 0) && (r.source == hid || r.dest == hid)) rs.push_back(i);
     }
     d["routes"] = rs;
+    if (h.kind == murks::HK_GARAGE && !h.wrecked) {
+        // The workshop (MRK-73): its jobs in order, and what it can take on now.
+        Array jobs;
+        for (int i = 0; i < (int)world_.garage_jobs.size(); ++i) {
+            const murks::GarageJob &j = world_.garage_jobs[i];
+            if (j.garage != hid) continue;
+            Dictionary jd;
+            jd["index"] = i;
+            jd["kind"] = (int)j.kind;
+            jd["unit"] = j.unit;
+            jd["unit_name"] = j.unit >= 0 ? to_gd(world_.units[j.unit].name) : String();
+            jd["model"] = to_gd(j.model);
+            jd["count"] = j.count;
+            jd["built"] = j.built;
+            jd["handed"] = j.handed;
+            jd["minutes_left"] = j.due >= 0 ? (int64_t)std::max<int64_t>(0, j.due - world_.time_min) : (int64_t)-1;
+            jobs.append(jd);
+        }
+        d["garage_jobs"] = jobs;
+        Array opts;
+        for (const auto &o : world_.garage_options(hid)) {
+            Dictionary od;
+            od["kind"] = (int)o.kind;
+            od["unit"] = o.unit;
+            od["unit_name"] = o.unit >= 0 ? to_gd(world_.units[o.unit].name) : String();
+            od["model"] = to_gd(o.model);
+            od["count"] = o.count;
+            od["dm"] = o.dm;
+            od["men"] = o.men;
+            od["hours"] = o.hours;
+            od["why"] = to_gd(o.why);
+            opts.append(od);
+        }
+        d["garage_options"] = opts;
+    }
     return d;
 }
 
@@ -1677,6 +1810,11 @@ Array MurksWorld::get_holdings() const {
 int MurksWorld::holding_at(Vector2i hex) const { return world_.holding_at({hex.x, hex.y}); }
 bool MurksWorld::set_training(int hid, bool on) { return world_.set_training(hid, on); }
 String MurksWorld::train_engineers(int hid) { return to_gd(world_.train_engineers(hid)); }
+String MurksWorld::order_garage_job(int hid, int kind, int unit_id) {
+    if (!generated_) return "no world";
+    return to_gd(world_.order_garage_job(hid, kind, unit_id));
+}
+bool MurksWorld::cancel_garage_job(int index) { return generated_ && world_.cancel_garage_job(index); }
 String MurksWorld::build(int id, int kind) { return own_unit(world_, id) ? to_gd(world_.build(id, kind)) : String("not your unit"); }
 String MurksWorld::levy(int hid, int kind) { return to_gd(world_.levy(hid, kind)); }
 

@@ -238,7 +238,12 @@ int main() {
         // The scenario kind sits before the reinforcement count (4 bytes, none queued here) and
         // the weather (kind 1, wet 4, since 8, dice 8, visibility 4, temperature 4, cloud 1,
         // station 4 bytes: v15).
-        bad[bad.size() - 1 - 4 - 34 - 8 - 8 - 8] = SC_COUNT; // then the fire requests (next id 4, count 4: v16), the officers' dice (8: v19) and the fire plans (v18)
+        // then the fire requests (next id 4, count 4: v16), the officers' dice (8: v19), the fire
+        // plans (next id 4, count 4: v18), the sphere of influence (3 doubles and two empty counts:
+        // v20 on the web branch) and the garage work (count 4: v23 there; all v24 now).
+        const size_t at = bad.size() - 1 - 4 - 34 - 8 - 8 - 8 - 32 - 4;
+        check(bad[at] == SC_THREE_WAY, "the scenario kind is where the save format puts it");
+        bad[at] = SC_COUNT;
         check(!r.load_state(bad.data(), bad.size(), &err), "an unknown scenario kind is refused");
     }
 

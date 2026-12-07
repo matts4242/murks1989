@@ -60,6 +60,12 @@ target_link_libraries(team_detach_test PRIVATE murks_core)
 # Moving units in the order of battle: under another HQ, into a team, back to the company (MRK-36). build/oob_assign_test
 add_executable(oob_assign_test tests/oob_assign_test.cpp)
 target_link_libraries(oob_assign_test PRIVATE murks_core)
+# Follow in formation: a platoon or team joins another unit's team (MRK-51). build/follow_test
+add_executable(follow_test tests/follow_test.cpp)
+target_link_libraries(follow_test PRIVATE murks_core)
+# Field garages build tanks and mech vehicles (MRK-73). build/garage_test
+add_executable(garage_test tests/garage_test.cpp)
+target_link_libraries(garage_test PRIVATE murks_core)
 
 # Checks the planning map against the rules (going, line of sight, tints). build/planning_test
 add_executable(planning_test tests/planning_test.cpp)
@@ -108,6 +114,15 @@ target_link_libraries(mixed_terrain_test PRIVATE murks_core)
 # Engineers: trained from militia, garages and depots, wrecking, save/load. build/engineers_test
 add_executable(engineers_test tests/engineers_test.cpp)
 target_link_libraries(engineers_test PRIVATE murks_core)
+# The test scenario: HQ, tank, mech and engineers, no enemy, sandbox on, save/load. build/test_scenario_test
+add_executable(test_scenario_test tests/test_scenario_test.cpp)
+target_link_libraries(test_scenario_test PRIVATE murks_core)
+# The war diary: opening and daily entries, notes, losses, the town, save/load. build/diary_test
+add_executable(diary_test tests/diary_test.cpp)
+target_link_libraries(diary_test PRIVATE murks_core)
+# The seat of the company: billet, command post, company base. build/seat_test
+add_executable(seat_test tests/seat_test.cpp)
+target_link_libraries(seat_test PRIVATE murks_core)
 
 # Weather: visibility, wet ground, ten days of weather, save/load. build/weather_test
 add_executable(weather_test tests/weather_test.cpp)

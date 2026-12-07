@@ -34,7 +34,10 @@ enum Side : int8_t { SIDE_PLAYER = 0, SIDE_HOSTILE = 1, SIDE_RIVAL = 2, SIDE_COU
 //   SC_CONTRACT  - the contract: Company Murks against the 7th Guards Remnant.
 //   SC_THREE_WAY - 1v1v1: the company, the 7th Guards Remnant and Kessler's Free Corps, each at
 //                  war with the other two. The company wins once both of the others are broken.
-enum ScenarioKind : uint8_t { SC_CONTRACT = 0, SC_THREE_WAY, SC_COUNT };
+//   SC_TEST      - for testing: the company's HQ, one tank, one mech and one engineer platoon at
+//                  the home town, no enemy on the map, and the sandbox on (no victory or defeat;
+//                  place hostiles or anything else with the sandbox tools).
+enum ScenarioKind : uint8_t { SC_CONTRACT = 0, SC_THREE_WAY, SC_TEST, SC_COUNT };
 // O_DISMOUNT and O_MOUNT only travel as pending orders; they never become a unit's current order.
 enum OrderKind : uint8_t { O_HOLD = 0, O_MOVE, O_RETREAT, O_REGROUP, O_REST, O_DISMOUNT, O_MOUNT, O_REJOIN };
 // How a unit moves (Flashpoint-style move orders).
@@ -387,10 +390,66 @@ constexpr int MILITIA_MAX_SQUADS = 6;
 // Engineers: an own town with ENGINEER_MILITIA_SQUADS militia squads gives them up to a course
 // that turns out an engineer platoon (2 squads on 2 trucks) ENGINEER_TRAIN_MIN later, if the
 // town is still held. Engineers halted in a hex build a garage or a depot there in
-// ENGINEER_BUILD_MIN; moving off stops the work. An enemy unit in the hex of a garage or depot
+// ENGINEER_BUILD_MIN; moving off stops the work. They may build inside a town or village (a
+// depot in a town is the natural place for one), but not on the hex a place's pennant stands on
+// (its centre), so every place keeps a hex of its own. An enemy unit in the hex of a garage or depot
 // wrecks it. At a garage (within GARAGE_REACH, halted, out of the fight) requested
 // reinforcements join as at the trains; at a depot units resupply from the depot's stores as
 // at the trains, and supply routes can carry to it. Times are estimates.
+// The seat of the company: its home town (holdings[0]) grows in stages as the company settles
+// in. Values are first estimates.
+//   SEAT_BILLET  the company holds the town and is quartered there.
+//   SEAT_CP      command post: the HQ, halted in the town for CP_SETUP_MIN without a break, has
+//                put up its masts, laid wire and opened its map room. While the HQ is there, orders
+//                through it take CP_DELAY_FACTOR of the time (staff, maps and wire to hand) and its
+//                net reaches CP_RADIO_FACTOR as far (the R-145's mast antenna). Lost with the HQ.
+//   SEAT_BASE    company base: the command post, plus a supply depot and a field garage of the
+//                company's own within BASE_REACH of the town, a militia squad of the town's own,
+//                and loyalty BASE_LOYALTY (kept down to BASE_LOYALTY_KEEP). Units halted at the base
+//                (the town and BASE_REST_REACH round it) recover morale and readiness and draw
+//                supplies BASE_REST_FACTOR as fast.
+// SEAT_NONE while the town is in other hands. update_seat checks every 5 minutes.
+enum SeatStage : uint8_t { SEAT_NONE = 0, SEAT_BILLET, SEAT_CP, SEAT_BASE };
+constexpr int CP_SETUP_MIN = 6 * 60;
+constexpr float CP_DELAY_FACTOR = 0.8f;
+constexpr float CP_RADIO_FACTOR = 1.5f;
+constexpr int BASE_REACH = 6;       // hexes from the town's centre: 3 km
+constexpr int BASE_REST_REACH = 2;  // hexes beyond the town's edge: 1 km
+constexpr float BASE_LOYALTY = 60.0f, BASE_LOYALTY_KEEP = 50.0f;
+constexpr float BASE_REST_FACTOR = 1.5f;
+const char *seat_stage_name(int stage); // "billet", "command post", "company base"
+// What the next stage needs, for the holding panel and the diary.
+struct SeatNeeds {
+    bool held = false;               // the town is the company's
+    bool hq = false, hq_here = false; // an HQ alive; halted in the town
+    int cp_left = 0;                 // minutes of the command post's setting up still to go
+    bool depot = false, garage = false, militia = false, loyalty = false;
+};
+
+// Sphere of influence (the test scenario): a land hex is under the company's direct influence
+// while a unit of its own has been in it or next to it (INFLUENCE_REACH) within
+// INFLUENCE_BEEN_MIN ("held"), or its units have had it in sight within INFLUENCE_SEEN_MIN
+// ("watched": each unit's spotting range and line of sight, so recon sees farthest; taken every
+// INFLUENCE_LOOK_MIN). A hex next to an enemy unit the company can see counts for nobody
+// ("contested"). Every hour the company scores a point for each km2 under its influence.
+// The places the company holds hold ground too, for as long as they are its own: a town,
+// village, farm or depot it owns its footprint and INFLUENCE_LOYALTY_REACH hexes beyond it at
+// full loyalty (in proportion below that: what the locals will report and do for it), a garage
+// or supply depot its engineers built INFLUENCE_BUILT_REACH hexes round it (the party there,
+// trucks coming and going). Windows and reaches are first estimates.
+constexpr int INFLUENCE_BEEN_MIN = 24 * 60;
+constexpr int INFLUENCE_SEEN_MIN = 12 * 60;
+constexpr int INFLUENCE_REACH = 1;   // hexes: its own hex and the six around, about 500 m
+constexpr int INFLUENCE_LOOK_MIN = 15;
+constexpr int INFLUENCE_LOYALTY_REACH = 4; // hexes beyond an owned place's edge at loyalty 100 (2 km)
+constexpr int INFLUENCE_BUILT_REACH = 2;   // hexes round a garage or depot (1 km)
+constexpr double HEX_KM2 = 0.21650635; // a 500 m hex: sqrt(3)/2 x 0.5 km x 0.5 km
+enum InfluenceKind { INF_NONE = 0, INF_HELD, INF_WATCHED, INF_CONTESTED };
+struct InfluenceCount {
+    int held = 0, watched = 0, contested = 0; // land hexes
+    int by_places = 0;                          // of all these, the hexes the company's places hold
+    double km2() const { return (held + watched) * HEX_KM2; }
+};
 constexpr int ENGINEER_MILITIA_SQUADS = 2;
 constexpr int ENGINEER_TRAIN_MIN = 1440;
 constexpr int ENGINEER_BUILD_MIN = 1440;
@@ -427,6 +486,66 @@ constexpr float REPLACEMENT_MORALE = 50.0f;
 constexpr int REINF_MIN_DELAY_MIN = 2 * 1440;
 constexpr int REINF_EXTRA_DELAY_MIN = 1440;
 constexpr float REINFORCEMENT_MORALE = 70.0f;
+
+// Field garages build vehicles (work board MRK-73, user request 2026-12-05). At a field garage of
+// the company's own (built by its engineers, not wrecked) the company orders a new tank platoon
+// (GARAGE_NEW_TANKS x T-55A), a new mech platoon (GARAGE_NEW_MECH x BMP-1 with their squads), or
+// vehicles of a tank or mech platoon's own model to make up its losses. A job is paid in cash
+// when ordered (hull and spares bought on the market) and its crews come from the replacement
+// pool (CompanyStock::replacements: men levied in the towns); a new mech platoon also takes its
+// squads' men. The garage works one vehicle at a time, jobs in the order given (up to
+// GARAGE_MAX_JOBS). A new platoon joins the company at the garage with its last vehicle (fresh
+// crews: GARAGE_NEW_MORALE, readiness GARAGE_NEW_READINESS), fuelled and armed from the company's
+// stores as far as they go. Vehicles to make up losses wait at the garage until the platoon
+// stands there (at_garage) and mix in as reinforcements do; if the platoon is wiped out first
+// the job ends and the vehicles are lost to the books. Cancelling gives back the cash of the
+// vehicles not yet begun and the men not yet handed over. A wrecked garage loses its work.
+// Prices and times are first estimates: late-1980s prices of used vehicles (a T-55 went to Egypt
+// at about $200,000 new; Soviet internal prices put a BMP-1 near a T-55 and a BTR at under
+// half), at DM 1.88 to the dollar, and a field workshop's days to make one fit to fight.
+enum GarageJobKind : uint8_t { GJ_MAKE_UP = 0, GJ_TANK_PLATOON, GJ_MECH_PLATOON, GJ_COUNT };
+constexpr int GARAGE_MAX_JOBS = 4;
+constexpr int GARAGE_NEW_TANKS = 4;  // a new tank platoon: 4x T-55A, as the company's own
+constexpr int GARAGE_NEW_MECH = 3;   // a new mech platoon: 3x BMP-1
+constexpr float GARAGE_NEW_MORALE = 60.0f;
+constexpr float GARAGE_NEW_READINESS = 80.0f;
+struct GarageModel {
+    const char *key;  // whole word in Unit::equipment
+    double dm;        // Deutsche Mark a vehicle
+    int minutes;      // the garage's time for one
+    int crew;         // men a vehicle (squads apart)
+};
+// The model a garage builds for a platoon of this equipment and type (tank: T-55A, mech: BMP-1
+// when the equipment names no model it knows).
+const GarageModel &garage_model(const std::string &equipment, int type);
+struct GarageJob {
+    int garage = -1;      // the holding (HK_GARAGE)
+    uint8_t kind = GJ_MAKE_UP;
+    int unit = -1;        // GJ_MAKE_UP: the platoon
+    int count = 0;        // vehicles
+    int built = 0;        // finished
+    int handed = 0;       // GJ_MAKE_UP: handed over to the platoon
+    int64_t due = -1;     // the vehicle in work is done then (-1: none in work)
+    int64_t ordered = 0;
+    double dm_each = 0;   // paid per vehicle (for refunds)
+    int minutes_each = 0;
+    int crew_each = 0;
+    int squad_men = 0;    // GJ_MECH_PLATOON: the squads' men in all
+    std::string model;
+};
+// What a garage can be asked for now: a new platoon of each kind and making up each short tank or
+// mech platoon, with the cost and why not (empty when it can be ordered).
+struct GarageOption {
+    uint8_t kind = GJ_MAKE_UP;
+    int unit = -1;
+    std::string model;
+    int count = 0;
+    double dm = 0;
+    int men = 0;
+    int hours = 0;
+    std::string why;
+};
+
 struct Reinforcement {
     int unit = -1;       // the unit they are for
     int count = 0;       // vehicles, guns or trucks asked for
@@ -625,6 +744,15 @@ enum EventKind : uint8_t {
     EV_HOLDING, // a holding changes hands, raises militia, is levied
 };
 
+// War diary: the company's own record, written by the HQ (the adjutant) at 06:00 for the day
+// before, and an opening entry when the clock first moves. Plain text; paragraphs are separated
+// by a blank line. Kept with the game.
+struct DiaryEntry {
+    int64_t time = 0;
+    std::string title; // "Saturday 15 April 1989"
+    std::string text;
+};
+
 struct Event {
     int64_t time;
     EventKind kind;
@@ -770,6 +898,11 @@ public:
 
     // Teams. create_group returns the team id or -1; the leader must be one of ids.
     int create_group(const std::vector<int> &ids, int leader);
+    // "Follow in formation" (MRK-51): the unit (or, when it leads a team, its whole team) joins
+    // the team of target_id, or a new team the target leads, and takes a slot beside the target.
+    // Joining is an order: it arrives after the command delay; until then the joiner carries
+    // on. Returns the longest delay, or -1 when not possible.
+    int order_join(int unit_id, int target_id);
     bool disband_group(int gid);
     bool set_group_shape(int gid, int shape, int spacing);
     int order_rejoin(int unit_id);                                            // a detached member takes its place again (command delay)
@@ -960,9 +1093,11 @@ public:
     bool set_training(int hid, bool on);
     // Engineers (see ENGINEER_*). train_engineers: starts a course at an own town ("" or why not).
     // build: the engineer unit starts a garage or depot where it stands ("" or why not).
+    // build_check: why it could not start one there now ("" when it could); build() uses it.
     // at_garage / depot_at: a unit halted at an own garage, or the own depot it stands at (-1).
     std::string train_engineers(int hid);
     std::string build(int unit_id, int kind);
+    std::string build_check(const Unit &u, int kind) const;
     bool at_garage(const Unit &u) const;
     int depot_at(const Unit &u) const;
     // Requisition at an own town with an own unit present: moves goods into the holding's stock
@@ -1001,6 +1136,34 @@ public:
     bool set_start_time(int day, int hour);
     int sandbox_hostile_formation() const; // -1 until a hostile is placed
 
+    // The seat of the company (see SeatStage).
+    uint8_t seat_stage = SEAT_BILLET;
+    int64_t cp_since = -1;               // the HQ halted in the town since (setting up), -1 not
+    SeatNeeds seat_needs() const;
+    bool at_command_post(const Unit &hq) const; // an HQ of the company's, halted at its command post
+    bool in_base(const Unit &u) const;          // halted at the company base
+    void update_seat();
+
+    // War diary (see DiaryEntry): oldest first. diary_note adds a line about something that
+    // happened to the entry being gathered for the next 06:00.
+    std::vector<DiaryEntry> diary;
+    void diary_note(const std::string &line);
+    static std::string date_string_at(int64_t minutes); // "Saturday 15 April 1989"
+
+    // Sphere of influence (see INFLUENCE_*): kept in the test scenario only.
+    bool influence_on() const { return scenario == SC_TEST; }
+    InfluenceCount influence_count() const;  // now
+    int influence_at(int idx) const;         // InfluenceKind of a hex now
+    std::vector<int> influence_contested() const; // sorted hex indices next to an enemy the company sees
+    int influence_place_reach(const Holding &h) const; // hexes from its centre a place of the company's holds; -1 none
+    std::vector<int> influence_places() const;    // sorted land hex indices the company's places hold
+    // Every hex of the record, fresh or not (index -> minute); pruned hourly.
+    const std::unordered_map<int, int64_t> &influence_been() const { return infl_been_; }
+    const std::unordered_map<int, int64_t> &influence_seen() const { return infl_seen_; }
+    double influence_points = 0;  // km2-hours scored so far
+    double influence_km2 = 0;     // at the last hourly count
+    double influence_km2_day = 0; // at the last 06:00 report
+
     double days_of_food() const;
 
     // Civilians (MRK-34).
@@ -1029,6 +1192,14 @@ public:
     std::vector<Reinforcement> reinforcements;
     int vehicles_short(const Unit &u) const;
     int request_reinforcements(int unit_id, std::string *why = nullptr);
+    // Field garages (MRK-73): the work in hand, what each garage can take on, an order ("" or
+    // why not) and a cancellation (the job's index in garage_jobs).
+    std::vector<GarageJob> garage_jobs;
+    std::vector<GarageOption> garage_options(int garage) const;
+    std::string order_garage_job(int garage, int kind, int unit_id);
+    bool cancel_garage_job(int index);
+    // Vehicles already on order for a platoon (reinforcements from the rear and garage work).
+    int vehicles_on_order(int unit_id) const;
     const Reinforcement *reinforcement_for(int unit_id) const;
     static int men_per_squad(const Unit &squads);
     float replace_rate(const Unit &u) const { return replace_rate(u, acting_hq(0) >= 0 && units[acting_hq(0)].type != U_HQ); }
@@ -1051,6 +1222,23 @@ public:
     int player_home = -1; // settlement index
 
 private:
+    // What the diary gathers for its next entry: since when, the tallies at that time, contact
+    // reports since, and what happened (diary_note).
+    struct DiaryDay {
+        int64_t since = 0;
+        int kills = 0, losses = 0, contacts = 0;
+        float home_loyalty = -1;
+        double km2 = 0;
+        std::vector<std::string> notes;
+    } diary_day_;
+    void diary_start_day();
+    void write_diary_opening();
+    void write_diary_day();
+    std::string diary_state_lines() const; // weather, the company, stores, the town (both kinds of entry)
+    std::unordered_map<int, int64_t> infl_been_, infl_seen_; // hex index -> last minute held / watched
+    void influence_mark_been();
+    void influence_mark_seen();
+    void update_influence();                   // every minute; scores on the hour, reports at 06:00
     void attach_map();
     void label_land_regions();
     void rebuild_buckets();
@@ -1085,6 +1273,8 @@ private:
     static float replace_rate(const Unit &u, bool acting);
     void replace_losses(int hq, bool acting); // hourly: the replacement pool fills squads (MRK-10)
     void deliver_reinforcements(int hq);       // hourly: arrived reinforcements go to units at the trains (MRK-07)
+    void update_garages();                     // hourly: garage work, new platoons, vehicles handed over (MRK-73)
+    std::string garage_option_why(int garage, int kind, int unit_id, GarageOption &out) const;
     void update_building();                    // hourly: engineers at work, finished garages and depots
     void wreck(Holding &h);                    // an enemy wrecks a garage or depot
     void update_convoys();               // every tick: the convoy state machine

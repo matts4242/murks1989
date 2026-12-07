@@ -1,6 +1,7 @@
 #include "murks/sim.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <cctype>
 #include <cstdarg>
 #include <chrono>
@@ -41,14 +42,25 @@ const UnitTypeInfo kTypes[U_TYPE_COUNT] = {
     {"Engr Plt", M_WHEELED, 6, 2, 2.0f, 0.3f, false, false, 3, 0.06f, 500, 0.6f, 22, 1, 0},
 };
 
-// Minutes per hex by mobility and terrain (water, open, fields, forest, wetland, urban, mixed).
+// Minutes per hex off the road by mobility and terrain (water, open, fields, forest, wetland,
+// urban, mixed), for a hasty move; careful and assault moves take longer (step_minutes).
 // Mixed (hedgerows and copses) sits between fields and forest: the gaps have to be found.
+// Vehicles (MRK-43, 1989 figures): a hasty move is the fastest of the three tactical moves, about
+// 15 km/h for tracks on open ground (2 min a hex), like the 12-15 km/h of companies moving up in
+// columns (Soviet drill); the earlier 2.5 min (12 km/h) made it no faster than an assault. Every
+// vehicle terrain was scaled by the same 0.8. Feet unchanged.
 const float kTerrainCost[3][T_COUNT] = {
-    {-1, 2.5f, 3.0f, 6.0f, 14.0f, 3.0f, 3.5f},  // tracked
-    {-1, 4.0f, 5.0f, 10.0f, 30.0f, 2.0f, 6.0f}, // wheeled
+    {-1, 2.0f, 2.4f, 4.8f, 11.2f, 2.4f, 2.8f},  // tracked
+    {-1, 3.2f, 4.0f, 8.0f, 24.0f, 1.6f, 4.8f},  // wheeled
     {-1, 7.0f, 8.0f, 10.0f, 16.0f, 7.0f, 8.0f}, // foot
 };
 const float kRoadCost[3] = {1.2f, 0.9f, 6.0f};
+// Careful and assault moves against a hasty one (MRK-43). The mounted assault goes at about
+// 12 km/h, 200 m a minute, so tanks can fire from a brief halt (FM 100-2-1, 1984): 2.5 min a hex
+// of open ground, 1.25 x the hasty 2 min. Careful (traveling overwatch: pausing to look and cover)
+// 1.5 x, 10 km/h; bounding overwatch (doctrine, MRK-39) halts half the team on top of that.
+constexpr float CAREFUL_FACTOR = 1.5f;
+constexpr float ASSAULT_FACTOR = 1.25f;
 const float kRiverPenalty[3] = {25.0f, 60.0f, 20.0f};
 
 // Slope (MRK-04). Factor on a step's minutes by the grade of the step (rise over the 500 m
@@ -76,15 +88,36 @@ float vehicle_climb_factor(int mob, float grade) {
 const char *kMonths[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 const int kMonthDays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
 
+// "28,000": whole numbers with thousands separators, for the war diary.
+static std::string thousands(double v) {
+    long long n = (long long)std::llround(v);
+    std::string s = std::to_string(n < 0 ? -n : n), out;
+    for (int i = (int)s.size() - 1, k = 0; i >= 0; --i, ++k) {
+        if (k && k % 3 == 0) out.insert(out.begin(), ',');
+        out.insert(out.begin(), s[i]);
+    }
+    return n < 0 ? "-" + out : out;
+}
+
 float cover_mod(const Hex &h, bool soft_target) { return terrain_cover_factor(h.terrain, soft_target); }
 
 std::string fmt(const char *f, ...) {
     char buf[512];
-    va_list ap;
+    va_list ap, ap2;
     va_start(ap, f);
-    std::vsnprintf(buf, sizeof(buf), f, ap);
+    va_copy(ap2, ap);
+    const int n = std::vsnprintf(buf, sizeof(buf), f, ap);
     va_end(ap);
-    return buf;
+    std::string out;
+    if (n >= (int)sizeof(buf)) { // longer than the buffer (a long report or diary line): format again in full
+        out.resize((size_t)n + 1);
+        std::vsnprintf(&out[0], out.size(), f, ap2);
+        out.resize((size_t)n);
+    } else {
+        out = buf;
+    }
+    va_end(ap2);
+    return out;
 }
 
 } // namespace
@@ -317,6 +350,7 @@ int World::spawn(int formation, int8_t side, UnitType type, const std::string &n
 void World::setup_scenario(int extra_groups, int kind) {
     units.clear();
     reinforcements.clear();
+    garage_jobs.clear();
     formations.clear();
     groups.clear();
     holdings.clear();
@@ -339,14 +373,22 @@ void World::setup_scenario(int extra_groups, int kind) {
     clock_started_ = false;
     civilians.clear();
     civ_next_id_ = 0;
+    infl_been_.clear();
+    infl_seen_.clear();
+    diary.clear();
+    diary_day_ = DiaryDay{};
+    seat_stage = SEAT_BILLET;
+    cp_since = -1;
+    influence_points = influence_km2 = influence_km2_day = 0;
     active_towns_.clear();
     danger_.clear();
     incidents_.clear();
     town_country_.clear();
     civ_hex_count_.clear();
     civ_rng_.reseed(rng_.state() ^ 0x5EEDC1u); // read, not drawn: the military dice stay as they were
-    scenario = kind == SC_THREE_WAY ? SC_THREE_WAY : SC_CONTRACT;
+    scenario = kind == SC_THREE_WAY ? SC_THREE_WAY : kind == SC_TEST ? SC_TEST : SC_CONTRACT;
     const bool three_way = scenario == SC_THREE_WAY;
+    const bool test = scenario == SC_TEST;
     rng_.reseed(seed * 31ull + 7);
     // The weather's own dice (the random model, outside the real 1989 reports).
     wx_rng_.reseed(seed * 131ull + 0xA11CEull);
@@ -382,6 +424,36 @@ void World::setup_scenario(int extra_groups, int kind) {
     set_weather_station(nearest_weather_station(map, hex_center(home)));
     formations.push_back({"Company Murks", SIDE_PLAYER, player_home, false, 0, {}});
     std::vector<int> taken;
+    if (test) {
+        // The test scenario: a small company and an empty map, with the sandbox tools to add the
+        // rest. The engineers stand off the town's centre hex, so they can build at once.
+        spawn(0, SIDE_PLAYER, U_HQ, "Murks HQ", "UAZ-469, R-145 radio", home, taken);
+        spawn(0, SIDE_PLAYER, U_TANK, "1st Tank", "4x T-55A", {home.col + 3, home.row}, taken);
+        spawn(0, SIDE_PLAYER, U_MECH, "1st Mech", "3x BMP-1", {home.col + 2, home.row - 2}, taken);
+        spawn(0, SIDE_PLAYER, U_ENGINEER, "1st Engineers", "2x GAZ-66, tools, explosives", {home.col - 2, home.row + 1}, taken);
+        for (int i = 0, n = (int)units.size(); i < n; ++i)
+            if (units[i].type == U_MECH) add_dismounts(i);
+        for (auto &u : units)
+            if (u.side == SIDE_PLAYER && u.carrier < 0) stock.personnel += unit_type_info(u.type).crew;
+        formations[0].start_combat = effective_combat_units(0);
+        setup_holdings();
+        sandbox = true; // no victory or defeat: the company is too small for the contract's rule
+        push_event(EV_INFO, -1, false,
+                   fmt("Test scenario: Company Murks at %s with its HQ, a tank platoon, a mech platoon and an "
+                       "engineer platoon. Build a sphere of influence: every hour you score a point for each km\u00b2 "
+                       "your units have been on in the last day or had in sight in the last 12 hours (recon sees "
+                       "farthest), and round the places you hold: towns and villages by their loyalty, depots and "
+                       "garages your engineers build. There is no enemy on the map and no victory or defeat: place "
+                       "hostiles (or anything else) with the sandbox tools.",
+                       S[player_home].name.c_str()));
+        rebuild_buckets();
+        update_zones();
+        // The ground the company stands on and watches at the start (nothing scored yet).
+        influence_mark_been();
+        influence_mark_seen();
+        influence_km2 = influence_km2_day = influence_count().km2();
+        return;
+    }
     spawn(0, SIDE_PLAYER, U_HQ, "Murks HQ", "UAZ-469, R-145 radio", home, taken);
     spawn(0, SIDE_PLAYER, U_TANK, "1st Tank", "4x T-55A", {home.col + 3, home.row}, taken);
     spawn(0, SIDE_PLAYER, U_TANK, "2nd Tank", "4x T-55A", {home.col + 3, home.row + 2}, taken);
@@ -714,6 +786,7 @@ std::string World::levy(int hid, int what) {
                fmt("Requisition in %s: %.0f %s%s. Loyalty falls to %.0f.", h.name.c_str(), got, units_of[what],
                    what == LV_MEN ? " join the company's replacements" : " go into the holding's stores",
                    h.loyalty));
+    diary_note(fmt("We requisitioned %s %s in %s; the people took it badly.", thousands(got).c_str(), units_of[what], h.name.c_str()));
     return "";
 }
 
@@ -737,11 +810,17 @@ void World::capture(Holding &h, int side) {
                    fmt("Company Murks takes %s (%s, pop. %d).%s Loyalty %.0f: taken, not won over.", h.name.c_str(),
                        holding_kind_name(h.kind), h.population,
                        stores.empty() ? "" : (" Stores found:" + stores + ".").c_str(), h.loyalty));
+        diary_note(fmt("We took %s (%s, %s people).", h.name.c_str(), holding_kind_name(h.kind), thousands(h.population).c_str()));
+        if (influence_on())
+            push_event(EV_HOLDING, -1, false,
+                       fmt("%s adds to the sphere of influence: the place itself now, up to %d km beyond it as the "
+                           "people warm to the company.", h.name.c_str(), INFLUENCE_LOYALTY_REACH / 2));
     } else if (was == SIDE_PLAYER) {
         h.known_owner = (int8_t)side;
         push_event(EV_HOLDING, -1, true,
                    fmt("%s has been taken by %s forces.%s", h.name.c_str(), side_word(side),
                        stores.empty() ? "" : (" Lost with it:" + stores + ".").c_str()));
+        diary_note(fmt("%s fell to %s forces.", h.name.c_str(), side_word(side)));
         // Routes through a lost source stop: the stores are no longer ours.
         for (auto &r : routes)
             if (r.active && r.side == SIDE_PLAYER &&
@@ -817,23 +896,36 @@ std::string World::train_engineers(int hid) {
         m.equipment = fmt("%d squads of %d militia, rifles", m.elements_max, MILITIA_SQUAD_MEN);
     }
     h.engineers_ready = time_min + ENGINEER_TRAIN_MIN;
+    diary_note(fmt("%d militia squads of %s began an engineer course.", ENGINEER_MILITIA_SQUADS, h.name.c_str()));
     push_event(EV_HOLDING, -1, false,
                fmt("%s: %d militia squads start an engineer course; the platoon is ready in %d hours if the town is held.",
                    h.name.c_str(), ENGINEER_MILITIA_SQUADS, ENGINEER_TRAIN_MIN / 60));
     return "";
 }
 
-std::string World::build(int unit_id, int kind) {
-    if (unit_id < 0 || unit_id >= (int)units.size()) return "no such unit";
-    Unit &u = units[unit_id];
+std::string World::build_check(const Unit &u, int kind) const {
     if (!u.alive || u.side != SIDE_PLAYER || u.type != U_ENGINEER) return "only engineers build";
     if (!holding_is_built(kind)) return "engineers build a garage or a depot";
     if (u.moving() || u.pending.active) return u.name + " must be halted where it is to build";
     if (u.build_kind) return u.name + " is already building";
     if (map.at(u.pos).terrain == T_WATER) return "nothing can be built on water";
-    if (holding_at(u.pos) >= 0) return "there is already a place here";
+    // Inside a town or village is fine; only the place's own hex (where its pennant stands) is
+    // taken, so the two never share a hex.
+    for (const auto &h : holdings)
+        if (!h.wrecked && h.pos == u.pos)
+            return holding_is_built(h.kind)
+                       ? fmt("%s already stands on this hex; move the engineers one hex (500 m) off it", h.name.c_str())
+                       : fmt("this is the centre of %s; move the engineers one hex (500 m) off it", h.name.c_str());
     for (const auto &o : units)
-        if (o.alive && o.build_kind && o.build_pos == u.pos) return "other engineers are building here";
+        if (o.alive && o.id != u.id && o.build_kind && o.build_pos == u.pos) return "other engineers are building here";
+    return "";
+}
+
+std::string World::build(int unit_id, int kind) {
+    if (unit_id < 0 || unit_id >= (int)units.size()) return "no such unit";
+    Unit &u = units[unit_id];
+    const std::string why = build_check(u, kind);
+    if (!why.empty()) return why;
     u.build_kind = (uint8_t)kind;
     u.build_done = time_min + ENGINEER_BUILD_MIN;
     u.build_pos = u.pos;
@@ -886,6 +978,12 @@ void World::update_building() {
         push_event(EV_HOLDING, u.id, true,
                    fmt("%s has finished a %s %s.", u.name.c_str(), h.kind == HK_GARAGE ? "field garage" : "supply depot",
                        place_name(u.pos).c_str()));
+        diary_note(fmt("%s finished a %s %s.", u.name.c_str(), h.kind == HK_GARAGE ? "field garage" : "supply depot",
+                       place_name(u.pos).c_str()));
+        if (influence_on())
+            push_event(EV_HOLDING, u.id, false,
+                       fmt("The company's influence now reaches %d km round the new %s while it stands.", INFLUENCE_BUILT_REACH / 2,
+                           h.kind == HK_GARAGE ? "garage" : "depot"));
         u.build_kind = 0;
         u.build_done = -1;
     }
@@ -899,6 +997,7 @@ void World::wreck(Holding &h) {
     for (auto &r : routes)
         if (r.active && (r.source == hid || r.dest == hid)) r.active = false;
     push_event(EV_HOLDING, -1, true, fmt("The enemy has wrecked the %s, %s, and what was stored there.", holding_kind_name(h.kind), h.name.c_str()));
+    diary_note(fmt("The enemy wrecked our %s, %s.", holding_kind_name(h.kind), h.name.c_str()));
 }
 
 // Hourly: who holds each place, loyalty, and militia training.
@@ -944,6 +1043,7 @@ void World::update_holdings() {
             if (h.owner != SIDE_PLAYER) {
                 h.engineers_ready = -1;
                 push_event(EV_HOLDING, -1, true, fmt("The engineer course in %s is broken up: the town is lost.", h.name.c_str()));
+                diary_note(fmt("The engineer course in %s broke up when the town fell.", h.name.c_str()));
             } else if (time_min >= h.engineers_ready) {
                 h.engineers_ready = -1;
                 int n = 1;
@@ -961,6 +1061,7 @@ void World::update_holdings() {
                 bucket_insert(units[id]);
                 push_event(EV_HOLDING, id, true,
                            fmt("%s has finished its course in %s: an engineer platoon joins the company.", name.c_str(), h.name.c_str()));
+                diary_note(fmt("%s joined the company from the course in %s.", name.c_str(), h.name.c_str()));
             }
         }
         // What the player knows: ownership is seen when the company is within 10 km (or the place is its own).
@@ -1007,6 +1108,7 @@ void World::update_holdings() {
                     push_event(EV_HOLDING, h.militia_unit, false,
                                fmt("%s: a militia squad of %d is ready (%d of %d).", h.name.c_str(), MILITIA_SQUAD_MEN,
                                    militia_squads(h), cap));
+                    diary_note(fmt("%s raised a militia squad (%d of %d).", h.name.c_str(), militia_squads(h), cap));
                 }
             }
         }
@@ -1387,6 +1489,7 @@ void World::update_convoys() {
 void World::push_event(EventKind k, int unit, bool pause, const std::string &text) {
     events_.push_back({time_min, k, unit, pause, text});
     if (pause) alert_ = true;
+    if (k == EV_CONTACT) ++diary_day_.contacts; // for the war diary
     if (events_.size() > 500) events_.erase(events_.begin(), events_.begin() + 100);
 }
 
@@ -1733,8 +1836,8 @@ float World::step_minutes(int mob, int move_mode, int from_idx, int to_idx, bool
     if (!road && ground_wet > 0.0f) c *= mud_factor(mob, ground_wet); // wet ground
     switch (move_mode) {
         case MV_ROAD: c *= road ? 0.85f : (planning ? 1.8f : 1.0f); break;
-        case MV_DELIBERATE: c *= 1.5f; break;
-        case MV_ASSAULT: c *= 1.15f; break;
+        case MV_DELIBERATE: c *= CAREFUL_FACTOR; break; // 10 km/h for tracks on open ground
+        case MV_ASSAULT: c *= ASSAULT_FACTOR; break;    // 12 km/h for tracks on open ground
         default: break;
     }
     return c;
@@ -2459,17 +2562,21 @@ int World::command_delay(const Unit &u) const {
     float d = u.side == SIDE_PLAYER ? 6.0f : 14.0f;
     const bool member = u.group >= 0 && u.group < (int)groups.size() && groups[u.group].alive &&
                         groups[u.group].leader != u.id;
+    bool cp = u.type == U_HQ && at_command_post(u); // the HQ's own orders, at its command post
     if (u.type != U_HQ || member || hq_above(u) >= 0) { // an HQ put under another HQ is a step down too
         d += member ? 7.0f : 4.0f; // one step down the chain; a team member is one step further
         int hq = hq_above(u);
         if (hq < 0) {
             d += 25.0f; // no HQ: orders improvised
         } else {
+            cp = at_command_post(units[hq]); // the mast up: its net reaches further
+            const float range = radio_range(u) * (cp ? CP_RADIO_FACTOR : 1.0f);
             int dist = hex_distance(u.pos, units[hq].pos);
-            if (dist > radio_range(u)) d += (dist * 0.5f) / 40.0f * 60.0f; // courier at 40 km/h
+            if (dist > range) d += (dist * 0.5f) / 40.0f * 60.0f; // courier at 40 km/h
             else if (dist > command_zone(units[hq])) d *= 1.5f;     // outside the zone of command: relayed
         }
     }
+    if (cp) d *= CP_DELAY_FACTOR; // staff, maps and wire to hand at the command post
     if (u.zone == Z_HOT && (time_min - u.last_fired < 10 || time_min - u.last_hit < 10)) d *= 1.5f;
     d *= 1.0f + (100.0f - u.readiness) / 200.0f;
     // The officer: experience speeds his orders (x1.15 green ... x0.85 veteran); a sergeant
@@ -3309,6 +3416,7 @@ void World::tick() {
     auto t0 = std::chrono::steady_clock::now();
     los_checks_ = 0;
     paths_this_tick_ = 0;
+    if (!clock_started_ && diary.empty() && !formations.empty()) write_diary_opening(); // as the clock first moves
     ++time_min;
     clock_started_ = true;
 
@@ -3332,6 +3440,9 @@ void World::tick() {
     update_standoff();
     if (hostile_ai) update_ai();
     if (time_min % 60 == 0) update_logistics();
+    if (time_min % 5 == 0) update_seat();
+    update_influence();
+    if (time_min % 1440 == 6 * 60) write_diary_day();
     if (time_min % 5 == 0 && !sandbox) check_outcome();
 
     double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
@@ -3396,6 +3507,7 @@ int World::create_group(const std::vector<int> &ids, int leader) {
 }
 
 void World::leave_team(int id) {
+    if (id < 0 || id >= (int)units.size()) return;
     int og = units[id].group;
     if (og < 0 || og >= (int)groups.size() || !groups[og].alive) return;
     Group &o = groups[og];
@@ -3599,6 +3711,82 @@ bool World::oob_move(int id, int ref, bool after) {
         }
     }
     return true;
+}
+
+int World::order_join(int unit_id, int target_id) {
+    auto ok = [&](int id) { return id >= 0 && id < (int)units.size() && units[id].alive && orderable(units[id]); };
+    if (unit_id == target_id || !ok(unit_id) || !ok(target_id)) return -1;
+    const Unit &u0 = units[unit_id], &t0 = units[target_id];
+    if (u0.side != t0.side || u0.formation != t0.formation) return -1;
+    auto team_of = [&](int id) {
+        int g = units[id].group;
+        return (g >= 0 && g < (int)groups.size() && groups[g].alive) ? g : -1;
+    };
+    const int ug = team_of(unit_id), tg0 = team_of(target_id);
+    const bool leads = ug >= 0 && groups[ug].leader == unit_id;
+    if (tg0 >= 0 && tg0 == ug) return leads ? -1 : order_rejoin(unit_id); // already in that team
+
+    // The joiners: the unit, or its whole team when it leads one.
+    std::vector<int> joiners{unit_id};
+    if (leads) joiners.insert(joiners.end(), groups[ug].members.begin(), groups[ug].members.end());
+    for (int id : joiners) leave_team(id);
+
+    // The target's team, or a new one it leads.
+    int tg = team_of(target_id);
+    if (tg < 0) {
+        tg = create_group({target_id}, target_id);
+        if (tg < 0) return -1;
+    }
+    Group &g = groups[tg];
+    // Slots beside the target: free places on rings round it, rear first, at the team's spacing.
+    // Offsets are from the leader (the layout the team keeps; other shapes place by order).
+    double bx = 0, by = 0;
+    for (size_t k = 0; k < g.members.size(); ++k)
+        if (g.members[k] == target_id) bx = g.keep_dx[k], by = g.keep_dy[k];
+    double fx = 0, fy = -1; // the team's heading if it has one, else facing north
+    if (g.has_dest || g.heading != 0) fx = std::cos(g.heading), fy = std::sin(g.heading);
+    const double S = std::max(1, g.spacing) * 500.0;
+    auto taken = [&](double x, double y) {
+        if (std::hypot(x, y) < S * 0.75) return true; // the leader's place
+        for (size_t k = 0; k < g.members.size(); ++k)
+            if (std::hypot(g.keep_dx[k] - x, g.keep_dy[k] - y) < S * 0.75) return true;
+        return false;
+    };
+    int longest = -1;
+    for (int id : joiners) {
+        Unit &u = units[id];
+        double ox = bx, oy = by;
+        bool placed = false;
+        for (int ring = 1; ring <= 4 && !placed; ++ring) {
+            // rear, rear-left, rear-right, left, right, front-left, front-right, front
+            static const double dirs[8][2] = {{-1, 0}, {-0.7, -0.7}, {-0.7, 0.7}, {0, -1}, {0, 1}, {0.7, -0.7}, {0.7, 0.7}, {1, 0}};
+            for (const auto &d : dirs) {
+                // d = (forward, right) in the team's frame
+                const double rx = -fy, ry = fx;
+                const double x = bx + ring * S * (d[0] * fx + d[1] * rx);
+                const double y = by + ring * S * (d[0] * fy + d[1] * ry);
+                if (taken(x, y)) continue;
+                ox = x, oy = y;
+                placed = true;
+                break;
+            }
+        }
+        u.group = tg;
+        u.follow = false; // keeps doing what it was doing until the order arrives
+        u.formation_wait = false;
+        g.members.push_back(id);
+        g.keep_dx.push_back((float)ox);
+        g.keep_dy.push_back((float)oy);
+        const int delay = command_delay(u);
+        u.pending = {true, O_REJOIN, u.pos, time_min, time_min + delay};
+        longest = std::max(longest, delay);
+    }
+    g.has_dest = false;
+    if (units[unit_id].side == SIDE_PLAYER)
+        push_event(EV_ORDER, unit_id, false,
+                   fmt("%s to follow %s (%s); the order arrives in %d min.", units[unit_id].name.c_str(),
+                       units[target_id].name.c_str(), g.name.c_str(), longest));
+    return longest;
 }
 
 bool World::disband_group(int gid) {
@@ -4373,6 +4561,9 @@ void World::update_combat() {
                                    fmt("%s %s destroyed %s by %s fire.", foe.c_str(), tt.name, place_name(t.pos).c_str(),
                                        side_word(u.side)));
                 } else {
+                if (own_hit)
+                    diary_note(t.militia ? fmt("The militia was wiped out %s.", place_name(t.pos).c_str())
+                                         : fmt("%s was destroyed %s.", t.name.c_str(), place_name(t.pos).c_str()));
                 push_event(EV_DESTROYED, t.id, own_hit,
                            !own_hit
                                ? fmt("%s %s destroyed by %s.", foe.c_str(), tt.name, u.name.c_str())
@@ -4401,6 +4592,7 @@ void World::update_morale_and_sop() {
         if (!u.alive) continue;
         bool engaged = time_min - u.last_hit < 15 || time_min - u.last_fired < 15;
         float rest = (u.resting && !u.moving()) ? 2.0f : 1.0f;
+        if (in_base(u)) rest *= BASE_REST_FACTOR; // billets, hot food and a workshop at the company base
         if (!engaged) u.morale = std::min(90.0f, u.morale + 0.03f * rest);
         if (!u.moving() && !engaged) u.readiness = std::min(100.0f, u.readiness + 0.04f * rest);
         // Standing orders: break contact when hurt or shaken. No command delay.
@@ -4596,6 +4788,7 @@ void World::update_logistics() {
     replace_losses(hq, acting);
     deliver_reinforcements(hq);
     update_building();
+    update_garages();
     stock.personnel = 0;
     for (auto &u : units) {
         if (!u.alive || u.side != SIDE_PLAYER) continue;
@@ -4615,7 +4808,8 @@ void World::update_logistics() {
         if (!trains && depot < 0) continue;
         double &diesel = trains ? stock.diesel_l : holdings[depot].diesel_l;
         double &ammo = trains ? stock.ammo_t : holdings[depot].ammo_t;
-        float rate = (u.resting ? 50.0f : 25.0f) * (trains && acting ? ACTING_SUPPLY_RATE : 1.0f);
+        float rate = (u.resting ? 50.0f : 25.0f) * (trains && acting ? ACTING_SUPPLY_RATE : 1.0f) *
+                     (in_base(u) ? BASE_REST_FACTOR : 1.0f);
         float want_fuel = std::min(rate, 100.0f - u.fuel);
         double litres = want_fuel / 100.0 * ti.fuel_litres;
         if (litres > 0 && diesel > 0) {
@@ -4759,7 +4953,7 @@ const Reinforcement *World::reinforcement_for(int unit_id) const {
 int World::vehicles_short(const Unit &u) const {
     if (!u.alive || u.side != SIDE_PLAYER || u.militia || u.type == U_INFANTRY) return 0;
     if (reinforcement_for(u.id)) return 0;
-    return std::max(0, u.elements_max - u.elements);
+    return std::max(0, u.elements_max - u.elements - vehicles_on_order(u.id)); // garage work counts too
 }
 
 int World::request_reinforcements(int unit_id, std::string *why) {
@@ -4784,6 +4978,257 @@ int World::request_reinforcements(int unit_id, std::string *why) {
                fmt("%s: %d %s requested from the rear; they should reach the trains in %d to %d days.", u.name.c_str(), n,
                    n == 1 ? "vehicle" : "vehicles", REINF_MIN_DELAY_MIN / 1440, (REINF_MIN_DELAY_MIN + REINF_EXTRA_DELAY_MIN) / 1440));
     return (int)(r.due - time_min);
+}
+
+// ---- field garages (MRK-73) ----------------------------------------------------------------
+
+static const GarageModel kGarageModels[] = {
+    // key        DM        minutes   crew
+    {"T-55A", 200000.0, 72 * 60, 4}, {"T-55AM", 220000.0, 72 * 60, 4}, {"T-55", 200000.0, 72 * 60, 4},
+    {"T-54", 180000.0, 72 * 60, 4},  {"T-62", 260000.0, 84 * 60, 4},   {"BMP-1", 180000.0, 48 * 60, 3},
+    {"BMP-2", 260000.0, 60 * 60, 3}, {"BTR-60PB", 80000.0, 36 * 60, 3}, {"BTR-70", 90000.0, 36 * 60, 3},
+    {"MT-LB", 70000.0, 36 * 60, 2},
+};
+
+const GarageModel &garage_model(const std::string &e, int type) {
+    auto alnum = [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
+    for (const GarageModel &m : kGarageModels) {
+        const size_t n = std::strlen(m.key);
+        for (size_t at = e.find(m.key); at != std::string::npos; at = e.find(m.key, at + 1))
+            if ((at == 0 || !alnum(e[at - 1])) && (at + n == e.size() || !alnum(e[at + n]))) return m;
+    }
+    return type == U_MECH ? kGarageModels[5] : kGarageModels[0]; // BMP-1, T-55A
+}
+
+static const char *garage_job_name(int kind) {
+    static const char *n[GJ_COUNT] = {"Make up losses", "New tank platoon", "New mech platoon"};
+    return kind >= 0 && kind < GJ_COUNT ? n[kind] : "?";
+}
+
+int World::vehicles_on_order(int unit_id) const {
+    int n = 0;
+    if (const Reinforcement *r = reinforcement_for(unit_id)) n += r->count;
+    for (const auto &j : garage_jobs)
+        if (j.kind == GJ_MAKE_UP && j.unit == unit_id) n += j.count - j.handed;
+    return n;
+}
+
+// Fills `out` with what the order would be and returns why it can't be given ("" when it can).
+std::string World::garage_option_why(int garage, int kind, int unit_id, GarageOption &out) const {
+    out = GarageOption{};
+    out.kind = (uint8_t)kind;
+    out.unit = unit_id;
+    if (kind < 0 || kind >= GJ_COUNT) return "no such work";
+    if (garage < 0 || garage >= (int)holdings.size()) return "no such garage";
+    const Holding &h = holdings[garage];
+    if (h.kind != HK_GARAGE || h.wrecked || h.owner != SIDE_PLAYER) return "only a field garage of the company's own builds vehicles";
+    if (kind == GJ_MAKE_UP) {
+        if (unit_id < 0 || unit_id >= (int)units.size()) return "no such platoon";
+        const Unit &u = units[unit_id];
+        if (!u.alive || u.side != SIDE_PLAYER || u.militia || (u.type != U_TANK && u.type != U_MECH))
+            return "the garage builds tanks and mech vehicles only";
+        const GarageModel &m = garage_model(u.equipment, u.type);
+        out.model = m.key;
+        out.count = std::max(0, u.elements_max - u.elements - vehicles_on_order(unit_id));
+        out.dm = out.count * m.dm;
+        out.men = out.count * m.crew;
+        out.hours = out.count * m.minutes / 60;
+        if (out.count <= 0) return u.elements >= u.elements_max ? "nothing is missing" : "the vehicles missing are already on order";
+    } else {
+        const bool tank = kind == GJ_TANK_PLATOON;
+        const GarageModel &m = tank ? kGarageModels[0] : kGarageModels[5];
+        const CarrierInfo *ci = tank ? nullptr : carrier_info(m.key);
+        out.model = m.key;
+        out.count = tank ? GARAGE_NEW_TANKS : GARAGE_NEW_MECH;
+        out.dm = out.count * m.dm;
+        out.men = out.count * (m.crew + (ci ? ci->men : 0));
+        out.hours = out.count * m.minutes / 60;
+    }
+    int queued = 0;
+    for (const auto &j : garage_jobs)
+        if (j.garage == garage) ++queued;
+    if (queued >= GARAGE_MAX_JOBS) return fmt("the garage has %d jobs in hand already", queued);
+    if (stock.cash < out.dm) return fmt("it costs DM %.0f; the company has DM %.0f", out.dm, stock.cash);
+    if (stock.replacements < out.men)
+        return fmt("it needs %d men from the replacement pool, which has %d: levy men in a town", out.men, stock.replacements);
+    return "";
+}
+
+std::vector<GarageOption> World::garage_options(int garage) const {
+    std::vector<GarageOption> out;
+    GarageOption o;
+    for (int k : {GJ_TANK_PLATOON, GJ_MECH_PLATOON}) {
+        o.why = garage_option_why(garage, k, -1, o);
+        out.push_back(o);
+    }
+    for (const auto &u : units) {
+        if (!u.alive || u.side != SIDE_PLAYER || u.militia || (u.type != U_TANK && u.type != U_MECH)) continue;
+        if (u.elements >= u.elements_max) continue;
+        o.why = garage_option_why(garage, GJ_MAKE_UP, u.id, o);
+        out.push_back(o);
+    }
+    return out;
+}
+
+std::string World::order_garage_job(int garage, int kind, int unit_id) {
+    GarageOption o;
+    const std::string why = garage_option_why(garage, kind, unit_id, o);
+    if (!why.empty()) return why;
+    const GarageModel &m = garage_model(o.model, kind == GJ_MECH_PLATOON ? U_MECH : U_TANK);
+    GarageJob j;
+    j.garage = garage;
+    j.kind = (uint8_t)kind;
+    j.unit = kind == GJ_MAKE_UP ? unit_id : -1;
+    j.count = o.count;
+    j.ordered = time_min;
+    j.dm_each = m.dm;
+    j.minutes_each = m.minutes;
+    j.crew_each = m.crew;
+    j.squad_men = o.men - o.count * m.crew;
+    j.model = o.model;
+    stock.cash -= o.dm;
+    stock.replacements -= o.men;
+    garage_jobs.push_back(j);
+    const Holding &h = holdings[garage];
+    const std::string what = kind == GJ_MAKE_UP ? fmt("%d %s for %s", o.count, o.model.c_str(), units[unit_id].name.c_str())
+                                                : fmt("a %s (%dx %s)", kind == GJ_TANK_PLATOON ? "tank platoon" : "mech platoon", o.count, o.model.c_str());
+    push_event(EV_SUPPLY, j.unit, false,
+               fmt("The %s orders %s: DM %.0f paid, %d men from the replacement pool, about %d days' work.", h.name.c_str(),
+                   what.c_str(), o.dm, o.men, (o.hours + 23) / 24));
+    return "";
+}
+
+bool World::cancel_garage_job(int index) {
+    if (index < 0 || index >= (int)garage_jobs.size()) return false;
+    const GarageJob j = garage_jobs[index];
+    const int begun = j.built + (j.due >= 0 ? 1 : 0);
+    const int unbuilt = std::max(0, j.count - begun);
+    const int men_back = (j.count - j.handed) * j.crew_each + (j.kind == GJ_MECH_PLATOON ? j.squad_men : 0);
+    stock.cash += unbuilt * j.dm_each;
+    stock.replacements += men_back;
+    garage_jobs.erase(garage_jobs.begin() + index);
+    const std::string garage = j.garage >= 0 && j.garage < (int)holdings.size() ? holdings[j.garage].name : std::string("garage");
+    push_event(EV_SUPPLY, j.unit, false,
+               fmt("%s: %s cancelled. DM %.0f and %d men come back%s.", garage.c_str(), garage_job_name(j.kind), unbuilt * j.dm_each,
+                   men_back, begun > 0 ? "; what was begun or built is lost to the books" : ""));
+    return true;
+}
+
+void World::update_garages() {
+    // Work: per garage, the first job still to build gets an hour on its vehicle in work.
+    for (int g = 0; g < (int)holdings.size(); ++g) {
+        const Holding &h = holdings[g];
+        if (h.kind != HK_GARAGE || h.wrecked || h.owner != SIDE_PLAYER) continue;
+        for (auto &j : garage_jobs) {
+            if (j.garage != g || j.built >= j.count) continue;
+            if (j.due < 0) {
+                j.due = time_min + j.minutes_each;
+            } else if (time_min >= j.due) {
+                ++j.built;
+                j.due = j.built < j.count ? time_min + j.minutes_each : -1;
+                if (j.kind == GJ_MAKE_UP && j.unit >= 0 && j.unit < (int)units.size())
+                    push_event(EV_SUPPLY, j.unit, false,
+                               fmt("The %s has a %s ready for %s: it waits there for the platoon (%d of %d).", h.name.c_str(),
+                                   j.model.c_str(), units[j.unit].name.c_str(), j.built, j.count));
+                else if (j.built < j.count)
+                    push_event(EV_SUPPLY, -1, false,
+                               fmt("The %s: %s %d of %d done for the new platoon.", h.name.c_str(), j.model.c_str(), j.built, j.count));
+            }
+            break; // one vehicle at a time
+        }
+    }
+    // Finished work: new platoons join; vehicles go to their platoon when it stands at the garage.
+    for (size_t i = 0; i < garage_jobs.size();) {
+        GarageJob &j = garage_jobs[i];
+        const Holding &h = holdings[j.garage];
+        if (h.wrecked || h.owner != SIDE_PLAYER) { // the work and what was paid for it are lost
+            push_event(EV_SUPPLY, j.unit, true, fmt("The work at the %s is lost with the garage: %s.", h.name.c_str(), garage_job_name(j.kind)));
+            garage_jobs.erase(garage_jobs.begin() + (long)i);
+            continue;
+        }
+        if (j.kind != GJ_MAKE_UP) {
+            if (j.built < j.count) {
+                ++i;
+                continue;
+            }
+            const bool tank = j.kind == GJ_TANK_PLATOON;
+            const UnitType type = tank ? U_TANK : U_MECH;
+            int n = 1;
+            for (const auto &o : units)
+                if (o.side == SIDE_PLAYER && o.type == type && o.carrier < 0) ++n;
+            static const char *ord[] = {"1st", "2nd", "3rd"};
+            const std::string name = fmt("%s %s", n <= 3 ? ord[n - 1] : fmt("%dth", n).c_str(), tank ? "Tank" : "Mech");
+            int f = 0;
+            for (int k = 0; k < (int)formations.size(); ++k)
+                if (formations[k].side == SIDE_PLAYER) { f = k; break; }
+            std::vector<int> taken;
+            for (const auto &o : units)
+                if (o.alive) taken.push_back(map.index(o.pos));
+            const int id = spawn(f, SIDE_PLAYER, type, name, fmt("%dx %s", j.count, j.model.c_str()), h.pos, taken);
+            Unit &u = units[id];
+            u.morale = GARAGE_NEW_MORALE;
+            u.readiness = GARAGE_NEW_READINESS;
+            u.ai_next = time_min;
+            // Fuel and ammunition from the company's stores, as far as they go.
+            const auto &ti = unit_type_info(type);
+            const double want_l = ti.fuel_litres, want_t = ti.ammo_tonnes;
+            const double l = std::min(want_l, std::max(0.0, stock.diesel_l)), t = std::min(want_t, std::max(0.0, stock.ammo_t));
+            stock.diesel_l -= l;
+            stock.ammo_t -= t;
+            u.fuel = want_l > 0 ? (float)(100.0 * l / want_l) : 100.0f;
+            u.ammo = want_t > 0 ? (float)(100.0 * t / want_t) : 100.0f;
+            if (type == U_MECH) {
+                add_dismounts(id);
+                units[units[id].dismounts].morale = GARAGE_NEW_MORALE;
+            }
+            stock.personnel += j.count * j.crew_each + j.squad_men;
+            rebuild_buckets();
+            update_zones();
+            push_event(EV_SUPPLY, id, true,
+                       fmt("%s (%dx %s) is ready at the %s and joins the company%s.", name.c_str(), j.count, j.model.c_str(), h.name.c_str(),
+                           u.fuel < 99.0f || u.ammo < 99.0f ? fmt(", short of fuel or ammunition (%d%% fuel, %d%% ammunition)", (int)u.fuel, (int)u.ammo).c_str() : ""));
+            diary_note(fmt("%s joined the company from the %s.", name.c_str(), h.name.c_str()));
+            garage_jobs.erase(garage_jobs.begin() + (long)i);
+            continue;
+        }
+        Unit &u = units[j.unit];
+        if (!u.alive) {
+            push_event(EV_SUPPLY, -1, false, fmt("The vehicles the %s was building for %s have no platoon to go to.", h.name.c_str(), u.name.c_str()));
+            garage_jobs.erase(garage_jobs.begin() + (long)i);
+            continue;
+        }
+        const int ready = j.built - j.handed;
+        if (ready > 0 && at_garage(u) && hex_distance(u.pos, h.pos) <= GARAGE_REACH) {
+            const int n = std::min(ready, u.elements_max - u.elements);
+            if (n > 0) {
+                const float e = (float)u.elements;
+                u.morale = (u.morale * e + REINFORCEMENT_MORALE * n) / (e + n);
+                const auto &ti = unit_type_info(u.type);
+                const double want_l = ti.fuel_litres * n / u.elements_max, want_t = ti.ammo_tonnes * n / u.elements_max;
+                const double l = std::min(want_l, std::max(0.0, stock.diesel_l)), t = std::min(want_t, std::max(0.0, stock.ammo_t));
+                stock.diesel_l -= l;
+                stock.ammo_t -= t;
+                const float nf = want_l > 0 ? (float)(100.0 * l / want_l) : 100.0f, na = want_t > 0 ? (float)(100.0 * t / want_t) : 100.0f;
+                u.fuel = (u.fuel * e + nf * n) / (e + n);
+                u.ammo = (u.ammo * e + na * n) / (e + n);
+                u.elements += n;
+                u.strength = 100.0f * u.elements / u.elements_max;
+                stock.personnel += n * j.crew_each;
+                push_event(EV_SUPPLY, u.id, true,
+                           fmt("%s takes over %d %s from the %s: %d of %d vehicles.", u.name.c_str(), n, j.model.c_str(), h.name.c_str(),
+                               u.elements, u.elements_max));
+            }
+            j.handed += ready; // a platoon with no room left keeps none of them: they stay spares
+            if (n < ready)
+                push_event(EV_SUPPLY, u.id, false, fmt("%s has no room for %d %s: they stay at the garage, lost to the books.",
+                                                       u.name.c_str(), ready - n, j.model.c_str()));
+        }
+        if (j.handed >= j.count) {
+            garage_jobs.erase(garage_jobs.begin() + (long)i);
+            continue;
+        }
+        ++i;
+    }
 }
 
 void World::deliver_reinforcements(int hq) {
@@ -4811,6 +5256,7 @@ void World::deliver_reinforcements(int hq) {
             push_event(EV_SUPPLY, u.id, false,
                        fmt("%s: %d reinforcement%s arrived at the trains and joined (%d of %d).", u.name.c_str(), n, n == 1 ? "" : "s",
                            u.elements, u.elements_max));
+            diary_note(fmt("%d reinforcement%s joined %s.", n, n == 1 ? "" : "s", u.name.c_str()));
         }
         drop();
     }
@@ -5154,7 +5600,7 @@ bool World::set_start_time(int day, int hour) {
 // ------------------------------------------------------------------------------------
 
 namespace {
-constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'K'}; // v20: officers; v19: units' HQ links (MRK-36); v18: fire plans; v17: no-fire areas, danger close; v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
+constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'O'}; // v24: the web branch merged in (v21 war diary, v22 seat of the company, v23 garage work (MRK-73), the sphere of influence) on top of v20: officers; v19: units' HQ links (MRK-36); v18: fire plans; v17: no-fire areas, danger close; v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
 
 struct SaveWriter {
     std::vector<uint8_t> b;
@@ -5353,6 +5799,15 @@ std::vector<uint8_t> World::save_state() const {
     for (const auto &d : danger_) { w.pod(d.at); w.pod(d.until); }
     w.pod((uint32_t)incidents_.size());
     for (const auto &in : incidents_) { w.pod(in.at); w.pod(in.last_shot); w.pod(in.served); }
+    // v21: the war diary and what it has gathered for the next entry (here, before the scenario
+    // kind, so the fields after it keep their places).
+    w.pod((uint32_t)diary.size());
+    for (const auto &e : diary) { w.pod(e.time); w.str(e.title); w.str(e.text); }
+    w.pod(diary_day_.since); w.pod(diary_day_.kills); w.pod(diary_day_.losses); w.pod(diary_day_.contacts);
+    w.pod(diary_day_.home_loyalty); w.pod(diary_day_.km2);
+    w.pod((uint32_t)diary_day_.notes.size());
+    for (const auto &n : diary_day_.notes) w.str(n);
+    w.pod(seat_stage); w.pod(cp_since); // v22
     w.pod(scenario); // v12 (three-way; v11 on its own branch)
     w.pod((uint32_t)reinforcements.size()); // v13
     for (const auto &q : reinforcements) { w.pod(q.unit); w.pod(q.count); w.pod(q.asked); w.pod(q.due); }
@@ -5371,6 +5826,19 @@ std::vector<uint8_t> World::save_state() const {
         w.pod(fp.id); w.str(fp.name); w.pod(fp.pool); w.pod((uint32_t)fp.targets.size());
         for (const auto &h : fp.targets) w.pod(h);
         w.pod(fp.cycles); w.pod(fp.at); w.pod(fp.fired_at);
+    }
+    // v20: the sphere of influence, in hex order so equal states save to equal bytes.
+    w.pod(influence_points); w.pod(influence_km2); w.pod(influence_km2_day);
+    for (const auto *m : {&infl_been_, &infl_seen_}) {
+        std::vector<std::pair<int, int64_t>> v(m->begin(), m->end());
+        std::sort(v.begin(), v.end());
+        w.pod((uint32_t)v.size());
+        for (const auto &kv : v) { w.pod((int32_t)kv.first); w.pod(kv.second); }
+    }
+    w.pod((uint32_t)garage_jobs.size()); // v23
+    for (const auto &j : garage_jobs) {
+        w.pod(j.garage); w.pod(j.kind); w.pod(j.unit); w.pod(j.count); w.pod(j.built); w.pod(j.handed); w.pod(j.due);
+        w.pod(j.ordered); w.pod(j.dm_each); w.pod(j.minutes_each); w.pod(j.crew_each); w.pod(j.squad_men); w.str(j.model);
     }
     return w.b;
 }
@@ -5447,6 +5915,17 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     for (const auto &c : civs)
         for (int idx : c.path)
             if (idx < 0 || idx >= map.cols() * map.rows()) r.ok = false;
+    std::vector<DiaryEntry> dia(r.count(1u << 16));
+    for (auto &e : dia) { r.pod(e.time); r.str(e.title); r.str(e.text); }
+    DiaryDay dday;
+    r.pod(dday.since); r.pod(dday.kills); r.pod(dday.losses); r.pod(dday.contacts);
+    r.pod(dday.home_loyalty); r.pod(dday.km2);
+    dday.notes.resize(r.count(1000));
+    for (auto &n : dday.notes) r.str(n);
+    uint8_t seat = SEAT_BILLET;
+    int64_t cps = -1;
+    r.pod(seat); r.pod(cps);
+    if (seat > SEAT_BASE) return fail("save is truncated or corrupt");
     uint8_t scn = SC_CONTRACT;
     r.pod(scn);
     uint32_t n_reinf = 0;
@@ -5489,6 +5968,31 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
         for (auto &h : fp.targets) r.pod(h);
         r.pod(fp.cycles); r.pod(fp.at); r.pod(fp.fired_at);
     }
+    double infl_pts = 0, infl_km2 = 0, infl_km2_day = 0;
+    r.pod(infl_pts); r.pod(infl_km2); r.pod(infl_km2_day);
+    std::unordered_map<int, int64_t> infl[2];
+    const int64_t n_hexes = (int64_t)map.cols() * map.rows();
+    for (auto &m : infl) {
+        uint32_t n = 0;
+        r.pod(n);
+        if (!r.ok || n > (uint32_t)n_hexes) return fail("save is truncated or corrupt");
+        m.reserve(n);
+        for (uint32_t k = 0; k < n; ++k) {
+            int32_t idx = -1;
+            int64_t t = 0;
+            r.pod(idx); r.pod(t);
+            if (!r.ok || idx < 0 || idx >= n_hexes) return fail("save is truncated or corrupt");
+            m[idx] = t;
+        }
+    }
+    uint32_t n_gj = 0; // v23
+    r.pod(n_gj);
+    if (!r.ok || n_gj > 1000) return fail("save is truncated or corrupt");
+    std::vector<GarageJob> gjs(n_gj);
+    for (auto &j : gjs) {
+        r.pod(j.garage); r.pod(j.kind); r.pod(j.unit); r.pod(j.count); r.pod(j.built); r.pod(j.handed); r.pod(j.due);
+        r.pod(j.ordered); r.pod(j.dm_each); r.pod(j.minutes_each); r.pod(j.crew_each); r.pod(j.squad_men); r.str(j.model);
+    }
     for (const auto &fp : fps) {
         if (fp.pool < 1 || fp.pool > FS_POOLS) return fail("save is corrupt");
         for (const auto &h : fp.targets)
@@ -5504,6 +6008,11 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     if (scn >= SC_COUNT) return fail("save is corrupt");
     for (const auto &q : reinf)
         if (q.unit < 0 || q.unit >= (int)us.size() || q.count <= 0) return fail("save is corrupt");
+    for (const auto &j : gjs)
+        if (j.garage < 0 || j.garage >= (int)hs.size() || j.kind >= GJ_COUNT || j.count <= 0 || j.count > 16 || j.built < 0 ||
+            j.built > j.count || j.handed < 0 || j.handed > j.built || j.minutes_each <= 0 ||
+            (j.kind == GJ_MAKE_UP ? (j.unit < 0 || j.unit >= (int)us.size()) : j.unit != -1))
+            return fail("save is corrupt");
     for (const auto &f : fs)
         if (f.side < 0 || f.side >= SIDE_COUNT) return fail("save is corrupt");
     for (const auto &h : hs)
@@ -5576,6 +6085,7 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     stats_.civilians = (int)civilians.size();
     scenario = scn;
     reinforcements = std::move(reinf);
+    garage_jobs = std::move(gjs);
     weather = wx;
     ground_wet = wet;
     weather_since = wx_since;
@@ -5590,6 +6100,15 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     fire_plans = std::move(fps);
     off_rng_.set_state(off_rs);
     danger_built_ = -1000; // rebuilt from what each side knows at the next tick
+    diary = std::move(dia);
+    diary_day_ = std::move(dday);
+    seat_stage = seat;
+    cp_since = cps;
+    influence_points = infl_pts;
+    influence_km2 = infl_km2;
+    influence_km2_day = infl_km2_day;
+    infl_been_ = std::move(infl[0]);
+    infl_seen_ = std::move(infl[1]);
     used_diesel_l_ = used_l;
     used_ammo_t_ = used_t;
     formations = std::move(fs);
@@ -5625,6 +6144,454 @@ void World::visible_hexes(int unit_id, std::vector<HexCoord> &out) const {
             if (!map.in_bounds(h) || hex_distance(h, u.pos) > r) continue;
             if (line_of_sight(u.pos, h, 3.0f, 2.5f)) out.push_back(h);
         }
+    }
+}
+
+// ------------------------------------------------------------------------------------
+// The seat of the company (its home town, holdings[0])
+// ------------------------------------------------------------------------------------
+
+const char *seat_stage_name(int stage) {
+    static const char *n[] = {"none", "billet", "command post", "company base"};
+    return stage >= 0 && stage <= SEAT_BASE ? n[stage] : "none";
+}
+
+SeatNeeds World::seat_needs() const {
+    SeatNeeds n;
+    if (holdings.empty()) return n;
+    const Holding &h = holdings[0];
+    n.held = h.owner == SIDE_PLAYER;
+    const int hq = hq_of(SIDE_PLAYER);
+    n.hq = hq >= 0;
+    n.hq_here = n.hq && in_place(h, units[hq].pos) && !units[hq].moving();
+    n.cp_left = seat_stage >= SEAT_CP ? 0
+                : cp_since >= 0      ? (int)std::max<int64_t>(0, CP_SETUP_MIN - (time_min - cp_since))
+                                     : CP_SETUP_MIN;
+    for (const auto &o : holdings) {
+        if (o.wrecked || o.owner != SIDE_PLAYER || hex_distance(o.pos, h.pos) > BASE_REACH) continue;
+        if (o.kind == HK_DEPOT) n.depot = true;
+        if (o.kind == HK_GARAGE) n.garage = true;
+    }
+    n.militia = militia_squads(h) >= 1;
+    n.loyalty = h.loyalty >= (seat_stage == SEAT_BASE ? BASE_LOYALTY_KEEP : BASE_LOYALTY);
+    return n;
+}
+
+bool World::at_command_post(const Unit &hq) const {
+    return seat_stage >= SEAT_CP && !holdings.empty() && hq.alive && hq.side == SIDE_PLAYER && hq.type == U_HQ &&
+           in_place(holdings[0], hq.pos) && !hq.moving();
+}
+
+bool World::in_base(const Unit &u) const {
+    return seat_stage == SEAT_BASE && !holdings.empty() && u.alive && u.side == SIDE_PLAYER && !u.moving() &&
+           hex_distance(u.pos, holdings[0].pos) <= holdings[0].radius + BASE_REST_REACH;
+}
+
+void World::update_seat() {
+    if (holdings.empty() || formations.empty()) return;
+    const Holding &h = holdings[0];
+    const uint8_t was = seat_stage;
+    const SeatNeeds n = seat_needs();
+    if (!n.held) {
+        seat_stage = SEAT_NONE;
+        cp_since = -1;
+    } else {
+        if (seat_stage == SEAT_NONE) seat_stage = SEAT_BILLET; // ours again
+        if (!n.hq) {
+            if (seat_stage >= SEAT_CP) seat_stage = SEAT_BILLET; // the command post went with the HQ
+            cp_since = -1;
+        } else if (seat_stage == SEAT_BILLET) {
+            if (n.hq_here) {
+                if (cp_since < 0) cp_since = time_min;
+                if (time_min - cp_since >= CP_SETUP_MIN) seat_stage = SEAT_CP;
+            } else {
+                cp_since = -1; // moved off: setting up starts again next time
+            }
+        }
+        if (seat_stage >= SEAT_CP) {
+            const bool ready = n.depot && n.garage && n.militia && n.loyalty;
+            if (seat_stage == SEAT_CP && ready) seat_stage = SEAT_BASE;
+            else if (seat_stage == SEAT_BASE && !ready) seat_stage = SEAT_CP;
+        }
+    }
+    if (seat_stage == was) return;
+    const int hq = hq_of(SIDE_PLAYER);
+    const char *town = h.name.c_str();
+    std::string text, note;
+    if (seat_stage == SEAT_NONE) {
+        text = fmt("%s is lost, and with it the company's seat.", town);
+        note = fmt("We lost our seat in %s.", town);
+    } else if (seat_stage == SEAT_BILLET && was == SEAT_NONE) {
+        text = fmt("%s is ours again: the company is back in its billet.", town);
+        note = fmt("We were back in our billet in %s.", town);
+    } else if (seat_stage == SEAT_BILLET) {
+        text = fmt("With the HQ gone, the command post in %s is only a billet again.", town);
+        note = fmt("With the HQ gone, %s went back to being a billet.", town);
+    } else if (seat_stage == SEAT_CP && was == SEAT_BILLET) {
+        text = fmt("%s has set up its command post in %s: masts up, wire laid, the map room open. While it stays, "
+                   "orders through it go faster and its radios reach further.",
+                   hq >= 0 ? units[hq].name.c_str() : "The HQ", town);
+        note = fmt("%s set up its command post in %s.", hq >= 0 ? units[hq].name.c_str() : "The HQ", town);
+    } else if (seat_stage == SEAT_BASE) {
+        text = fmt("%s is now the company's base: a depot and a garage of our own, the town's militia and people who "
+                   "stand with us. Units halted there rest and draw supplies half as fast again.",
+                   town);
+        note = fmt("%s became the company's base.", town);
+    } else { // back to the command post from the base
+        const char *why = !n.depot    ? "the depot is gone"
+                          : !n.garage ? "the garage is gone"
+                          : !n.militia ? "the town's militia is gone"
+                                       : "the town has turned against us";
+        text = fmt("%s is no longer a company base: %s.", town, why);
+        note = fmt("%s stopped being a company base: %s.", town, why);
+    }
+    push_event(EV_HOLDING, seat_stage == SEAT_CP && was == SEAT_BILLET ? hq : -1, seat_stage < was, text);
+    diary_note(note);
+}
+
+// ------------------------------------------------------------------------------------
+// War diary
+// ------------------------------------------------------------------------------------
+
+
+std::string World::date_string_at(int64_t minutes) {
+    // Day 0 is Friday 14 April 1989.
+    static const char *wd[7] = {"Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday"};
+    static const char *mon[12] = {"January", "February", "March", "April", "May", "June",
+                                  "July", "August", "September", "October", "November", "December"};
+    const int64_t d0 = std::max<int64_t>(0, minutes) / 1440;
+    int64_t day = 13 + d0;
+    int month = 3;
+    while (day >= kMonthDays[month % 12]) {
+        day -= kMonthDays[month % 12];
+        month++;
+    }
+    return fmt("%s %d %s %d", wd[d0 % 7], (int)day + 1, mon[month % 12], 1989 + month / 12);
+}
+
+void World::diary_note(const std::string &line) {
+    if (diary_day_.notes.size() < 40) diary_day_.notes.push_back(line);
+}
+
+void World::diary_start_day() {
+    diary_day_.since = time_min;
+    diary_day_.kills = stats_.kills;
+    diary_day_.losses = stats_.losses;
+    diary_day_.contacts = 0;
+    diary_day_.home_loyalty = !holdings.empty() && holdings[0].owner == SIDE_PLAYER ? holdings[0].loyalty : -1.0f;
+    diary_day_.km2 = influence_on() ? influence_count().km2() : 0.0;
+    diary_day_.notes.clear();
+}
+
+static const char *town_mood(float loyalty) {
+    return loyalty < 25 ? "sullen" : loyalty < 50 ? "wary" : loyalty < 75 ? "cooperative" : "loyal";
+}
+
+// Where the HQ is and the weather; the company and its stores; the home town and the places held.
+std::string World::diary_state_lines() const {
+    std::string s;
+    const int hq = hq_of(SIDE_PLAYER);
+    if (hq >= 0) {
+        s += "The HQ is " + place_name(units[hq].pos) + ". ";
+    } else {
+        const int a = formations.empty() ? -1 : acting_hq(0);
+        s += a >= 0 ? fmt("The HQ is gone; %s runs the trains. ", units[a].name.c_str())
+                    : std::string("The HQ is gone and nobody runs the trains. ");
+    }
+    std::string w = weather_name(weather);
+    if (!w.empty()) w[0] = (char)std::toupper((unsigned char)w[0]);
+    s += w;
+    if (temperature_c > -90.0f) s += fmt(", %.0f °C", temperature_c);
+    s += fmt(", visibility %.0f km; the ground is %s.", visibility_m / 1000.0f,
+             ground_wet > 0.6f ? "sodden" : ground_wet > 0.25f ? "soft" : "dry");
+    s += "\n\n";
+    // The company.
+    int fit = 0, start = 0, have = 0, n = 0;
+    float morale = 0;
+    if (!formations.empty()) {
+        fit = effective_combat_units(0);
+        start = formations[0].start_combat;
+        // The fighting platoons on the books (as effective_combat_units, whatever their strength).
+        for (int id : formations[0].members) {
+            const Unit &u = units[id];
+            if (u.carrier >= 0 && units[u.carrier].alive) continue;
+            if (u.alive && !u.militia && u.type != U_HQ && u.type != U_ARTILLERY && u.type != U_TRUCK) ++have;
+        }
+    }
+    for (const auto &u : units) {
+        if (!u.alive || u.side != SIDE_PLAYER || u.carrier >= 0 || u.militia || u.type == U_TRUCK) continue;
+        morale += u.morale;
+        ++n;
+    }
+    morale = n ? morale / n : 0;
+    s += fmt("The company: %d of its %d fighting platoon%s fit to fight%s, %d men, morale %s.", fit, have, have == 1 ? "" : "s",
+             have != start ? fmt(" (%d at the start)", start).c_str() : "", stock.personnel,
+             morale < 40 ? "shaken" : morale < 60 ? "tired" : morale < 80 ? "steady" : "high");
+    const double dof = days_of_food();
+    s += fmt(" Stores: %s L of diesel, %.0f t of ammunition, %s kg of food%s; %s DM in cash.", thousands(stock.diesel_l).c_str(),
+             stock.ammo_t, thousands(stock.food_kg).c_str(), dof < 99 ? fmt(" (%.0f days)", dof).c_str() : "",
+             thousands(stock.cash).c_str());
+    s += "\n\n";
+    // The home town and the places held.
+    if (!holdings.empty()) {
+        const Holding &h = holdings[0];
+        if (h.owner == SIDE_PLAYER) {
+            s += fmt("%s, %s: the people are %s (loyalty %.0f", h.name.c_str(),
+                     seat_stage == SEAT_BASE ? "the company's base" : seat_stage == SEAT_CP ? "our command post" : "our billet",
+                     town_mood(h.loyalty), h.loyalty);
+            if (diary_day_.home_loyalty >= 0 && !diary.empty()) {
+                const float d = h.loyalty - diary_day_.home_loyalty;
+                s += std::fabs(d) < 0.5f ? ", as yesterday" : fmt(", %+.0f since yesterday", d);
+            }
+            s += ").";
+            // What the adjutant still wants for the next stage.
+            const SeatNeeds sn = seat_needs();
+            if (seat_stage == SEAT_BILLET && sn.hq)
+                s += sn.hq_here ? fmt(" The HQ is setting up its command post here: %d hours to go.", (sn.cp_left + 59) / 60)
+                                : std::string(" The HQ has yet to set up its command post here.");
+            if (seat_stage == SEAT_CP) {
+                std::vector<std::string> lack;
+                if (!sn.depot) lack.push_back("a supply depot");
+                if (!sn.garage) lack.push_back("a field garage");
+                if (!sn.militia) lack.push_back("a militia squad");
+                if (!sn.loyalty) lack.push_back(fmt("people who stand with us (loyalty %.0f)", BASE_LOYALTY));
+                if (!lack.empty()) {
+                    std::string l = lack[0];
+                    for (size_t i = 1; i < lack.size(); ++i) l += (i + 1 == lack.size() ? " and " : ", ") + lack[i];
+                    s += " For a company base we still lack " + l + ".";
+                }
+            }
+        } else {
+            s += fmt("%s is no longer ours.", h.name.c_str());
+        }
+        int places = 0, depots = 0, garages = 0;
+        for (size_t i = 1; i < holdings.size(); ++i) {
+            const Holding &o = holdings[i];
+            if (o.wrecked || o.owner != SIDE_PLAYER) continue;
+            if (o.kind == HK_DEPOT) ++depots;
+            else if (o.kind == HK_GARAGE) ++garages;
+            else ++places;
+        }
+        std::vector<std::string> parts;
+        auto count_of = [](int n, const char *one, const char *many) {
+            return n == 1 ? std::string(one) : fmt("%d %s", n, many);
+        };
+        if (places) parts.push_back(count_of(places, "one other place", "other places"));
+        if (depots) parts.push_back(count_of(depots, "a supply depot", "supply depots"));
+        if (garages) parts.push_back(count_of(garages, "a field garage", "field garages"));
+        if (!parts.empty()) {
+            std::string what = parts[0];
+            for (size_t i = 1; i < parts.size(); ++i) what += (i + 1 == parts.size() ? " and " : ", ") + parts[i];
+            s += " We hold " + what + ".";
+        }
+    }
+    return s;
+}
+
+void World::write_diary_opening() {
+    DiaryEntry e;
+    e.time = time_min;
+    e.title = date_string_at(time_min);
+    const std::string home = player_home >= 0 && player_home < (int)map.settlements.size() ? map.settlements[player_home].name : "town";
+    std::string s = fmt("Company Murks takes up its billet in %s. ", home.c_str());
+    const std::vector<int> hunters = hunter_formations();
+    if (scenario == SC_TEST)
+        s += "Our orders are to make the district ours: the town, the country round it and the roads in and out. "
+             "Where we go, watch and build, we have a say.";
+    else if (scenario == SC_THREE_WAY && hunters.size() > 1)
+        s += fmt("Our contract: outlast the %s, coming from the east, and %s; they are at war with each other as much as "
+                 "with us.", formations[hunters[0]].name.c_str(), formations[hunters[1]].name.c_str());
+    else if (!hunters.empty())
+        s += fmt("Our contract: break the %s, which is moving on the town from the east.", formations[hunters[0]].name.c_str());
+    s += "\n\nOn strength: ";
+    bool first = true;
+    for (const auto &u : units) {
+        if (!u.alive || u.side != SIDE_PLAYER || u.carrier >= 0 || u.militia) continue;
+        s += (first ? "" : ", ") + u.name + " (" + u.equipment + ")";
+        first = false;
+    }
+    s += ".\n\n" + diary_state_lines();
+    e.text = s;
+    diary.push_back(e);
+    push_event(EV_INFO, -1, false, fmt("War diary opened, %s.", e.title.c_str()));
+    diary_start_day();
+}
+
+void World::write_diary_day() {
+    if (diary.empty()) return; // nothing opened yet (a world set up and never run)
+    DiaryEntry e;
+    e.time = time_min;
+    e.title = date_string_at(time_min);
+    const int k = stats_.kills - diary_day_.kills, l = stats_.losses - diary_day_.losses, c = diary_day_.contacts;
+    const int dn = (int)(time_min / 1440);
+    static const char *quiet[3] = {"A quiet day: no contact with the enemy.", "No contact with the enemy all day.",
+                                   "Nothing was seen of the enemy."};
+    static const char *idle[3] = {"The men rested and saw to the vehicles.", "The day went on maintenance and drill.",
+                                  "The men cleaned their weapons and caught up on sleep."};
+    std::string s, summary;
+    if (k == 0 && l == 0 && c == 0) {
+        s = quiet[dn % 3];
+        summary = "a quiet day.";
+    } else {
+        s = fmt("%d contact report%s. ", c, c == 1 ? "" : "s");
+        s += k || l ? fmt("We destroyed %d enemy unit%s and lost %d of our own.", k, k == 1 ? "" : "s", l)
+                    : std::string("No losses on either side.");
+        summary = fmt("%d contact%s, %d enemy destroyed, %d of ours lost.", c, c == 1 ? "" : "s", k, l);
+    }
+    for (const auto &n : diary_day_.notes) s += " " + n;
+    if (diary_day_.notes.empty() && k == 0 && l == 0 && c == 0) s += std::string(" ") + idle[dn % 3];
+    s += "\n\n" + diary_state_lines();
+    if (influence_on())
+        s += fmt("\n\nSphere of influence: %.0f km² (%s); %s points so far.", influence_km2,
+                 std::fabs(influence_km2 - diary_day_.km2) < 0.5 ? "as yesterday"
+                                                                 : fmt("%+.0f since yesterday", influence_km2 - diary_day_.km2).c_str(),
+                 thousands(influence_points).c_str());
+    e.text = s;
+    diary.push_back(e);
+    push_event(EV_INFO, -1, false, fmt("War diary, %s: %s", e.title.c_str(), summary.c_str()));
+    diary_start_day();
+}
+
+// ------------------------------------------------------------------------------------
+// Sphere of influence (the test scenario)
+// ------------------------------------------------------------------------------------
+
+static bool influences(const Unit &u) { return u.alive && u.side == SIDE_PLAYER && !u.embarked && !u.removed; }
+
+// Every minute: each unit of the company holds its hex and the six around it.
+void World::influence_mark_been() {
+    for (const auto &u : units) {
+        if (!influences(u)) continue;
+        for (int dr = -INFLUENCE_REACH; dr <= INFLUENCE_REACH; ++dr)
+            for (int dc = -INFLUENCE_REACH - 1; dc <= INFLUENCE_REACH + 1; ++dc) {
+                const HexCoord h{u.pos.col + dc, u.pos.row + dr};
+                if (!map.in_bounds(h) || hex_distance(h, u.pos) > INFLUENCE_REACH || map.at(h).terrain == T_WATER) continue;
+                infl_been_[map.index(h)] = time_min;
+            }
+    }
+}
+
+// Every INFLUENCE_LOOK_MIN: what the company's units have in sight, by the spotting model.
+void World::influence_mark_seen() {
+    std::vector<HexCoord> seen;
+    for (const auto &u : units) {
+        if (!influences(u)) continue;
+        visible_hexes(u.id, seen);
+        for (const HexCoord &h : seen)
+            if (map.at(h).terrain != T_WATER) infl_seen_[map.index(h)] = time_min;
+    }
+}
+
+std::vector<int> World::influence_contested() const {
+    std::vector<int> out;
+    for (const auto &e : units) {
+        if (!e.alive || e.side == SIDE_PLAYER || e.embarked || !seen_by(e, SIDE_PLAYER)) continue;
+        for (int dr = -1; dr <= 1; ++dr)
+            for (int dc = -2; dc <= 2; ++dc) {
+                const HexCoord h{e.pos.col + dc, e.pos.row + dr};
+                if (map.in_bounds(h) && hex_distance(h, e.pos) <= 1) out.push_back(map.index(h));
+            }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+int World::influence_place_reach(const Holding &h) const {
+    if (h.wrecked || h.owner != SIDE_PLAYER) return -1;
+    if (holding_is_built(h.kind)) return INFLUENCE_BUILT_REACH;
+    const float l = std::max(0.0f, std::min(100.0f, h.loyalty));
+    // The seat reaches a hex further as a command post, two as a company base.
+    const int seat = !holdings.empty() && &h == &holdings[0] && seat_stage >= SEAT_CP ? seat_stage - SEAT_BILLET : 0;
+    return h.radius + (int)std::lround(INFLUENCE_LOYALTY_REACH * l / 100.0f) + seat;
+}
+
+std::vector<int> World::influence_places() const {
+    std::vector<int> out;
+    if (!influence_on()) return out;
+    for (const auto &h : holdings) {
+        const int r = influence_place_reach(h);
+        if (r < 0) continue;
+        for (int dr = -r; dr <= r; ++dr)
+            for (int dc = -r - 1; dc <= r + 1; ++dc) {
+                const HexCoord x{h.pos.col + dc, h.pos.row + dr};
+                if (!map.in_bounds(x) || hex_distance(x, h.pos) > r || map.at(x).terrain == T_WATER) continue;
+                out.push_back(map.index(x));
+            }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+int World::influence_at(int idx) const {
+    if (!influence_on()) return INF_NONE;
+    auto b = infl_been_.find(idx);
+    const std::vector<int> pl = influence_places();
+    const bool held = (b != infl_been_.end() && time_min - b->second < INFLUENCE_BEEN_MIN) ||
+                      std::binary_search(pl.begin(), pl.end(), idx);
+    auto s = infl_seen_.find(idx);
+    const bool watched = s != infl_seen_.end() && time_min - s->second < INFLUENCE_SEEN_MIN;
+    if (!held && !watched) return INF_NONE;
+    const std::vector<int> c = influence_contested();
+    if (std::binary_search(c.begin(), c.end(), idx)) return INF_CONTESTED;
+    return held ? INF_HELD : INF_WATCHED;
+}
+
+InfluenceCount World::influence_count() const {
+    InfluenceCount n;
+    if (!influence_on()) return n;
+    const std::vector<int> c = influence_contested();
+    auto contested = [&](int idx) { return std::binary_search(c.begin(), c.end(), idx); };
+    const std::vector<int> pl = influence_places();
+    auto by_place = [&](int idx) { return std::binary_search(pl.begin(), pl.end(), idx); };
+    auto been = [&](int idx) {
+        auto b = infl_been_.find(idx);
+        return b != infl_been_.end() && time_min - b->second < INFLUENCE_BEEN_MIN;
+    };
+    for (int idx : pl) { // held by the company's places
+        if (contested(idx)) ++n.contested;
+        else ++n.held;
+        ++n.by_places;
+    }
+    for (const auto &kv : infl_been_) {
+        if (time_min - kv.second >= INFLUENCE_BEEN_MIN || by_place(kv.first)) continue;
+        if (contested(kv.first)) ++n.contested;
+        else ++n.held;
+    }
+    for (const auto &kv : infl_seen_) {
+        if (time_min - kv.second >= INFLUENCE_SEEN_MIN) continue;
+        if (been(kv.first) || by_place(kv.first)) continue; // held already
+        if (contested(kv.first)) ++n.contested;
+        else ++n.watched;
+    }
+    return n;
+}
+
+void World::update_influence() {
+    if (!influence_on()) return;
+    influence_mark_been();
+    if (time_min % INFLUENCE_LOOK_MIN == 0) influence_mark_seen();
+    if (time_min % 60 != 0) return;
+    // On the hour: drop what has gone stale, count, score.
+    for (auto it = infl_been_.begin(); it != infl_been_.end();)
+        it = time_min - it->second >= INFLUENCE_BEEN_MIN ? infl_been_.erase(it) : std::next(it);
+    for (auto it = infl_seen_.begin(); it != infl_seen_.end();)
+        it = time_min - it->second >= INFLUENCE_SEEN_MIN ? infl_seen_.erase(it) : std::next(it);
+    const InfluenceCount n = influence_count();
+    influence_km2 = n.km2();
+    influence_points += influence_km2;
+    if (time_min % 1440 == 6 * 60) {
+        const double change = influence_km2 - influence_km2_day;
+        int places = 0;
+        for (const auto &h : holdings) places += influence_place_reach(h) >= 0;
+        push_event(EV_INFO, -1, false,
+                   fmt("Sphere of influence at 06:00: %.0f km\u00b2 (%.0f held, %.0f of it by %d place%s; %.0f watched%s), "
+                       "%s%.0f km\u00b2 since yesterday; %.0f points so far.",
+                       influence_km2, n.held * HEX_KM2, n.by_places * HEX_KM2, places, places == 1 ? "" : "s",
+                       n.watched * HEX_KM2, n.contested ? fmt(", %.0f contested", n.contested * HEX_KM2).c_str() : "",
+                       change >= 0 ? "+" : "", change, influence_points));
+        influence_km2_day = influence_km2;
     }
 }
 

@@ -1,0 +1,30 @@
+{
+  "name": "murks1989-web",
+  "private": true,
+  "type": "module",
+  "description": "Murks 1989 on the web: the C++ simulation as WebAssembly on a Node server, drawn in the browser (work board MRK-46).",
+  "scripts": {
+    "wasm": "bash ../core/wasm/build.sh",
+    "build": "vite build --config client/vite.config.ts",
+    "build:alpha": "vite build --config client/vite.config.ts --mode alpha",
+    "build:site": "vite build --config client/vite.config.ts --mode site",
+    "start": "tsx server/src/main.ts",
+    "dev": "vite --config client/vite.config.ts",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "tsx test/two_players.test.ts",
+    "shots": "tsx test/screenshots.ts",
+    "alpha": "npx --yes serve -l 8090 client/dist-alpha",
+    "test:alpha": "tsx test/alpha.ts"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.13",
+    "puppeteer-core": "^23.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  }
+}

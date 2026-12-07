@@ -1,0 +1,169 @@
+# Murks 1989 on the web (work board MRK-46, MRK-50)
+
+The same C++ simulation as the Godot game, compiled to WebAssembly, played in a browser two ways:
+
+- **Multiplayer trial (MRK-46):** the simulation runs on a Node server; browsers draw what
+  their side knows and send orders. Two players, one map, real time.
+- **Single-player alpha (MRK-50):** the simulation runs in the page itself and the computer
+  plays the opposing force. A folder of static files, no server: it works from any web host.
+
+## Single-player alpha
+
+```
+cd web
+npm install
+npm run build:alpha       # client/dist-alpha: index.html, assets/, murks.wasm, poland_1989.map.json
+npm run alpha             # any static file server will do; this one serves http://localhost:8090
+```
+
+Copy `client/dist-alpha` to any web host (a claude.ai artifact, GitHub Pages, any web server)
+and open `index.html`. The page loads `poland_1989.murkz`, or if the host doesn't have it,
+`poland_1989.map.json` (the same map in base64), because some static hosts such as claude.ai
+artifacts only serve known file types.
+
+`npm run build:site` makes `client/dist-site`, the copy for **murks.spiralnet.io**: the same
+alpha plus spiralnet.io's head (canonical address, share preview `img/murks-card.jpg`, the
+site's cookieless Matomo, from `client/site-head.html`) and a link back to the wargaming page.
+It goes in the `murks/` folder of the spiraloutweb repository; that repository's README says how.
+The site build is also an installable app: a web manifest, icons (`client/public/`), and a
+service worker (`sw.js`, written at build time) that keeps every file, so it starts fast and
+plays offline. The simulation and the map are fetched as `murks.wasm?v=…` and
+`poland_1989.murkz?v=…` (a hash of both) so an installed copy never mixes old and new.
+
+The contract: break the 7th Guards Remnant before the company stops being combat effective;
+Play again (or Menu, Restart) starts over.
+
+`npm run test:alpha` plays it in headless Chrome from static files: the title, a mouse order
+through the command delay, the clock, a contract to its end, then a phone in portrait (select,
+tap the map, Careful, Send, follow in formation, the unit sheet, play) and in landscape.
+`npx tsx test/offline.ts` checks the site build installs and plays offline.
+
+## Phones and tablets (MRK-51)
+
+Touch screens (and windows under 600 px) get the mobile layout; desktops keep the panels
+below. Portrait puts the controls along the bottom, landscape down the sides.
+
+| On a phone | Does |
+|---|---|
+| Tap a unit | select it; a platoon in a team brings its whole team (the team's colour is the tab on its counters). Tap it again for the platoon alone |
+| Tap the map | a destination: pick Move, Careful, Assault or Road march, see when the order arrives, then **Send** (or Cancel; tap elsewhere to move it) |
+| Tap another of your units | offer to **follow it in formation**: the selection joins its team (or a new team it leads) and keeps a place beside it once the order arrives |
+| Tap an enemy | with a unit selected, a destination there; otherwise what is known about it |
+| Drag, pinch, double-tap | pan, zoom, zoom in |
+| Strip | play/pause, the clock, the weather, contact, the speed (1, 5, 30, 120 game min a second) |
+| Card | the selection; Hold, **Orders** (every order and the standing orders), **Details** |
+| Dock | Units (the company by team), Reports (with a count of new ones), Centre, Menu (objective, save, how to play, install, back to the title) |
+
+Reports that matter (contact, losses, an order sent) also show as toasts; tap one to jump to
+the unit.
+
+### Every order, the details, saves (MRK-52, MRK-53)
+
+The card's **Orders** button opens every order the Godot menu has: Hold, Fall back, Regroup on
+the HQ, Rest & resupply, Dismount / Mount up, Rejoin team, Request reinforcements, and for
+engineers, build a field garage or supply depot where they stand (or why they can't). Below
+them, the standing orders: fire (at will / return fire / hold fire), break contact, stand-off
+and fire support pool, with a change on its way shown until it arrives. With a team selected
+an order goes to every platoon in it. **Details** shows what the commander knows: elements and
+crew, strength, morale, readiness, fuel and ammo, time to engage, ranges, HQ and command zone,
+team, squads and carriers, replacements and reinforcements, the engineers' work. On a desktop
+the same orders and details sit in the unit panel.
+
+The game saves itself in the browser (IndexedDB) every 15 game minutes while the clock runs
+and whenever the page is put away; the title then offers **Continue**. **New game** picks the
+scenario: the contract, or the sphere of influence (an HQ, a tank, a mech and engineers, no
+enemy, a score for the land under your influence each hour, shown in the strip). Menu has
+the objective, Save now and Back to the title. A finished contract is not kept.
+
+```
+web/
+  shared/      code used by both: the simulation wrapper (murks.ts), the game room with its
+               real-time clock (room.ts, on the server or in the page), hex maths, the protocol
+  server/      the game server (Node + TypeScript) and murks.wasm, the compiled simulation
+  client/      the browser client (TypeScript, Vite, canvas): app.ts the shared state and orders,
+               desktop.ts and mobile.ts the two layouts, local.ts runs the alpha in the page
+  test/        two-player server test, alpha play-through, headless Chrome screenshots, speed
+```
+
+## Multiplayer trial
+
+Needs Node 20 or later.
+
+```
+cd web
+npm install
+npm run build        # the browser client, into client/dist
+npm start            # the server: http://localhost:8089
+```
+
+Open http://localhost:8089 in two browsers (or two tabs), give a name and pick a seat:
+**Company Murks** or **Opposing force** (the 7th Guards Remnant and the bands hunting the
+company). An empty seat is played by the computer. The game starts paused; either player can
+start it or change the speed.
+
+| Control | Does |
+|---|---|
+| Left-click a unit | select it (also from the list on the left) |
+| Left-drag, arrows, WASD | pan |
+| Wheel, + / - | zoom |
+| Right-click | move the selected unit there; a team leader takes its team |
+| Right-click another of your units | the selected unit follows it in formation (joins its team) |
+| Shift / Ctrl / Alt + right-click | careful / assault / road march |
+| H | hold |
+| Space, 1-4 | pause / resume, speed 1, 5, 30 or 120 game minutes a second |
+| C | centre on the selected unit |
+
+Orders go through the command delay, exactly as in the Godot game: the counter gets an
+orange mark and a dashed line to where it will go, with the minutes until the order arrives.
+While the company is in contact the clock runs no faster than 5 minutes a second.
+
+Server settings (environment variables): `PORT` (8089), `MAP` (a `.murkz`, default
+`../game/data/poland_1989.murkz`), `SCENARIO` (`contract`, `test` or `three-way`), `HOSTILES`
+(extra hostile bands in the contract, default 24).
+
+## How it fits together
+
+- **The server is the only one running the game.** Each browser gets its own side's units and
+  only the enemy units its side can see now (or saw within the hour, shown as a "?" at the last
+  known position). Enemy strength and orders never leave the server, so there is nothing for a
+  map hack to find, and the two machines do not need to compute identical results.
+- **The simulation is `core/`, unchanged.** `core/wasm/murks_api.cpp` is a small C interface
+  over `World` (load the map, set up, tick, orders, the view for one side as JSON, events,
+  save/load). `core/wasm/build.sh` compiles it with wasi-sdk into `web/server/murks.wasm`
+  (680 KB). The same module reads the map in the browser, and can later run single-player
+  there with no server.
+- **Speed:** on the real map one game minute takes about 0.4-0.6 ms of simulation, so even
+  120 minutes a second uses well under a tenth of one processor core.
+- **Real time:** the server keeps the clock (Godot's speed steps); if the simulation ever
+  can't keep up it drops the time it owes instead of falling further behind.
+
+## Rebuild the simulation
+
+After changing anything in `core/`:
+
+```
+WASI_SDK=/path/to/wasi-sdk-25.0-x86_64-linux core/wasm/build.sh
+```
+
+wasi-sdk: https://github.com/WebAssembly/wasi-sdk/releases (version 25 or later).
+
+## Tests
+
+```
+npm run typecheck
+npm test                                   # two players: seats, fog of war, orders, clock
+npm start & CHROME=/usr/bin/google-chrome npm run shots   # screenshots into test/shots/ (one player on a phone)
+npm run build:alpha && npm run test:alpha  # the alpha: desktop, phone portrait and landscape
+npm run build:site && npx tsx test/offline.ts   # installable app: manifest, service worker, offline
+npx tsx test/bench.ts                      # simulation speed on the real map
+```
+
+## Not in the trial yet
+
+- The rest of the Godot interface: order menu, teams, order of battle panel, war diary,
+  seat of the company, influence, planning map (MRK-48).
+- Every side human in the simulation itself: per-side reports, scores and contact (MRK-47).
+  Today the opposing-force player gets no reports, and only the company's contact slows the clock.
+- Rooms, reconnecting to your seat, saves on the server, hosting (MRK-49).
+- Views are sent whole, four times a second: about 4 KB for the company, 60 KB for the
+  opposing force's 200 units. Sending only changes comes with MRK-49.

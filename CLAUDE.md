@@ -5,9 +5,9 @@
   compiled to WebAssembly by `core/wasm/build.sh` (wasi-sdk 25). The Godot client (`game/`,
   `extension/`, `SConstruct`, `godot-cpp/`) is retired: don't add features to it, export
   it or deploy it.
-- **`web/` is not on `main` yet.** It is on the branch `mobile-full`, which exists only in
-  the git bundle `murks1989-mobile-full.bundle` until the owner pushes it. See
-  `docs/deploy-spiralnet.md`, "First time".
+- `web/` is on `main` (merged from `mobile-full` on 7 December 2026). The save format is
+  v24. Officers and HQ links (MRK-36) run in the rules but aren't in the browser's
+  interface (`core/wasm/murks_api.cpp`, `web/`) yet.
 - **Publishing to spiralnet.io** (murks.spiralnet.io): follow `docs/deploy-spiralnet.md`.
   In short: build `web/client/dist-site/` with `npm run build:site`, copy it into
   `murks/` in matts4242/spiraloutweb (keep `murks/.htaccess`), and open a spiraloutweb pull
