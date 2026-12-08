@@ -144,6 +144,40 @@ int main() {
         check(w.effective_temperament(w.units[t]) == OT_CAUTIOUS, "an officer who has lost trust in his orders hedges (steady acts cautious)");
     }
 
+    std::printf("After a halt short of known fire:\n");
+    {
+        // A cautious officer has stopped short; the player insists, or the enemy goes.
+        auto halted = [&](World &w, int &enemy) {
+            add(w, 0, U_HQ, "UAZ-469, R-145 radio", {20, 30}, OT_STEADY);
+            int t = add(w, 0, U_TANK, "3x T-55A", {20, 32}, OT_CAUTIOUS);
+            enemy = known_enemy(w, {56, 32});
+            w.tick();
+            w.order_move(t, {52, 32}, MV_HASTY);
+            run_until_still(w, t, 200);
+            return t;
+        };
+        World w = flat_world();
+        int e = -1;
+        int t = halted(w, e);
+        const int short_col = w.units[t].pos.col;
+        check(short_col < 52 && w.units[t].route_pause == RP_OFFICER && w.units[t].on_route(),
+              "the officer holds his route where he stopped, rather than dropping it");
+        for (int m = 0; m < 30; ++m) w.tick();
+        check(w.units[t].pos.col == short_col, "and waits there while the fire ahead is still known");
+        const float trust = w.units[t].trust;
+        check(w.order_insist(t) && w.units[t].trust == trust - INSIST_TRUST, "Insist is possible once he has halted, at its cost");
+        run_until_still(w, t, 200);
+        check(w.units[t].pos.col == 52, "insisted on, the column goes on to the objective");
+
+        World w2 = flat_world();
+        int e2 = -1;
+        int t2 = halted(w2, e2);
+        const int short2 = w2.units[t2].pos.col;
+        w2.units[e2].alive = false; // the enemy tanks are gone
+        for (int m = 0; m < 200 && w2.units[t2].pos.col != 52; ++m) w2.tick();
+        check(short2 < 52 && w2.units[t2].pos.col == 52, "once the known fire ahead has gone, he goes on by himself");
+    }
+
     std::printf("Routing round known fire:\n");
     {
         World w = flat_world();

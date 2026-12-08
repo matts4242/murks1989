@@ -32,7 +32,7 @@ This build proves the risky technical core of the design plan (roadmap phase 1, 
 - **Gun ranges by equipment.** Guns and mortars fire to the range of the weapon in their equipment string, with the standard HE round (FM 100-2-3, Jane's): 2S1 15.3 km, D-30 15.4 km, 2S3 18.5 km, D-20 17.4 km, 2S19 and 2A65 24.7 km, 2S5 and 2A36 27 km, 2S7 37.5 km, BM-21 and RM-70 20.4 km, BM-27 35 km, 2S9 8.8 km, 120 mm mortars 5.7–7.1 km, 82 mm 3–4.3 km, and the NATO M109 family, M110, M198, FH-70, L118, M270 and others. Names match as whole words, so "2S1" doesn't catch "2S19". Rocket-assisted rounds (2S1 21.9 km, 2S3 24 km) are left out: few were issued. Guns whose equipment names none of them keep the type's 15 km. The table is `kGuns` in `core/src/sim.cpp`; the unit panel shows the gun and its range. Guns now run the full model whenever an enemy is inside their range, not only inside the 10 km hot zone, so they can fire to their full range.
 - **Officers.** Every unit is led by an officer, on all three sides: a name and rank (lieutenants, a captain at the HQ, sergeants for town militia and dismounted squads; Polish and German names in the company, Russian in the 7th Guards, German in the Free Corps), a temperament (a quarter bold, half steady, a quarter cautious), experience (10-50 at the start) and his trust in the orders he gets (80 at the start). The unit panel shows him ("Lt. Jan Kowalski · cautious · experience 35 · trust 80"). **He carries out your orders his own way and keeps his unit alive:**
   - **Routes round known enemy fire:** routes are planned with every hex in reach of a known enemy's direct fire made dearer in proportion to that fire against the unit's own (a cautious officer x0.8 per unit of it, steady x0.4, bold x0.15), so cautious officers take the long way round.
-  - **Stops short:** he halts before stepping into ground under known enemy fire stronger than he will face: 0.6 times his unit's own fighting power for a cautious officer, 1.2 steady, 2.5 bold (an assault doubles it, experience raises it up to x1.5). The report says where and why ("halts 1st Tank, 1.0 km short: known enemy fire ahead, 1.3 times its own. Insist to go on"), and the order ends there.
+  - **Stops short:** he halts before stepping into ground under known enemy fire stronger than he will face: 0.6 times his unit's own fighting power for a cautious officer, 1.2 steady, 2.5 bold (an assault doubles it, experience raises it up to x1.5). The report says where and why ("halts 1st Tank, 1.0 km short: known enemy fire ahead, 1.3 times its own. Insist to go on"). He holds the route where he stopped (MRK-74): Insist takes it up at once, and he goes on by himself once the known fire ahead has eased below what he would stop for ("the fire ahead has eased, 1st Tank goes on").
   - **Goes to ground** under heavy fire: an advance halts at suppression 40 (cautious), 55 (steady) or 75 (bold) and goes on once it is below 60% of that.
   - **Breaks off a losing fight** sooner or later: a cautious officer's break-contact thresholds are 10 strength and 8 morale higher than the standing order's, a bold one's that much lower (never where the order is to fight to the end).
   - What the enemy is known to have is what the side has seen in the last 30 minutes; an enemy nobody has seen stops no one.
@@ -156,8 +156,8 @@ installs as a full-screen app and plays offline.
 ![Web alpha on a phone held sideways](docs/screenshots/77_web_phone_landscape.png)
 
 The full game is coming to the phone in steps (MRK-48 roadmap). So far: every order and the
-standing orders, the unit details, saves with Continue, and the choice of scenario (the
-contract, or the sphere of influence).
+standing orders, the unit details with each platoon's officer, Insist (MRK-74), saves with
+Continue, and the choice of scenario (the contract, or the sphere of influence).
 
 ![Web alpha on a phone: the orders sheet](docs/screenshots/78_web_phone_orders.png)
 

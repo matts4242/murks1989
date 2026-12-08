@@ -141,7 +141,9 @@ constexpr int START_MOVING_DELAY = 5;
 
 // Why a route is paused: the unit halted short of an enemy-held hex or at its stand-off line,
 // and picks the route up again once that is clear.
-enum RoutePause : uint8_t { RP_NONE = 0, RP_ENEMY_HEX, RP_STANDOFF };
+// RP_OFFICER: the officer stopped short of known enemy fire ahead (blocked_hex: the next step);
+// he goes on when the player insists or when that fire has eased.
+enum RoutePause : uint8_t { RP_NONE = 0, RP_ENEMY_HEX, RP_STANDOFF, RP_OFFICER };
 
 struct PendingOrder {
     bool active = false;

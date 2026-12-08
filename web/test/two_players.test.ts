@@ -148,6 +148,32 @@ try {
   const binfo = (await b.waitFor((m) => m.t === 'info')) as { info: { own: boolean; name?: string; equipment?: string } };
   check(!binfo.info.own && binfo.info.name === undefined && binfo.info.equipment === undefined, 'the opposing force gets no details of the company');
 
+  // Insist (MRK-74): the officer carries out the move on its way as given, at a cost.
+  type OfficerInfo = { officer?: string; temperament?: string; trust?: number; morale?: number; insist?: boolean; can_insist?: boolean };
+  const offBefore = info.info as OfficerInfo;
+  check(!!offBefore.officer && !!offBefore.temperament && offBefore.can_insist === true,
+    `${tank.name} is led by ${offBefore.officer} (${offBefore.temperament}), trust ${Math.round(offBefore.trust ?? 0)}; the move on its way can be insisted on`);
+  b.send({ t: 'cmd', units: [tank.id], kind: 13 });
+  const bInsist = (await b.waitFor((m) => m.t === 'cmd')) as { count: number; failed: { why: string }[] };
+  check(bInsist.count === 0 && bInsist.failed[0]?.why === 'Not your unit.', "the opposing force cannot insist on the company's orders");
+  a.send({ t: 'cmd', units: [tank.id], kind: 13 });
+  const insist = (await a.waitFor((m) => m.t === 'cmd')) as { kind: number; count: number; hi: number };
+  check(insist.kind === 13 && insist.count === 1 && insist.hi === 0, 'Insist: accepted, at once');
+  a.send({ t: 'info', unit: tank.id });
+  const offAfter = ((await a.waitFor((m) => m.t === 'info')) as { info: OfficerInfo }).info;
+  check(offAfter.insist === true && offAfter.can_insist === false && (offAfter.trust ?? 0) <= (offBefore.trust ?? 0) - 9 &&
+    (offAfter.morale ?? 0) <= (offBefore.morale ?? 0) - 4,
+    `the order is insisted on: trust ${Math.round(offBefore.trust ?? 0)} -> ${Math.round(offAfter.trust ?? 0)}, morale ${Math.round(offBefore.morale ?? 0)} -> ${Math.round(offAfter.morale ?? 0)}`);
+  a.send({ t: 'cmd', units: [tank.id], kind: 13 });
+  const again = (await a.waitFor((m) => m.t === 'cmd')) as { count: number; failed: { why: string }[] };
+  check(again.count === 0 && /already/.test(again.failed[0]?.why ?? ''), `insisting twice costs nothing more: "${again.failed[0]?.why}"`);
+  const idle = ownA.find((u) => ![tank.id, mech.id, recon.id].includes(u.id) && !u.militia && u.type !== 6);
+  if (idle) {
+    a.send({ t: 'cmd', units: [idle.id], kind: 13 });
+    const none = (await a.waitFor((m) => m.t === 'cmd')) as { count: number; failed: { why: string }[] };
+    check(none.count === 0 && /Nothing to insist on/.test(none.failed[0]?.why ?? ''), `${idle.name} has no order to insist on: "${none.failed[0]?.why}"`);
+  }
+
   // The company and fire support (MRK-55, MRK-54).
   a.send({ t: 'company' });
   const comp = (await a.waitFor((m) => m.t === 'company')) as { data: { stores?: { cash: number }; places?: { id: number; own: boolean; name: string }[] } };

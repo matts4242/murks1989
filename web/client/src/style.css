@@ -136,10 +136,13 @@ table.keys td:last-child { color: var(--text); }
 #detail .o-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 6px 0; }
 #detail .o-btn { text-align: left; padding: 5px 7px; border-radius: 4px; border: 1px solid var(--line); background: #2a3136; color: var(--text); font: inherit; cursor: pointer; display: flex; flex-direction: column; }
 #detail .o-btn small { color: var(--dim); font-size: 10px; line-height: 1.2; }
-#detail .o-btn:hover { border-color: var(--accent); }
+#detail .o-btn:hover:not(:disabled) { border-color: var(--accent); }
+#detail .o-btn:disabled { opacity: 0.45; cursor: default; }
 #detail .o-h { font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; margin: 10px 0 4px; }
 #detail .o-note { color: var(--dim); font-size: 12px; margin: 6px 0; }
 #detail .o-note b { color: var(--text); }
+#detail .o-note.o-halt { color: #ffb38a; }
+#detail .o-note.o-halt b { color: #ffd2b8; }
 #detail .o-seg { margin: 6px 0; }
 #detail .o-seg-label { font-size: 12px; margin-bottom: 3px; }
 #detail .o-seg-label em { font-style: normal; color: #ffb020; }

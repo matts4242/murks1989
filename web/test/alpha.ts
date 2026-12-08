@@ -104,6 +104,14 @@ try {
   await settle(page);
   await page.screenshot({ path: OUT + PREFIX + '03_order.png' });
 
+  // Insist (MRK-74): the panel offers it for the order on its way; I sends it.
+  await page.waitForFunction(() => { const b = document.querySelector('#detail [data-cmd="13"]') as HTMLButtonElement | null; return !!b && !b.disabled; }, { timeout: 8000 });
+  const officerLine = await page.evaluate(() => [...document.querySelectorAll('#detail .d-t tr')].map((r) => r.textContent ?? '').find((t) => t.startsWith('Officer')) ?? '');
+  check(/Officer(Lt|Capt|Sgt)\./.test(officerLine), `the panel names the officer and offers Insist (${officerLine.replace(/^Officer/, '')})`);
+  await page.keyboard.press('i');
+  await page.waitForFunction(() => /Insist: at once/.test(document.getElementById('report-list')!.textContent ?? ''), { timeout: 5000 });
+  check(true, 'I insists: the officer carries out the order as given');
+
   // The clock in the page: 30 game minutes a second.
   const tStart = (await view(page)).time;
   await page.keyboard.press('3');
@@ -220,6 +228,8 @@ try {
   await phone.tap('#m-card [data-act=orders]');
   await phone.waitForFunction(() => !!document.querySelector('#m-sheet .o-grid'), { timeout: 5000 });
   check(await phone.evaluate(() => [...document.querySelectorAll('#m-sheet .o-btn b')].map((b) => b.textContent).join(',')).then((t) => t.includes('Fall back') && t.includes('Dismount')), 'the orders sheet offers Fall back, Dismount and the rest');
+  check(await phone.evaluate(() => (document.querySelector('#m-sheet [data-cmd="13"]') as HTMLButtonElement | null)?.disabled === true),
+    'Insist is there but greyed out: no order to insist on yet');
   await settle(phone);
   await sleep(300);
   await phone.screenshot({ path: OUT + PREFIX + '14_phone_orders.png' });
@@ -234,8 +244,18 @@ try {
   await phone.waitForFunction(() => document.querySelector('#m-sheet .d-t') !== null, { timeout: 5000 });
   const det = await phone.evaluate(() => document.getElementById('m-sheet-body')!.textContent!);
   check(det.includes('Time to engage') && det.includes('Orders take'), 'the details sheet shows engagement time and command');
+  check(/Officer(Lt|Capt|Sgt)\./.test(det) && det.includes('Trust in you'), 'and the officer in command, with his trust in you');
   await sleep(400);
   await phone.screenshot({ path: OUT + PREFIX + '15_phone_details.png' });
+  // With the dismount on its way, Insist is open: the officer carries it out as given.
+  await phone.tap('#m-sheet-close');
+  await sleep(250);
+  await phone.tap('#m-card [data-act=orders]');
+  await phone.waitForFunction(() => { const b = document.querySelector('#m-sheet [data-cmd="13"]') as HTMLButtonElement | null; return !!b && !b.disabled; }, { timeout: 6000 });
+  await phone.tap('#m-sheet [data-cmd="13"]');
+  await phone.waitForFunction(() => [...document.querySelectorAll('.m-toast')].some((t) => /Insist: at once/.test(t.textContent ?? '')), { timeout: 5000 });
+  await phone.waitForFunction(() => /already carrying out/.test(document.getElementById('m-sheet-body')!.textContent ?? ''), { timeout: 6000 });
+  check(true, 'Insist from the orders sheet: sent at once, then greyed out as already carried out as given');
   await phone.tap('#m-sheet-close');
   await phone.tap('#m-play');
   await sleep(1500);

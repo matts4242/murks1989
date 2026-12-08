@@ -163,6 +163,8 @@ body.m-sheet-open #m-toasts { display: none; }
 /* ---- orders and details sheets (MRK-52); shared look with the desktop panel ---- */
 .o-note { margin: 8px 0; font-size: 14px; color: var(--dim); line-height: 1.45; }
 .o-note b { color: var(--text); }
+.o-note.o-halt { color: #ffb38a; }
+.o-note.o-halt b { color: #ffd2b8; }
 .o-h { font-size: 13px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; margin: 16px 0 6px; font-weight: 600; }
 .o-h small { text-transform: none; letter-spacing: 0; }
 .o-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0; }

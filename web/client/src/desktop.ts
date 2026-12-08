@@ -115,7 +115,7 @@ export function desktopUi(): Ui {
         <tr><td>Doing</td><td>${s.text}</td></tr>
         <tr><td>Command delay now</td><td>${u.delay} min</td></tr>
       </table>
-      <div class="hint">${u.militia ? 'Militia hold their town and take no orders.' : 'Right-click to move: Shift careful, Ctrl assault, Alt road march. Hold W and right-click to lay waypoints; the next right-click sends the route. Right-click one of your units to follow it in formation. H holds.'}</div>
+      <div class="hint">${u.militia ? 'Militia hold their town and take no orders.' : 'Right-click to move: Shift careful, Ctrl assault, Alt road march. Hold W and right-click to lay waypoints; the next right-click sends the route. Right-click one of your units to follow it in formation. H holds; I insists (the officers carry out the orders as given).'}</div>
       ${state.waypoints.length ? `<div class="hint"><b>Route:</b> ${state.waypoints.length} waypoint${state.waypoints.length === 1 ? '' : 's'} laid${state.plan?.min !== undefined ? `, about ${Math.round(state.plan.min)} min so far` : ''}. Right-click the destination to send it; Esc clears.</div>` : ''}
       ${u.militia || !m ? '' : `<div class="o-h">Orders${state.team ? ' for the team' : ''}</div>${ordersHtml(m)}`}
       ${u.militia ? '' : `<div class="o-h">Fire support</div><div class="o-grid">${selectedGun()

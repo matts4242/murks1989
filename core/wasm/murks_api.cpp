@@ -277,7 +277,8 @@ MK_EXPORT(mk_order_hold) int mk_order_hold(int side, int unit_id) {
 //   7 request reinforcements, 8 build (arg: 4 field garage, 5 supply depot, where they stand),
 //   9 fire (arg: 0 at will, 1 return fire, 2 hold fire), 10 break contact (arg: 0 heavy loss,
 //   1 light loss, 2 never), 11 stand-off (arg: 255 company default, 254 weapon range, 0 fight,
-//   else hexes), 12 fire support pool (arg 1-3).
+//   else hexes), 12 fire support pool (arg 1-3), 13 insist: the officer carries out the order
+//   under way or on its way as given (costs 5 morale and 10 of his trust; at once).
 // Returns the command delay in minutes (0 for what takes effect at once), -1 when not possible
 // (mk_text then says why, when there is a reason to give), -2 when not that side's unit.
 MK_EXPORT(mk_command) int mk_command(int side, int unit_id, int kind, int arg) {
@@ -286,7 +287,7 @@ MK_EXPORT(mk_command) int mk_command(int side, int unit_id, int kind, int arg) {
     if (unit_id < 0 || unit_id >= (int)w.units.size()) return -2;
     murks::Unit &u = w.units[unit_id];
     if (u.side != side || !u.alive || u.removed) return -2;
-    if (u.militia && kind <= 8) {
+    if (u.militia && (kind <= 8 || kind == 13)) {
         g_text = u.name + " hold their town and take no orders.";
         return -1;
     }
@@ -320,6 +321,20 @@ MK_EXPORT(mk_command) int mk_command(int side, int unit_id, int kind, int arg) {
     case 12:
         if (arg < 1 || arg > murks::FS_POOLS) return -1;
         w.set_fs_pool(unit_id, arg);
+        return 0;
+    case 13:
+        if (u.temperament == murks::OT_NONE) {
+            g_text = u.name + " has no officer to insist with.";
+            return -1;
+        }
+        if (u.pending.active ? u.pending.insist : u.insist) {
+            g_text = u.officer + " is already carrying out " + u.name + "'s orders as given.";
+            return -1;
+        }
+        if (!w.order_insist(unit_id)) {
+            g_text = "Nothing to insist on: give " + u.name + " an order first.";
+            return -1;
+        }
         return 0;
     }
     return -1;
@@ -513,6 +528,22 @@ MK_EXPORT(mk_unit_info) int mk_unit_info(int side, int unit_id) {
     j.kv("orderable", w.orderable(u));
     j.kv("delay", w.command_delay(u));
     if (u.pending.active) j.kv("order_in", (int64_t)(u.pending.activates_at - now));
+    // The officer in command: who, how he bends orders, and Insist.
+    if (u.temperament != murks::OT_NONE) {
+        j.kv("officer", u.officer);
+        j.kv("temperament", murks::temperament_name(u.temperament));
+        j.kv("acting", murks::temperament_name(w.effective_temperament(u))); // a sergeant, or lost trust: cautious
+        j.kv("experience", (double)u.experience);
+        j.kv("trust", (double)u.trust);
+        j.kv("officer_alive", u.officer_alive);
+        if (!u.officer_alive && u.officer_replaced_at >= 0)
+            j.kv("officer_in", (int64_t)std::max<int64_t>(0, u.officer_replaced_at - now));
+        j.kv("insist", u.insist || u.pending.insist);
+        j.kv("officer_halt", u.route_pause == murks::RP_OFFICER);
+        j.kv("gone_to_ground", u.gone_to_ground);
+        j.kv("can_insist", !u.militia && (u.pending.active || u.moving() || u.on_route()) &&
+                               !(u.pending.active ? u.pending.insist : u.insist));
+    }
     // Standing orders, and a change on its way.
     j.kv("roe", (int)u.roe);
     j.kv("brk", (int)u.brk);

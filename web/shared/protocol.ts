@@ -103,11 +103,12 @@ export interface SeatInfo { taken: boolean; name: string }
 // The other orders (MRK-52): mk_command kinds.
 export const CMD = {
   FallBack: 1, Regroup: 2, Rest: 3, Dismount: 4, Mount: 5, Rejoin: 6, Reinforce: 7, Build: 8,
-  Fire: 9, Break: 10, Standoff: 11, Pool: 12,
+  Fire: 9, Break: 10, Standoff: 11, Pool: 12, Insist: 13,
 } as const;
 export const CMD_NAMES: Record<number, string> = {
   1: 'Fall back', 2: 'Regroup on the HQ', 3: 'Rest & resupply', 4: 'Dismount', 5: 'Mount up', 6: 'Rejoin team',
   7: 'Reinforcements requested', 8: 'Building', 9: 'Fire orders', 10: 'Break contact', 11: 'Stand-off', 12: 'Fire support pool',
+  13: 'Insist',
 };
 export const ROES = [
   { name: 'At will', hint: 'engage anything in range and sight' },
@@ -136,6 +137,10 @@ export interface UnitInfo {
   spot_km?: number; weapon_km?: number; gun?: string; gun_km?: number;
   order?: number; mode?: number; moving?: boolean; resting?: boolean; militia?: boolean; orderable?: boolean;
   delay?: number; order_in?: number;
+  // The officer in command (every platoon has one): Insist overrides his judgement.
+  officer?: string; temperament?: string; acting?: string; experience?: number; trust?: number;
+  officer_alive?: boolean; officer_in?: number; insist?: boolean; officer_halt?: boolean; gone_to_ground?: boolean;
+  can_insist?: boolean;
   roe?: number; brk?: number; standoff?: number; standoff_hexes?: number; fs_pool?: number;
   stance_in?: number; pending_roe?: number; pending_brk?: number; pending_standoff?: number;
   hq?: string; hq_km?: number; hq_zone_km?: number; in_zone?: boolean; radio_km?: number;

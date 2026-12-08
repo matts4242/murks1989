@@ -60,14 +60,27 @@ the unit.
 ### Every order, the details, saves (MRK-52, MRK-53)
 
 The card's **Orders** button opens every order the Godot menu has: Hold, Fall back, Regroup on
-the HQ, Rest & resupply, Dismount / Mount up, Rejoin team, Request reinforcements, and for
-engineers, build a field garage or supply depot where they stand (or why they can't). Below
+the HQ, Rest & resupply, Dismount / Mount up, Rejoin team, Request reinforcements, **Insist**,
+and for engineers, build a field garage or supply depot where they stand (or why they can't). Below
 them, the standing orders: fire (at will / return fire / hold fire), break contact, stand-off
 and fire support pool, with a change on its way shown until it arrives. With a team selected
 an order goes to every platoon in it. **Details** shows what the commander knows: elements and
 crew, strength, morale, readiness, fuel and ammo, time to engage, ranges, HQ and command zone,
-team, squads and carriers, replacements and reinforcements, the engineers' work. On a desktop
-the same orders and details sit in the unit panel.
+team, squads and carriers, replacements and reinforcements, the engineers' work, and the
+officer in command. On a desktop the same orders and details sit in the unit panel.
+
+### Officers and Insist (MRK-74)
+
+Every platoon is led by an officer with a name, a temperament (bold, steady or cautious),
+experience and trust in your orders; Details shows him. He carries out orders his own way: he
+routes round known enemy fire, goes to ground under heavy fire, and halts short of ground
+covered by known enemy fire stronger than he will face. Then the report says so ("Insist to go
+on"), the orders sheet names him, and the route waits where he stopped: he goes on by himself
+once that fire has gone, or when you **Insist** (the orders sheet; I on a desktop). Insist
+carries out the order under way or on its way as given, with no detours, stopping short or
+going to ground, and costs 5 morale and 10 of his trust (below 40 he hedges a step more until
+quiet hours bring it back). The button is greyed out, with the reason, when there is no order
+to insist on or it already is.
 
 The game saves itself in the browser (IndexedDB) every 15 game minutes while the clock runs
 and whenever the page is put away; the title then offers **Continue**. **New game** picks the
@@ -110,6 +123,7 @@ start it or change the speed.
 | Right-click another of your units | the selected unit follows it in formation (joins its team) |
 | Shift / Ctrl / Alt + right-click | careful / assault / road march |
 | H | hold |
+| I | insist: the officers carry out the orders under way or on their way as given |
 | Space, 1-4 | pause / resume, speed 1, 5, 30 or 120 game minutes a second |
 | C | centre on the selected unit |
 
