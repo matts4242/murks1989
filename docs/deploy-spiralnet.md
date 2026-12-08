@@ -34,11 +34,10 @@ simulation runs inside the page, and the Node server is not used.
   save formats into v24: officers and HQ links from `main`, and the war diary, the seat of
   the company, the sphere of influence and garage work from the web branch. A save from
   alpha 0.5 (v23) cannot be loaded; the game says so and starts a new one.
-- **Not in the browser yet:** officers, and moving units to another HQ in the order of
-  battle (MRK-36).
-  The rules run in the WebAssembly build (the company's platoons have officers, and an
-  officer stops short of known enemy fire), but `core/wasm/murks_api.cpp` doesn't report
-  them and the client doesn't show them or offer Insist.
+- **Officers and Insist** are in the browser from alpha 0.7 (MRK-74): Details shows each
+  platoon's officer, and the orders (I on a desktop) offer Insist.
+- **Not in the browser yet:** moving units to another HQ in the order of battle (MRK-36).
+  The rules run in the WebAssembly build, but `core/wasm/murks_api.cpp` doesn't offer it.
 - **Live:** alpha 0.4 (spiraloutweb PR #73, merged 5 December 2026).
 - **Waiting for the owner:**
   - alpha 0.5: spiraloutweb PR #76, branch `murks-alpha-0.5`, built from `mobile-full` at

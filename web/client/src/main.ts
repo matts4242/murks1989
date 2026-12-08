@@ -14,7 +14,7 @@ import {
   BREAKS, CCMD, CMD, CMD_NAMES, FIRE, PROTOCOL_VERSION, ROES, SEAT_NAMES, SPEEDS, STANDOFFS, type ServerMessage,
 } from '../../shared/protocol.ts';
 import {
-  TEAM_COLOURS, decodeInfluence, escapeHtml, orderUnit, placeById, poll, selectionIds, send, sendHold, state, teamOf, togglePause,
+  TEAM_COLOURS, decodeInfluence, escapeHtml, orderUnit, placeById, poll, requestInfo, selectionIds, send, sendCmd, sendHold, state, teamOf, togglePause,
   unitById, type Report,
 } from './app.ts';
 import { onToolsMessage, stopTools, tools, toolsOverlay, toolsPoll } from './maptools.ts';
@@ -29,7 +29,7 @@ import type { Ui } from './ui.ts';
 
 const SITE = import.meta.env.MODE === 'site'; // the alpha on spiralnet.io
 const LOCAL = import.meta.env.MODE === 'alpha' || SITE;
-const VERSION = 'alpha 0.6';
+const VERSION = 'alpha 0.7';
 const LEVY_NAMES = ['Food', 'Fuel', 'Cash', 'Men'];
 const AUTOSAVE_MIN = 15; // game minutes between autosaves while the clock runs (MRK-53)
 const OUT_VICTORY = 1;
@@ -213,6 +213,7 @@ async function onMessage(m: ServerMessage): Promise<void> {
       const who = u && t && u.leader && m.kind !== 'follow' ? t.name : u?.name ?? 'Unit';
       const what = m.kind === 'follow' ? `will follow ${unitById(m.target ?? -1)?.name ?? 'them'}` : m.kind === 'hold' ? 'told to hold' : 'order sent';
       report({ text: `${who}: ${what}, arrives in ${m.delay} min.`, notice: true, unit: m.unit });
+      requestInfo(selectionIds()); // the order on its way: Insist opens up even while paused
       break;
     }
     case 'cmd': {
@@ -225,6 +226,7 @@ async function onMessage(m: ServerMessage): Promise<void> {
         const n = m.count + m.failed.length > 1 ? `${m.count} platoon${m.count === 1 ? '' : 's'}, ` : '';
         const when = m.kind === CMD.Build ? 'work starts now (24 hours if they stay)' : m.hi <= 0 ? 'at once' : m.lo === m.hi ? `arrives in ${m.lo} min` : `arrives in ${m.lo}-${m.hi} min`;
         report({ text: `${what}: ${n}${when}.`, notice: true });
+        requestInfo(selectionIds());
       }
       break;
     }
@@ -512,6 +514,7 @@ function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
       case '+': case '=': r.zoomAt(r.width / 2, r.height / 2, 1.25); break;
       case '-': r.zoomAt(r.width / 2, r.height / 2, 0.8); break;
       case 'h': case 'H': sendHold(); break;
+      case 'i': case 'I': sendCmd(CMD.Insist); break; // the officers carry out the orders as given
       case 'c': case 'C': {
         const u = orderUnit();
         if (u) r.centerOn(u.col, u.row);

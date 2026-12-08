@@ -1979,6 +1979,12 @@ float officer_stop_ratio(int t) {
     }
 }
 
+// The danger ratio at which this unit's officer stops short (an assault x2; experience raises it
+// up to x1.5).
+static float officer_halt_ratio(const Unit &u, int temperament, uint8_t mode) {
+    return officer_stop_ratio(temperament) * (mode == MV_ASSAULT ? 2.0f : 1.0f) * (1.0f + u.experience / 200.0f);
+}
+
 const char *temperament_name(int t) {
     switch (t) {
         case OT_BOLD: return "bold";
@@ -2074,6 +2080,7 @@ bool World::order_insist(int id) {
     if (u.pending.active) u.pending.insist = true;
     else u.insist = true;
     u.gone_to_ground = false;
+    if (!u.pending.active && u.route_pause == RP_OFFICER) u.route_check = time_min; // go on at once
     u.morale = std::max(0.0f, u.morale - INSIST_MORALE);
     u.trust = std::max(0.0f, u.trust - INSIST_TRUST);
     if (u.side == SIDE_PLAYER)
@@ -3342,6 +3349,15 @@ void World::update_routes() {
                 });
                 if (held) continue;
             }
+            const bool officer_halt = u.route_pause == RP_OFFICER;
+            if (officer_halt && !u.insist) {
+                // The officer who stopped short goes on by himself once the known fire ahead has
+                // eased below what he would stop for.
+                const int tmp = effective_temperament(u);
+                if (tmp != OT_NONE && map.in_bounds(u.blocked_hex) &&
+                    danger_ratio(u, u.blocked_hex) > officer_halt_ratio(u, tmp, u.route[u.wp_i].mode))
+                    continue;
+            }
             const uint8_t why = u.route_pause;
             const HexCoord blocked = u.blocked_hex;
             u.route_pause = RP_NONE;
@@ -3356,8 +3372,13 @@ void World::update_routes() {
                 u.route_check = time_min + 2;
                 continue;
             }
-            if (u.on_route() && u.side == SIDE_PLAYER)
-                push_event(EV_INFO, u.id, false, fmt("%s resumes its route.", u.name.c_str()));
+            if (u.on_route() && u.side == SIDE_PLAYER) {
+                if (officer_halt && !u.insist)
+                    push_event(EV_INFO, u.id, false,
+                               fmt("%s: the fire ahead has eased, %s goes on.", u.officer.c_str(), u.name.c_str()));
+                else if (!officer_halt)
+                    push_event(EV_INFO, u.id, false, fmt("%s resumes its route.", u.name.c_str()));
+            }
             continue;
         }
         if (u.leg_due) {
@@ -4128,7 +4149,7 @@ void World::update_movement() {
             // for his unit (see officer_stop_ratio), before stepping into it.
             if (officer_moves) {
                 const HexCoord nx = map.coord_of(u.path[u.path_i]);
-                const float thr = officer_stop_ratio(tmp) * (u.mode == MV_ASSAULT ? 2.0f : 1.0f) * (1.0f + u.experience / 200.0f);
+                const float thr = officer_halt_ratio(u, tmp, u.mode);
                 const float rn = danger_ratio(u, nx);
                 if (rn > thr && danger_ratio(u, u.pos) <= thr) {
                     if (u.side == SIDE_PLAYER) {
@@ -4142,7 +4163,9 @@ void World::update_movement() {
                     u.path.clear();
                     u.path_i = 0;
                     u.progress = 0;
-                    clear_route(u);
+                    // He holds the route, not drops it: Insist, or the fire ahead easing, takes it up.
+                    if (u.on_route()) pause_route(u, RP_OFFICER, nx);
+                    else clear_route(u);
                     halted_by_enemy = true;
                     break;
                 }

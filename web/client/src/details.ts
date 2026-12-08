@@ -30,7 +30,10 @@ export function ordersHtml(m: OrdersModel): string {
   const who = n > 1 ? `all ${n} platoons` : 'it';
   const btn = (cmd: number | 'hold', label: string, hint: string, arg = 0, disabled = false) =>
     `<button class="o-btn" ${cmd === 'hold' ? 'data-act="hold"' : `data-cmd="${cmd}" data-arg="${arg}"`}${disabled ? ' disabled' : ''}><b>${label}</b><small>${hint}</small></button>`;
-  let html = `<p class="o-note">Move: close this and tap the map. Orders reach ${who} in about <b>${lead.delay ?? '?'} min</b>.</p>
+  const halted = m.halted.map((i) => `<p class="o-note o-halt"><b>${escapeHtml(i.officer ?? '')}</b> has halted ${escapeHtml(i.name ?? '')} short of known enemy fire. Insist to go on.</p>`).join('');
+  const insistHint = m.canInsist ? 'carry out the orders as given, even into known enemy fire: morale −5, the officer’s trust −10'
+    : m.insisted ? 'already carrying out the orders as given' : 'nothing to insist on: give an order first';
+  let html = `${halted}<p class="o-note">Move: close this and tap the map. Orders reach ${who} in about <b>${lead.delay ?? '?'} min</b>.</p>
     <div class="o-grid">
       ${btn('hold', 'Hold', 'stop and hold; a team halts together')}
       ${btn(CMD.FallBack, 'Fall back', 'withdraw about 6 km from known enemies, or to the HQ')}
@@ -40,6 +43,7 @@ export function ordersHtml(m: OrdersModel): string {
       ${m.canMount ? btn(CMD.Mount, 'Mount up', 'the squads climb back aboard') : ''}
       ${m.detached ? btn(CMD.Rejoin, 'Rejoin team', 'take its place by the leader again') : ''}
       ${m.reinforce > 0 ? btn(CMD.Reinforce, 'Request reinforcements', `${m.reinforce} vehicles short; they reach the trains in 2-3 days`) : ''}
+      ${m.officers ? btn(CMD.Insist, 'Insist', insistHint, 0, !m.canInsist) : ''}
     </div>`;
   const e = m.engineer;
   if (e) {
@@ -65,6 +69,22 @@ export function ordersHtml(m: OrdersModel): string {
 
 const row = (k: string, v: string) => `<tr><td>${k}</td><td>${v}</td></tr>`;
 
+// The officer in command: who he is, how he bends orders, whether he trusts yours, and what he
+// is doing with them (halted short of enemy fire, gone to ground, or carrying them out as given).
+function officerRows(i: UnitInfo): string {
+  if (i.officer === undefined) return '';
+  const exp = Math.round(i.experience ?? 0);
+  const seasoned = exp < 25 ? 'green' : exp < 60 ? 'seasoned' : 'veteran';
+  let who = `${escapeHtml(i.officer)}, ${escapeHtml(i.temperament ?? '')}, ${seasoned} (${exp})`;
+  if (!i.officer_alive) who = `${escapeHtml(i.officer)} <em class="warn">stands in: the officer was killed; a replacement in about ${Math.max(1, Math.ceil((i.officer_in ?? 0) / 60))} h</em>`;
+  else if (i.acting && i.acting !== i.temperament) who += ` <em class="warn">acting ${escapeHtml(i.acting)}: trust is low</em>`;
+  let html = row('Officer', who) + row('Trust in you', pct(i.trust));
+  if (i.insist) html += row('Orders', '<em class="warn">insisted on: carried out as given</em>');
+  else if (i.officer_halt) html += row('Halted', '<em class="warn">short of known enemy fire: Insist to go on</em>');
+  if (i.gone_to_ground) html += row('Under fire', '<em class="warn">gone to ground; goes on when the fire eases</em>');
+  return html;
+}
+
 // What the commander knows about one unit.
 export function detailsHtml(i: UnitInfo): string {
   if (!i.own) {
@@ -89,6 +109,7 @@ export function detailsHtml(i: UnitInfo): string {
       ${row('Fire support pool', String(i.fs_pool ?? '-'))}
     </table>
     <h3 class="o-h">Command</h3><table class="d-t">
+      ${officerRows(i)}
       ${row('Orders take', `${i.delay ?? '?'} min`)}
       ${i.hq ? row('HQ', `${escapeHtml(i.hq)}, ${km(i.hq_km)} away${i.in_zone ? '' : ` <em class="warn">outside its ${km(i.hq_zone_km)} zone</em>`}`) : row('HQ', '<em class="warn">none</em>')}
       ${row('Radio', km(i.radio_km))}

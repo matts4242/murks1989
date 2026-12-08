@@ -565,7 +565,7 @@ export function mobileUi(opts: MobileOptions): Ui {
       sendCmd(kind, Number(b.dataset.arg ?? 0));
       navigator.vibrate?.(25);
       if (kind >= 9) {
-        setTimeout(() => askInfo(true), 150); // standing orders: show the change on its way
+        setTimeout(() => askInfo(true), 150); // standing orders and Insist: show the change
       } else {
         openSheet('');
       }

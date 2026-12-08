@@ -247,6 +247,10 @@ export interface OrdersModel {
   reinforce: number;       // vehicles short, with no request on the way
   engineer?: UnitInfo;
   militia: boolean;
+  officers: boolean;        // any of them led by an officer (Insist applies)
+  canInsist: boolean;       // an order under way or on its way, not yet insisted on
+  insisted: boolean;        // every officer is already carrying out his orders as given
+  halted: UnitInfo[];       // officers who stopped short of known enemy fire
 }
 
 export function ordersModel(): OrdersModel | null {
@@ -263,6 +267,10 @@ export function ordersModel(): OrdersModel | null {
     reinforce: infos.reduce((n, i) => n + (i.vehicles_short && !i.reinf_count ? i.vehicles_short : 0), 0),
     engineer: infos.find((i) => i.engineer),
     militia: !!sel?.militia,
+    officers: infos.some((i) => i.officer !== undefined),
+    canInsist: infos.some((i) => i.can_insist),
+    insisted: infos.some((i) => i.officer !== undefined) && infos.every((i) => i.officer === undefined || i.insist),
+    halted: infos.filter((i) => i.officer_halt && !i.insist),
   };
 }
 
