@@ -26,7 +26,7 @@ through a pull request on spiraloutweb that the owner merges.
 spiralnet.io has static hosting only, so the site runs the single-player alpha: the
 simulation runs inside the page, and the Node server is not used.
 
-## Where things stand (7 December 2026)
+## Where things stand (8 December 2026)
 
 - **`web/` is on `main`.** It was built in a Claude Cowork session on the branches
   `web-trial`, `mobile-ui` and `mobile-full` (pushed to GitHub on 7 December 2026, tip
@@ -40,14 +40,23 @@ simulation runs inside the page, and the Node server is not used.
   officer stops short of known enemy fire), but `core/wasm/murks_api.cpp` doesn't report
   them and the client doesn't show them or offer Insist.
 - **Live:** alpha 0.4 (spiraloutweb PR #73, merged 5 December 2026).
-- **Waiting:** alpha 0.5 is in spiraloutweb PR #76 (branch `murks-alpha-0.5`, built from
-  `mobile-full` at `e807a71`). It is open until the owner merges it. The next release is
-  built from `main`, as below.
+- **Waiting for the owner:**
+  - alpha 0.5: spiraloutweb PR #76, branch `murks-alpha-0.5`, built from `mobile-full` at
+    `e807a71`;
+  - alpha 0.6: spiraloutweb PR #81, built from `main` after the merge. It replaces #76, so
+    merging #81 alone is enough.
 
 ## Release: from a merged change to the live site
 
-Run these steps after a web change is merged into `main` and the owner wants it live. Every
-step is a command, except the pull request at the end, which the owner merges.
+**Always publish (the owner's standing instruction, 8 December 2026).** Every change to the
+game (`core/` or `web/`) that is merged into `main` goes on to the site in the same session,
+without waiting to be asked. Changes that only touch the docs, the retired Godot client or
+the native tests need no release.
+
+Every step is a command, except the pull request at the end, which the owner merges. If an
+older Murks pull request is still open on spiraloutweb, branch from spiraloutweb `main` anyway,
+cover everything since the live version in the notes, and say which pull request the new one
+replaces.
 
 ### 1. Tools
 
@@ -64,7 +73,7 @@ step is a command, except the pull request at the end, which the owner merges.
 
 ### 2. Version
 
-Raise `VERSION` in `web/client/src/main.ts` (for example `'alpha 0.6'`). The title screen
+Raise `VERSION` in `web/client/src/main.ts` (for example `'alpha 0.7'`). The title screen
 shows it, and the spiralnet page and the pull request use the same number. Do this in the
 murks1989 change itself, before it is merged.
 

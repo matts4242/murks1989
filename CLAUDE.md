@@ -8,10 +8,24 @@
 - `web/` is on `main` (merged from `mobile-full` on 7 December 2026). The save format is
   v24. Officers and HQ links (MRK-36) run in the rules but aren't in the browser's
   interface (`core/wasm/murks_api.cpp`, `web/`) yet.
-- **Publishing to spiralnet.io** (murks.spiralnet.io): follow `docs/deploy-spiralnet.md`.
-  In short: build `web/client/dist-site/` with `npm run build:site`, copy it into
-  `murks/` in matts4242/spiraloutweb (keep `murks/.htaccess`), and open a spiraloutweb pull
-  request. **Never merge spiraloutweb pull requests.** The owner merges them, and Hostinger
-  deploys that repository's `main`.
+- **Always publish to spiralnet.io (murks.spiralnet.io). The owner asked for this on
+  8 December 2026.** Every change to the game (`core/` or `web/`) that is merged into `main`
+  goes on to the site in the same session, without waiting to be asked:
+  1. In the change itself, raise `VERSION` in `web/client/src/main.ts` (alpha 0.6 → 0.7 → ...).
+  2. After the merge, follow `docs/deploy-spiralnet.md`, "Release". Build
+     `web/client/dist-site/` with `npm run build:site` and test it. Copy it into `murks/`
+     in matts4242/spiraloutweb (keep `murks/.htaccess`), update the version and date in
+     `wargaming/index.html`, and open a spiraloutweb pull request.
+  3. Tell the owner the pull request's number and that the site changes only when they
+     merge it. If an older Murks pull request is still open there, build the new one from
+     spiraloutweb `main` anyway, cover everything since the live version in its notes, and
+     say which pull request it replaces.
+
+  **Never merge spiraloutweb pull requests.** The owner merges them, and Hostinger deploys
+  that repository's `main`.
+- **Live version:** see "Murks 1989" in spiraloutweb `main`'s `wargaming/index.html`
+  ("early alpha (0.N, date)"), or the title screen at https://murks.spiralnet.io. On
+  8 December 2026 the site was on alpha 0.4. Alpha 0.5 (spiraloutweb PR #76) and 0.6
+  (PR #81) were waiting for the owner to merge.
 - Owner's standing rules: realism over balance, always; plan changes on the project work
   board before coding; focus on the sandbox and tests.
