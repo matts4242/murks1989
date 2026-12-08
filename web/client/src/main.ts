@@ -29,7 +29,7 @@ import type { Ui } from './ui.ts';
 
 const SITE = import.meta.env.MODE === 'site'; // the alpha on spiralnet.io
 const LOCAL = import.meta.env.MODE === 'alpha' || SITE;
-const VERSION = 'alpha 0.5';
+const VERSION = 'alpha 0.6';
 const LEVY_NAMES = ['Food', 'Fuel', 'Cash', 'Men'];
 const AUTOSAVE_MIN = 15; // game minutes between autosaves while the clock runs (MRK-53)
 const OUT_VICTORY = 1;
