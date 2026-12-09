@@ -38,12 +38,11 @@ simulation runs inside the page, and the Node server is not used.
   platoon's officer, and the orders (I on a desktop) offer Insist.
 - **Not in the browser yet:** moving units to another HQ in the order of battle (MRK-36).
   The rules run in the WebAssembly build, but `core/wasm/murks_api.cpp` doesn't offer it.
-- **Live:** alpha 0.4 (spiraloutweb PR #73, merged 5 December 2026).
-- **Waiting for the owner:**
-  - alpha 0.5: spiraloutweb PR #76, branch `murks-alpha-0.5`, built from `mobile-full` at
-    `e807a71`;
-  - alpha 0.6: spiraloutweb PR #81, built from `main` after the merge. It replaces #76, so
-    merging #81 alone is enough.
+- **Live:** alpha 0.6 (spiraloutweb PR #81, merged 8 December 2026).
+- **Waiting for the owner:** alpha 0.7, spiraloutweb PR #83 (Insist and the officers in the
+  browser, murks1989 PR #25), built from `main` at `0b67ffb`.
+- **Out of date:** spiraloutweb PR #76 (alpha 0.5) is still open. 0.6 contains all of it, so
+  merging #76 would roll the site back to 0.5; close it instead.
 
 ## Release: from a merged change to the live site
 

@@ -25,7 +25,8 @@
   that repository's `main`.
 - **Live version:** see "Murks 1989" in spiraloutweb `main`'s `wargaming/index.html`
   ("early alpha (0.N, date)"), or the title screen at https://murks.spiralnet.io. On
-  8 December 2026 the site was on alpha 0.4. Alpha 0.5 (spiraloutweb PR #76) and 0.6
-  (PR #81) were waiting for the owner to merge.
+  8 December 2026 the site was on alpha 0.6 (spiraloutweb PR #81, merged). Alpha 0.7
+  (Insist, PR #83) was waiting for the owner to merge. PR #76 (alpha 0.5) is out of date:
+  merging it would roll the site back, so it should be closed, not merged.
 - Owner's standing rules: realism over balance, always; plan changes on the project work
   board before coding; focus on the sandbox and tests.
