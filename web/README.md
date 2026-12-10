@@ -52,7 +52,7 @@ below. Portrait puts the controls along the bottom, landscape down the sides.
 | Drag, pinch, double-tap | pan, zoom, zoom in |
 | Strip | play/pause, the clock, the weather, contact, the speed (1, 5, 30, 120 game min a second) |
 | Card | the selection; Hold, **Orders** (every order and the standing orders), **Details** |
-| Dock | Units (the company by team), Reports (with a count of new ones), Centre, Menu (objective, save, how to play, install, back to the title) |
+| Dock | Units (the company by team), Reports (with a count of new ones), Company, Fire, Sandbox (in a sandbox game), Map, Centre, Menu (objective, save, how to play, install, back to the title) |
 
 Reports that matter (contact, losses, an order sent) also show as toasts; tap one to jump to
 the unit.
@@ -82,10 +82,36 @@ going to ground, and costs 5 morale and 10 of his trust (below 40 he hedges a st
 quiet hours bring it back). The button is greyed out, with the reason, when there is no order
 to insist on or it already is.
 
+### The sandbox (MRK-57)
+
+**New game > Sandbox** is the contract with the sandbox tools on top and no victory or defeat,
+as in the Godot game (MRK-31). The dock gets **Sandbox** (the bar's Sandbox button on a
+desktop), whose sheet has:
+
+- **Place units:** pick the side (your company or the hostiles) and the kind (tank, mechanised
+  and rifle platoons, recon, a battery, an HQ, a supply column, engineers; the hostiles have no
+  supply columns or engineers yet), then tap the map: each tap places one on the nearest free
+  land, with that side's kit, until Done. Own units join Company Murks, hostile ones a
+  "Sandbox Hostiles" formation.
+- **Remove units:** Remove units..., then tap each one to take off (squads go with their
+  vehicles; it is no kill or loss), or remove the selection from the sheet.
+- **Start time:** 14 to 20 April 1989, any hour, until the clock first runs.
+- **Hostile AI** on or off (off: the hostiles stay where they are but still fire at what they
+  see) and **show all hostiles** (display only: your platoons still know only what they see).
+- **Weather:** clear, overcast, rain, fog, snow or mist; it goes on changing from there, and
+  rain and snow wet the ground.
+
+The sphere of influence is a sandbox in the rules too (its opening report says to add hostiles
+with the sandbox tools), so it has the same Sandbox sheet; its score still shows. Everything
+is saved with the game. `mk_sandbox` and `mk_sandbox_state` in `core/wasm/murks_api.cpp`;
+`web/client/src/sandbox.ts`; `test/sandbox.test.ts` (in `npm test`) checks the messages on
+the real simulation.
+
 The game saves itself in the browser (IndexedDB) every 15 game minutes while the clock runs
 and whenever the page is put away; the title then offers **Continue**. **New game** picks the
-scenario: the contract, or the sphere of influence (an HQ, a tank, a mech and engineers, no
-enemy, a score for the land under your influence each hour, shown in the strip). Menu has
+scenario: the contract, the sphere of influence (an HQ, a tank, a mech and engineers, no
+enemy, a score for the land under your influence each hour, shown in the strip), or the
+sandbox (see above). Menu has
 the objective, Save now and Back to the title. A finished contract is not kept.
 
 ```

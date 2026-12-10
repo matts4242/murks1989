@@ -6,7 +6,8 @@
   `extension/`, `SConstruct`, `godot-cpp/`) is retired: don't add features to it, export
   it or deploy it.
 - `web/` is on `main` (merged from `mobile-full` on 7 December 2026). The save format is
-  v24. Officers and Insist are in the browser (MRK-74, alpha 0.7). HQ links (MRK-36) run in
+  v24. Officers and Insist are in the browser (MRK-74, alpha 0.7), and so is the sandbox
+  (MRK-57, alpha 0.8). HQ links (MRK-36) run in
   the rules but aren't in the browser's interface (`core/wasm/murks_api.cpp`, `web/`) yet.
 - **Always publish to spiralnet.io (murks.spiralnet.io). The owner asked for this on
   8 December 2026.** Every change to the game (`core/` or `web/`) that is merged into `main`
@@ -25,8 +26,8 @@
   that repository's `main`.
 - **Live version:** see "Murks 1989" in spiraloutweb `main`'s `wargaming/index.html`
   ("early alpha (0.N, date)"), or the title screen at https://murks.spiralnet.io. On
-  8 December 2026 the site was on alpha 0.6 (spiraloutweb PR #81, merged). Alpha 0.7
-  (Insist, PR #83) was waiting for the owner to merge. PR #76 (alpha 0.5) is out of date:
-  merging it would roll the site back, so it should be closed, not merged.
+  10 December 2026 the site was on alpha 0.7 (Insist, spiraloutweb PR #83, merged 9 December).
+  PR #76 (alpha 0.5) was closed unmerged. Alpha 0.8 (the sandbox, murks1989 PR #27) is the
+  next release.
 - Owner's standing rules: realism over balance, always; plan changes on the project work
   board before coding; focus on the sandbox and tests.

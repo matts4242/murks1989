@@ -1,7 +1,8 @@
 // The desktop layout (MRK-46/50, kept for big screens with a mouse by the user's choice in
 // MRK-51): a bar along the top, the unit list on the left, the unit panel on the right,
 // reports bottom left. Left-click selects, right-click orders: a move to a hex, or, on another
-// of your units, follow it in formation.
+// of your units, follow it in formation. In a sandbox (MRK-57) the bar's Sandbox button opens
+// the sandbox tools in the side panel.
 
 import type { Hex } from '../../shared/hex.ts';
 import { MoveMode } from '../../shared/murks.ts';
@@ -13,6 +14,7 @@ import {
 import { companyButton, companyHtml, fireHtml, pickHtml, placeHtml, type CompanyHooks } from './company.ts';
 import { hexIntelHtml, mapSheetHtml, toolActive, toolCardHtml, tools, toolsButton, toolsTap, type ToolHooks } from './maptools.ts';
 import { detailsHtml, ordersHtml } from './details.ts';
+import { sandboxButton, sandboxHtml, type SandboxHooks } from './sandbox.ts';
 import type { Ui } from './ui.ts';
 
 const WEATHER = ['clear', 'overcast', 'rain', 'fog', 'snow', 'mist'];
@@ -33,7 +35,7 @@ export function desktopUi(): Ui {
   let detailsOpen = false;
   let lastDetail = '';
   // The company/fire panel: what it shows ('' closed), and the place on its place page.
-  let panel: '' | 'company' | 'place' | 'fire' | 'map' = '';
+  let panel: '' | 'company' | 'place' | 'fire' | 'map' | 'sandbox' = '';
   let lastHex: Hex | null = null; // the hex last clicked on open map: its terrain in the Map panel
   let placeId = -1;
   let lastPanel = '';
@@ -51,7 +53,8 @@ export function desktopUi(): Ui {
       $('weather').textContent = `${WEATHER[v.weather] ?? ''}, visibility ${(v.visibility_m / 1000).toFixed(1)} km`;
     }
     const o = v?.objective;
-    $('objective').textContent = !o ? '' : o.points !== undefined
+    $('btn-sandbox').classList.toggle('hidden', !v?.sandbox || state.seat !== 0);
+    $('objective').textContent = v?.sandbox && o?.points === undefined ? 'Sandbox: no victory or defeat' : !o ? '' : o.points !== undefined
       ? `Influence ${Math.round(o.influence_km2 ?? 0)} km\u00b2 · score ${Math.round(o.points).toLocaleString('en')}`
       : `${o.enemy ?? 'Enemy'}: ${o.enemy_effective}/${o.enemy_start} · yours ${o.own_effective}/${o.own_start}`;
     $('contact').classList.toggle('hidden', !state.capped);
@@ -173,12 +176,26 @@ export function desktopUi(): Ui {
     },
   };
 
+  const sandboxHooks: SandboxHooks = {
+    open() {
+      openPanel('sandbox');
+    },
+    close() {
+      showPanel();
+    },
+    render() {
+      showPanel();
+      state.dirty = true;
+    },
+  };
+
   const openPanel = (which: typeof panel) => {
     panel = which;
     lastPanel = '';
     state.companyOpen = !!which;
     if (which === 'company' || which === 'place') send({ t: 'company' });
     if (which === 'fire') send({ t: 'firestate' });
+    if (which === 'sandbox') send({ t: 'sbstate' });
     showPanel();
   };
 
@@ -190,6 +207,7 @@ export function desktopUi(): Ui {
     $('btn-company').classList.toggle('on', panel === 'company' || panel === 'place');
     $('btn-fire').classList.toggle('on', panel === 'fire');
     $('btn-map').classList.toggle('on', panel === 'map');
+    $('btn-sandbox').classList.toggle('on', panel === 'sandbox');
     document.body.classList.toggle('picking', !!state.pick || toolActive());
     if (!open) return;
     let title = '', html = '';
@@ -197,7 +215,8 @@ export function desktopUi(): Ui {
       title = 'Map tools';
       html = toolCardHtml().replace(/Tap /g, 'Click ').replace(/tap /g, 'click ');
     } else if (state.pick) {
-      title = state.pick.kind === 'route' ? 'New supply route' : state.pick.kind === 'plan' ? 'New fire plan' : 'Fire support';
+      const k = state.pick.kind;
+      title = k === 'route' ? 'New supply route' : k === 'plan' ? 'New fire plan' : k === 'fire' ? 'Fire support' : 'Sandbox';
       html = pickHtml().replace('Tap the map', 'Click the map').replace(/Tap /g, 'Click ').replace(/tap /g, 'click ');
     } else if (panel === 'company') {
       title = 'The company';
@@ -207,6 +226,9 @@ export function desktopUi(): Ui {
       html = mapSheetHtml().replace(/Tap /g, 'Click ').replace(/tap /g, 'click ').replace(/tapped/g, 'clicked')
         + (lastHex ? `<div class="o-h">Terrain at hex ${lastHex.col},${lastHex.row}</div>${hexIntelHtml(lastHex)}
           <div class="o-grid"><button class="o-btn" data-tool="ruler" data-col="${lastHex.col}" data-row="${lastHex.row}"><b>Measure from here</b></button><button class="o-btn" data-tool="sight" data-col="${lastHex.col}" data-row="${lastHex.row}"><b>Sight from here</b></button></div>` : '<p class="o-note">Click open map to read the ground there.</p>');
+    } else if (panel === 'sandbox') {
+      title = 'Sandbox';
+      html = sandboxHtml().replace(/tap the map/g, 'click the map').replace(/each tap/g, 'each click').replace(/tap them/g, 'click them');
     } else if (panel === 'place') {
       title = placeById(placeId)?.name ?? 'Place';
       html = `<button class="back" data-act="to-company">← The company</button>${placeHtml(placeId)}`;
@@ -254,6 +276,7 @@ export function desktopUi(): Ui {
         if (!b) return;
         if (b.dataset.act === 'to-company') return openPanel('company');
         if (toolsButton(b, toolHooks)) return showPanel();
+        if (sandboxButton(b, sandboxHooks)) return showPanel();
         if (companyButton(b, hooks)) showPanel();
       });
       $('company-close').onclick = () => {
@@ -267,6 +290,7 @@ export function desktopUi(): Ui {
       $('btn-company').onclick = () => openPanel(panel === 'company' || panel === 'place' ? '' : 'company');
       $('btn-fire').onclick = () => openPanel(panel === 'fire' ? '' : 'fire');
       $('btn-map').onclick = () => openPanel(panel === 'map' ? '' : 'map');
+      $('btn-sandbox').onclick = () => openPanel(panel === 'sandbox' ? '' : 'sandbox');
       if (state.seat !== 0) $('btn-company').classList.add('hidden');
       for (const id of ['bar', 'units', 'detail', 'reports', 'status']) $(id).classList.remove('hidden');
       $('side-name').textContent = SEAT_NAMES[state.seat];
@@ -291,7 +315,7 @@ export function desktopUi(): Ui {
       showDetail();
     },
     onCompany() {
-      if (panel) showPanel();
+      if (panel || state.pick) showPanel();
     },
     onMapTools() {
       if (panel === 'map' || toolActive()) showPanel();
@@ -321,7 +345,11 @@ export function desktopUi(): Ui {
         const h = r.hexAt(sx, sy);
         const p = state.pick;
         const place = h ? placeAt(h) : undefined;
-        if (h && p.kind === 'route' && (!place || !place.own)) {
+        if (p.kind === 'sbx-remove') {
+          const hit = r.unitAt(state.view?.units ?? [], sx, sy);
+          if (h && hit && !hit.ghost) pickTap(h, hit.id);
+          else ui.report({ text: 'No unit there: click the unit to remove.', notice: true });
+        } else if (h && p.kind === 'route' && (!place || !place.own)) {
           ui.report({ text: !place ? 'Not a place: click a town, a farm or a depot.' : `${place.name} is not yours.`, notice: true });
         } else if (h) {
           pickTap(h);

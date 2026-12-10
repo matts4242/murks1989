@@ -157,11 +157,17 @@ installs as a full-screen app and plays offline.
 
 The full game is coming to the phone in steps (MRK-48 roadmap). So far: every order and the
 standing orders, the unit details with each platoon's officer, Insist (MRK-74), saves with
-Continue, and the choice of scenario (the contract, or the sphere of influence).
+Continue, the choice of scenario (the contract, the sphere of influence, or the sandbox), and
+the sandbox tools (MRK-57): place and remove units for either side, the start time, the
+hostile AI, show all hostiles, the weather.
 
 ![Web alpha on a phone: the orders sheet](docs/screenshots/78_web_phone_orders.png)
 
 ![Web alpha on a phone: Continue a saved game, or pick a scenario](docs/screenshots/79_web_phone_continue.png)
+
+![Web alpha on a phone: the Sandbox sheet](docs/screenshots/80_web_phone_sandbox.png)
+
+![Web alpha on a phone: a hostile tank platoon placed with a tap](docs/screenshots/81_web_phone_sandbox_place.png)
 
 ![Web trial: the company at Sulechów with a move order on its way](docs/screenshots/70_web_company_order.png)
 

@@ -152,6 +152,20 @@ int main() {
         check(!l.load_state(old.data(), old.size(), &err), "a v9 save is refused");
     }
 
+    // The kinds of unit, as the browser's Sandbox sheet lists them (MRK-57): every kind has a
+    // label and the company's equipment; the hostiles have none for supply or engineers.
+    {
+        int kinds = 0, hostile = 0;
+        for (int k = 0; k < World::SB_KIND_COUNT; ++k) {
+            const char *label = nullptr, *own = nullptr, *host = nullptr;
+            if (World::sandbox_kit(k, &label, &own, &host) && label && *label && own && *own) ++kinds;
+            if (host) ++hostile;
+            if (k == World::SB_SUPPLY || k == World::SB_ENGINEERS) check(!host, "sandbox_kit: no hostile supply columns or engineers");
+        }
+        check(kinds == World::SB_KIND_COUNT && hostile == World::SB_KIND_COUNT - 2, "sandbox_kit: every kind named and equipped, six for the hostiles");
+        check(!World::sandbox_kit(-1, nullptr, nullptr, nullptr) && !World::sandbox_kit(World::SB_KIND_COUNT, nullptr, nullptr, nullptr), "sandbox_kit: no kind outside the list");
+    }
+
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }
