@@ -43,8 +43,8 @@ simulation runs inside the page, and the Node server is not used.
   The rules run in the WebAssembly build, but `core/wasm/murks_api.cpp` doesn't offer it.
 - **Live:** alpha 0.7 (spiraloutweb PR #83, merged 9 December 2026). The old alpha 0.5 pull
   request (#76) was closed unmerged.
-- **Next:** alpha 0.8, the sandbox (murks1989 PR #27), published to spiraloutweb once it is
-  merged.
+- **Waiting for the owner:** alpha 0.8, spiraloutweb PR #86 (the sandbox in the browser,
+  murks1989 PR #27), built from `main` at `6f4693b`.
 
 ## Release: from a merged change to the live site
 
