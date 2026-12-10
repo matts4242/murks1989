@@ -681,6 +681,23 @@ try {
     check(/Placed S Rifle 1\./.test(placed ?? ''), `desktop: a click places a rifle platoon (${placed})`);
     await settle(dp);
     await dp.screenshot({ path: OUT + PREFIX + '35_desktop_sandbox.png' });
+    // Ins turns placing off; select the new platoon and Del removes it; Ins arms the last kind again.
+    await dp.keyboard.press('Insert');
+    await dp.waitForFunction(() => !(window as any).murks.pick, { timeout: 3000 });
+    const rifle = await dp.evaluate(() => {
+      const m = (window as any).murks;
+      const u = m.view.units.find((u: any) => u.own && u.name === 'S Rifle 1');
+      const r = m.renderer;
+      return { id: u.id, x: r.toScreenX(500 * (u.col + 0.5 * (u.row & 1)) + 250), y: r.toScreenY((500 / Math.sqrt(3)) * (1.5 * u.row + 1)) };
+    });
+    await dp.mouse.click(Math.round(rifle.x), Math.round(rifle.y));
+    await dp.waitForFunction((id) => (window as any).murks.selected === id, { timeout: 3000 }, rifle.id);
+    await dp.keyboard.press('Delete');
+    await dp.waitForFunction((id) => !(window as any).murks.view.units.some((u: any) => u.id === id && !u.ghost), { timeout: 5000 }, rifle.id);
+    check(true, 'desktop: Del removes the selected platoon');
+    await dp.keyboard.press('Insert');
+    await dp.waitForFunction(() => /Place: your rifle platoon/.test(document.getElementById('company-body')!.textContent ?? ''), { timeout: 3000 });
+    check(true, 'desktop: Ins arms placing again, with the kind last picked');
     await dp.close();
   }
 } catch (e) {

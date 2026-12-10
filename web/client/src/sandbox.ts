@@ -14,8 +14,10 @@ export const SIDES = ['Your company', 'Hostiles'];
 const KIND_NAMES = ['Tank platoon', 'Mechanised platoon', 'Rifle platoon', 'Recon section', 'Artillery battery', 'Headquarters', 'Supply column', 'Engineers'];
 const kindName = (kind: number, label?: string) => KIND_NAMES[kind] ?? label ?? 'Unit';
 
-// The side units are placed for, as last chosen in the sheet.
+// The side and kind units are placed as, as last chosen in the sheet (Ins on a desktop).
 let side = 0;
+let lastKind = 0;
+const sandboxOn = () => !!state.view?.sandbox && state.seat === 0;
 
 const btn = (attrs: string, label: string, hint = '', disabled = false) =>
   `<button class="o-btn" ${attrs}${disabled ? ' disabled' : ''}><b>${label}</b>${hint ? `<small>${hint}</small>` : ''}</button>`;
@@ -101,7 +103,8 @@ export function sandboxButton(b: HTMLElement, hooks: SandboxHooks): boolean {
     return true;
   }
   if (d.sbxPlace !== undefined) {
-    state.pick = { kind: 'sbx-place', side, type: Number(d.sbxPlace), placed: 0 };
+    lastKind = Number(d.sbxPlace);
+    state.pick = { kind: 'sbx-place', side, type: lastKind, placed: 0 };
     hooks.close();
     return true;
   }
@@ -126,19 +129,31 @@ export function sandboxButton(b: HTMLElement, hooks: SandboxHooks): boolean {
       state.pick = { kind: 'sbx-remove', removed: 0 };
       hooks.close();
       return true;
-    case 'sbx-remove-sel': {
-      const rm = removable();
-      if (rm) for (const id of rm.ids) send({ t: 'sandbox', op: SBX.Remove, a: id });
-      clearSelection();
+    case 'sbx-remove-sel':
+      removeSelection();
       hooks.render();
       return true;
-    }
     case 'sbx-open':
       state.pick = null;
       hooks.open();
       return true;
   }
   return false;
+}
+
+// Desktop keys (sandbox only). Ins: placing on or off, with the side and kind last picked.
+// Del: remove the selection. False when not in a sandbox, or nothing to remove.
+export function togglePlace(): boolean {
+  if (!sandboxOn()) return false;
+  state.pick = state.pick?.kind === 'sbx-place' ? null : { kind: 'sbx-place', side, type: lastKind, placed: 0 };
+  return true;
+}
+export function removeSelection(): boolean {
+  const rm = removable();
+  if (!sandboxOn() || !rm) return false;
+  for (const id of rm.ids) send({ t: 'sandbox', op: SBX.Remove, a: id });
+  clearSelection();
+  return true;
 }
 
 // The notice for a sandbox answer; a placing or removing pick counts it.

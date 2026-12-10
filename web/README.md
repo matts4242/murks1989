@@ -150,6 +150,7 @@ start it or change the speed.
 | Shift / Ctrl / Alt + right-click | careful / assault / road march |
 | H | hold |
 | I | insist: the officers carry out the orders under way or on their way as given |
+| Ins / Del | sandbox only: placing on or off (the side and kind last picked in the panel); remove the selection |
 | Space, 1-4 | pause / resume, speed 1, 5, 30 or 120 game minutes a second |
 | C | centre on the selected unit |
 

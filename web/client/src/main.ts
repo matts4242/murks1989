@@ -21,7 +21,7 @@ import { onToolsMessage, stopTools, tools, toolsOverlay, toolsPoll } from './map
 import { desktopUi } from './desktop.ts';
 import { registerWorker, watchInstall } from './install.ts';
 import { prepareLocal, type LocalGame, type ScenarioName } from './local.ts';
-import { sandboxNotice } from './sandbox.ts';
+import { removeSelection, sandboxNotice, togglePlace } from './sandbox.ts';
 import { clearSave, readSave, writeSave } from './saves.ts';
 import { loadServerMap } from './mapdata.ts';
 import { mobileUi } from './mobile.ts';
@@ -526,6 +526,12 @@ function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
       case '-': r.zoomAt(r.width / 2, r.height / 2, 0.8); break;
       case 'h': case 'H': sendHold(); break;
       case 'i': case 'I': sendCmd(CMD.Insist); break; // the officers carry out the orders as given
+      case 'Insert': // the sandbox (MRK-57): placing on or off
+        if (togglePlace()) ui.onSelection();
+        break;
+      case 'Delete': // the sandbox: remove the selection
+        if (removeSelection()) ui.onSelection();
+        break;
       case 'c': case 'C': {
         const u = orderUnit();
         if (u) r.centerOn(u.col, u.row);
