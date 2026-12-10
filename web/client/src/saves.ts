@@ -8,7 +8,7 @@ const KEY = 'auto';
 
 export interface SaveRecord {
   version: string;   // the build's simulation version (__FILES_V__); another build may not read it
-  scenario: string;  // 'contract' | 'influence'
+  scenario: string;  // 'contract' | 'influence' | 'sandbox'
   time: number;      // game minutes
   clock: string;     // "14 Apr 1989 09:30"
   saved: number;     // Date.now() when written

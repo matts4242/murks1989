@@ -152,7 +152,9 @@ body.m-sheet-open #m-toasts { display: none; }
 /* ---- landscape: the dock becomes a rail on the left, the card and sheets sit at the side ---- */
 @media (orientation: landscape) {
   #m-dock { top: calc(var(--m-strip) + var(--sat)); bottom: 0; right: auto; width: calc(var(--m-rail) + var(--sal)); height: auto; flex-direction: column; justify-content: flex-start; border-top: 0; border-right: 1px solid var(--m-line); padding: 6px 0 var(--sab) var(--sal); }
-  #m-dock button { flex: 1 1 0; max-height: 64px; min-height: 44px; }
+  #m-dock button { flex: 1 1 0; max-height: 64px; min-height: 0; gap: 2px; }
+  /* Eight buttons in a sandbox (MRK-57): on a short screen they shrink to fit the rail. */
+  #m-dock button svg { flex: 0 1 24px; min-height: 16px; }
   #m-card { left: auto; right: calc(6px + var(--sar)); top: calc(var(--m-strip) + var(--sat) + 6px); bottom: calc(6px + var(--sab)); width: min(360px, 44vw); max-height: none; }
   #m-sheet { left: calc(var(--m-rail) + var(--sal)); right: auto; top: calc(var(--m-strip) + var(--sat)); bottom: 0; width: min(420px, 55vw); max-height: none; border-radius: 0 14px 14px 0; }
   #m-toasts { left: calc(var(--m-rail) + var(--sal) + 8px); right: auto; width: min(460px, 50vw); align-items: stretch; }
@@ -235,3 +237,8 @@ body.m-sheet-open #m-toasts { display: none; }
 .t-intel td { font-size: 13px; }
 #m-card .o-seg-row { margin: 6px 0; }
 .o-grid.c-shop { grid-template-columns: 1fr; }
+
+/* ---- the sandbox (MRK-57) ---- */
+.o-seg-row.sbx-days { display: grid; grid-template-columns: repeat(4, 1fr); }
+.o-seg-row.sbx-hours { display: grid; grid-template-columns: repeat(6, 1fr); }
+.o-seg-row.sbx-days button, .o-seg-row.sbx-hours button { min-width: 0; padding: 0 4px; font-variant-numeric: tabular-nums; }

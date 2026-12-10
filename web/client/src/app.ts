@@ -5,8 +5,8 @@
 import { hexCenterX, hexCenterY, type Hex } from '../../shared/hex.ts';
 import { MoveMode } from '../../shared/murks.ts';
 import {
-  CMD, type ClientMessage, type CompanyData, type FireState, type GameEvent, type Place, type SeatInfo, type TeamView,
-  type UnitInfo, type UnitView, type View, type RoutePlan, type Wp,
+  CMD, SBX, type ClientMessage, type CompanyData, type FireState, type GameEvent, type Place, type SeatInfo, type TeamView,
+  type UnitInfo, type UnitView, type View, type RoutePlan, type SandboxState, type Wp,
 } from '../../shared/protocol.ts';
 import { hexDistance } from '../../shared/hex.ts';
 import type { LoadedMap } from './mapdata.ts';
@@ -43,10 +43,12 @@ export const state = {
   info: new Map<number, UnitInfo>(), // unit details as last asked for (MRK-52)
   company: null as CompanyData | null, // stores, places, supply routes (MRK-55)
   fire: null as FireState | null,      // fire requests, plans, guns (MRK-54)
+  sandbox: null as SandboxState | null, // the sandbox's tools and settings (MRK-57)
   influence: null as { col: number; row: number; w: number; h: number; mask: Uint8Array } | null,
   layers: { influence: true },
   // A map pick under way: a supply route (source, then destination), a fire plan's targets,
-  // or (desktop) the next click calls for fire / fires blind.
+  // (desktop) the next click calls for fire / fires blind, or the sandbox places or removes
+  // units with each tap.
   pick: null as Pick | null,
   companyOpen: false,                  // a company or fire sheet/panel is open: refresh faster
   // Routes (MRK-56): waypoints laid before the destination waiting for Send, and the route the
@@ -60,7 +62,9 @@ export const state = {
 export type Pick =
   | { kind: 'route'; source: number }
   | { kind: 'plan'; targets: [number, number][]; pool: number; cycles: number; at: number }
-  | { kind: 'fire'; blind: boolean };
+  | { kind: 'fire'; blind: boolean }
+  | { kind: 'sbx-place'; side: number; type: number; placed: number }
+  | { kind: 'sbx-remove'; removed: number };
 
 export function send(msg: ClientMessage): void {
   state.send(msg);
@@ -309,10 +313,19 @@ export function callFire(col: number, row: number, blind: boolean): void {
   if (u) send({ t: 'fire', kind: blind ? 2 : 1, a: u.id, col, row });
 }
 
-// A tap on the map during a pick. Returns true when the tap was the pick's.
-export function pickTap(h: { col: number; row: number }): boolean {
+// A tap on the map during a pick (`unit`: the unit tapped, for removing it in the sandbox).
+// Returns true when the tap was the pick's.
+export function pickTap(h: { col: number; row: number }, unit = -1): boolean {
   const p = state.pick;
   if (!p) return false;
+  if (p.kind === 'sbx-place') {
+    send({ t: 'sandbox', op: SBX.Place, a: p.side, b: p.type, c: h.col, d: h.row });
+    return true;
+  }
+  if (p.kind === 'sbx-remove') {
+    if (unit >= 0) send({ t: 'sandbox', op: SBX.Remove, a: unit });
+    return true;
+  }
   if (p.kind === 'route') {
     const place = placeAt(h);
     if (p.source < 0) {
@@ -344,7 +357,7 @@ export function savePlan(): void {
 }
 
 // Keeps the company and fire support data fresh (more often while their sheet is open).
-let lastCompany = -1e9, lastFire = -1e9, lastInfluence = -1e9;
+let lastCompany = -1e9, lastFire = -1e9, lastInfluence = -1e9, lastSandbox = -1e9;
 export function poll(): void {
   if (state.seat < 0 || !state.view) return;
   askPlan();
@@ -352,6 +365,10 @@ export function poll(): void {
   if (state.seat === 0 && t - lastCompany > (state.companyOpen || state.pick ? 2000 : 6000)) {
     lastCompany = t;
     send({ t: 'company' });
+  }
+  if (state.seat === 0 && state.view.sandbox && t - lastSandbox > (state.companyOpen || !state.sandbox ? 2000 : 10000)) {
+    lastSandbox = t;
+    send({ t: 'sbstate' });
   }
   if (t - lastFire > (state.companyOpen ? 1500 : 4000)) {
     lastFire = t;

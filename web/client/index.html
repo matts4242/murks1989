@@ -27,6 +27,7 @@
     <button id="btn-company" class="bar-btn">Company</button>
     <button id="btn-fire" class="bar-btn">Fire</button>
     <button id="btn-map" class="bar-btn">Map</button>
+    <button id="btn-sandbox" class="bar-btn hidden">Sandbox</button>
     <button id="btn-units" class="fold">Units</button>
     <button id="btn-reports" class="fold">Reports</button>
     <span id="seats"></span>
@@ -74,7 +75,13 @@
             <b>Sphere of influence</b>
             <span>An HQ, a tank platoon, a mech platoon and engineers, and no enemy. Make the district yours: every hour
             scores the square kilometres your units have been on in the last day or had in sight in the last 12 hours,
-            and round the places you hold. No end, only the score.</span>
+            and round the places you hold. No end, only the score. The sandbox tools can add hostiles.</span>
+          </button>
+          <button class="scn" data-scn="sandbox" role="radio" aria-checked="false">
+            <b>Sandbox</b>
+            <span>The contract with the sandbox tools, for trying things out: put units of either side on the map and
+            take them off, set the start time and the weather, switch the enemy's AI off, and see every hostile. No
+            victory or defeat.</span>
           </button>
         </div>
         <p class="hint">Orders go down the chain of command, so they arrive after a delay; the clock runs in real time

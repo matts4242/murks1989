@@ -14,6 +14,10 @@
 // The company (MRK-55) and fire support (MRK-54): Company and Fire in the dock open their
 // sheets; a place tapped on the map shows on the card and opens its page. A new supply route or
 // fire plan is picked on the map with the card guiding it.
+//
+// The sandbox (MRK-57): in a sandbox game the dock has Sandbox, whose sheet places and removes
+// units (each tap on the map places one, or takes the unit tapped off), sets the start time, the
+// hostile AI, the weather and whether every hostile is shown.
 
 import type { Hex } from '../../shared/hex.ts';
 import { MoveMode } from '../../shared/murks.ts';
@@ -26,6 +30,7 @@ import {
 import { companyButton, companyHtml, fireHtml, pickHtml, placeHtml, type CompanyHooks } from './company.ts';
 import { hexIntelHtml, mapSheetHtml, toolActive, toolCardHtml, tools, toolsButton, toolsTap, type ToolHooks } from './maptools.ts';
 import { detailsHtml, ordersHtml } from './details.ts';
+import { sandboxButton, sandboxHtml, type SandboxHooks } from './sandbox.ts';
 import { unitState } from './desktop.ts';
 import { install } from './install.ts';
 import type { Ui } from './ui.ts';
@@ -56,6 +61,7 @@ const ICONS = {
   company: '<path d="M6 21V3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M7 4h11l-3 4 3 4H7z"/>',
   map: '<path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="M3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>',
   fire: '<circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="1.8"/>',
+  sandbox: '<rect x="3.5" y="3.5" width="17" height="17" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7.5v9M7.5 12h9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
 };
 const icon = (name: keyof typeof ICONS) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">${ICONS[name]}</svg>`;
 const TOAST_MS = 3800;
@@ -69,7 +75,7 @@ export interface MobileOptions {
 export function mobileUi(opts: MobileOptions): Ui {
   const reports: Report[] = [];
   let unread = 0;
-  let sheet: '' | 'units' | 'reports' | 'menu' | 'pick' | 'orders' | 'details' | 'company' | 'place' | 'fire' | 'map' = '';
+  let sheet: '' | 'units' | 'reports' | 'menu' | 'pick' | 'orders' | 'details' | 'company' | 'place' | 'fire' | 'map' | 'sandbox' = '';
   let detailId = -1;        // the unit the details sheet shows
   let placeId = -1;         // the place the place sheet shows
   let lastInfoAsk = 0;
@@ -81,9 +87,11 @@ export function mobileUi(opts: MobileOptions): Ui {
   // The scenario's objective and the score, for the menu.
   const objectiveHtml = () => {
     const o = state.view?.objective;
+    const tools = state.view?.sandbox ? '<p class="m-note">Sandbox in the dock places and removes units, and sets the start time, the hostiles and the weather.</p>' : '';
+    if (o?.points === undefined && state.view?.sandbox) return `<h3>Sandbox</h3><p class="m-note">No victory or defeat.</p>${tools}`;
     if (!o) return '';
     if (o.points !== undefined) {
-      return `<h3>Sphere of influence</h3><p class="m-note"><b>${Math.round(o.influence_km2 ?? 0)} km\u00b2</b> under your influence now (${Math.round(o.held_km2 ?? 0)} held, ${Math.round(o.watched_km2 ?? 0)} in sight${o.contested_km2 ? `, ${Math.round(o.contested_km2)} contested` : ''}). Score: <b>${Math.round(o.points).toLocaleString('en')}</b>, a point for each km\u00b2 every hour.</p>`;
+      return tools + `<h3>Sphere of influence</h3><p class="m-note"><b>${Math.round(o.influence_km2 ?? 0)} km\u00b2</b> under your influence now (${Math.round(o.held_km2 ?? 0)} held, ${Math.round(o.watched_km2 ?? 0)} in sight${o.contested_km2 ? `, ${Math.round(o.contested_km2)} contested` : ''}). Score: <b>${Math.round(o.points).toLocaleString('en')}</b>, a point for each km\u00b2 every hour.</p>`;
     }
     return `<h3>The contract</h3><p class="m-note">Break the <b>${escapeHtml(o.enemy ?? 'enemy')}</b>: ${o.enemy_effective ?? '?'} of its ${o.enemy_start ?? '?'} fighting platoons still above 30%. Yours: <b>${o.own_effective} of ${o.own_start}</b> (keep at least three).</p>`;
   };
@@ -112,6 +120,7 @@ export function mobileUi(opts: MobileOptions): Ui {
         <button data-act="reports">${icon('reports')}<span>Reports</span><i id="m-badge" class="hidden"></i></button>
         ${state.seat === 0 ? `<button data-act="company">${icon('company')}<span>Company</span></button>` : ''}
         <button data-act="fire">${icon('fire')}<span>Fire</span></button>
+        ${state.seat === 0 ? `<button data-act="sandbox" class="hidden">${icon('sandbox')}<span>Sandbox</span></button>` : ''}
         <button data-act="map">${icon('map')}<span>Map</span></button>
         <button data-act="centre">${icon('centre')}<span>Centre</span></button>
         <button data-act="menu">${icon('menu')}<span>Menu</span></button>
@@ -153,7 +162,8 @@ export function mobileUi(opts: MobileOptions): Ui {
       const parts = v.clock.split(' ');
       q('#m-time').textContent = parts[parts.length - 1] ?? v.clock;
       q('#m-date').textContent = parts.slice(0, -1).join(' ') + (v.night ? ' · night' : '');
-      q('#m-weather').textContent = `${WEATHER[v.weather] ?? ''} · ${(v.visibility_m / 1000).toFixed(0)} km`;
+      const vis = v.visibility_m < 1000 ? `${Math.max(50, Math.round(v.visibility_m / 50) * 50)} m` : `${(v.visibility_m / 1000).toFixed(0)} km`;
+      q('#m-weather').textContent = `${WEATHER[v.weather] ?? ''} · ${vis}`;
     }
     const pts = v?.objective?.points;
     q('#m-score').classList.toggle('hidden', pts === undefined);
@@ -241,6 +251,30 @@ export function mobileUi(opts: MobileOptions): Ui {
       if (sheet) renderSheet();
       state.dirty = true;
     },
+  };
+
+  const sandboxHooks: SandboxHooks = {
+    open() {
+      openSheet('sandbox');
+      changed();
+    },
+    close() {
+      openSheet('');
+      clearSelection();
+      hexInfo = null;
+      changed();
+    },
+    render() {
+      renderCard();
+      if (sheet) renderSheet();
+      state.dirty = true;
+    },
+  };
+
+  // The Sandbox button shows in a sandbox game only.
+  const showSandboxButton = () => {
+    const b = root?.querySelector('#m-dock [data-act="sandbox"]');
+    b?.classList.toggle('hidden', !state.view?.sandbox);
   };
 
   const renderCard = () => {
@@ -346,6 +380,7 @@ export function mobileUi(opts: MobileOptions): Ui {
     const b = (ev.target as HTMLElement).closest('button');
     if (!b) return;
     if (toolsButton(b, toolHooks)) return changed();
+    if (sandboxButton(b, sandboxHooks)) return changed();
     if (companyButton(b, hooks)) return changed();
     if (b.dataset.mode !== undefined && state.pending) {
       state.pending.mode = Number(b.dataset.mode) as MoveMode;
@@ -436,9 +471,10 @@ export function mobileUi(opts: MobileOptions): Ui {
   const openSheet = (which: typeof sheet) => {
     sheet = which;
     lastSheet = '';
-    state.companyOpen = which === 'company' || which === 'place' || which === 'fire';
+    state.companyOpen = which === 'company' || which === 'place' || which === 'fire' || which === 'sandbox';
     if (which === 'company' || which === 'place') send({ t: 'company' });
     if (which === 'fire') send({ t: 'firestate' });
+    if (which === 'sandbox') send({ t: 'sbstate' });
     confirmRestart = false;
     if (which === 'reports') {
       unread = 0;
@@ -508,6 +544,9 @@ export function mobileUi(opts: MobileOptions): Ui {
     } else if (sheet === 'fire') {
       title.textContent = 'Fire support';
       body.innerHTML = fireHtml();
+    } else if (sheet === 'sandbox') {
+      title.textContent = 'Sandbox';
+      body.innerHTML = sandboxHtml();
     } else if (sheet === 'pick') {
       title.textContent = 'Which one?';
       body.innerHTML = picks.map((u) => (u.own ? unitRow(u) : `<button class="m-unit" data-unit="${u.id}">${typeTag(u)}<span class="n foe">${escapeHtml(u.ghost ? 'Enemy, last seen' : u.name ?? 'Enemy')}</span></button>`)).join('');
@@ -530,6 +569,7 @@ export function mobileUi(opts: MobileOptions): Ui {
           <li><b>Map:</b> drag to pan, pinch to zoom. Units shows your company; Centre jumps to the selection or the HQ.</li>
           <li><b>Time:</b> the clock runs in real time at the speed you pick; it slows to ${SPEEDS[CONTACT_CAP]} min/s in contact.</li>
           <li><b>Fire support:</b> with a platoon selected, tap the target, then Call for fire. Select the guns to fire blind. Fire shows the missions and fire plans.</li>
+          ${state.view?.sandbox ? '<li><b>Sandbox:</b> pick a unit and a side in the Sandbox sheet, then tap the map to place it. Remove units the same way. Set the start time before you run the clock.</li>' : ''}
           ${state.seat === 0 ? '<li><b>The company:</b> stores, supply routes and your places. Tap a town on the map to open it: train militia, requisition, start a supply route.</li>' : ''}
         </ul>
         ${opts.local && confirmRestart ? '<p class="m-note">Go back to the title? The game is saved first, so Continue brings you back here.</p><div class="m-row"><button class="m-ghost" data-act="restart-no">Keep playing</button><button class="m-go" data-act="restart-yes">Back to the title</button></div>' : ''}
@@ -556,6 +596,10 @@ export function mobileUi(opts: MobileOptions): Ui {
     if (!b) return;
     if (b.dataset.act === 'to-company') return openSheet('company');
     if (toolsButton(b, toolHooks)) return;
+    if (sandboxButton(b, sandboxHooks)) {
+      if (sheet) renderSheet();
+      return;
+    }
     if (companyButton(b, hooks)) {
       if (sheet) renderSheet();
       return;
@@ -720,10 +764,12 @@ export function mobileUi(opts: MobileOptions): Ui {
       document.body.classList.add('mobile');
       build();
       showClock();
+      showSandboxButton();
       renderCard();
     },
     onView() {
       showClock();
+      showSandboxButton();
       // A selected unit that is gone (destroyed) ends the selection.
       if (state.selected >= 0 && !unitById(state.selected)) clearSelection();
       renderCard();
@@ -741,7 +787,7 @@ export function mobileUi(opts: MobileOptions): Ui {
       renderCard();
     },
     onCompany() {
-      if (sheet === 'company' || sheet === 'place' || sheet === 'fire') renderSheet();
+      if (sheet === 'company' || sheet === 'place' || sheet === 'fire' || sheet === 'sandbox') renderSheet();
       if (state.pick || hexInfo) renderCard();
     },
     onClock: showClock,
@@ -764,6 +810,18 @@ export function mobileUi(opts: MobileOptions): Ui {
         const h = r.hexAt(sx, sy);
         if (h) toolsTap(h);
         navigator.vibrate?.(10);
+        return changed();
+      }
+      if (state.pick?.kind === 'sbx-remove') {
+        // The unit under the finger (the top one of a stack: tap again for the next).
+        const hit = r.unitsAt(state.view?.units ?? [], sx, sy, ui.minHit).find((u) => !u.ghost);
+        const h = r.hexAt(sx, sy);
+        if (hit && h) {
+          pickTap(h, hit.id);
+          navigator.vibrate?.(15);
+        } else {
+          toast({ text: 'No unit there: tap the unit to remove.', notice: true });
+        }
         return changed();
       }
       if (state.pick) {

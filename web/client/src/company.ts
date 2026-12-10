@@ -7,6 +7,7 @@
 import { hexDistance } from '../../shared/hex.ts';
 import { CCMD, FIRE, GARAGE, PLACE_KINDS, type Place, type Route, type Workshop } from '../../shared/protocol.ts';
 import { escapeHtml, placeById, savePlan, send, state, unitById } from './app.ts';
+import { sandboxPickHtml } from './sandbox.ts';
 
 const OWNER_NAMES: Record<number, string> = { 0: 'yours', 1: 'held by the hostiles', 2: 'held by a rival band', [-1]: 'nobody holds it, as far as you know' };
 const FS_POOLS = 3;
@@ -223,6 +224,7 @@ export function fireHtml(): string {
 export function pickHtml(): string {
   const p = state.pick;
   if (!p) return '';
+  if (p.kind === 'sbx-place' || p.kind === 'sbx-remove') return sandboxPickHtml();
   if (p.kind === 'route') {
     const src = placeById(p.source);
     if (!src) {

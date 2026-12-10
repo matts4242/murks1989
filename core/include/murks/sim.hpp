@@ -1137,6 +1137,9 @@ public:
     // Day 14..20 (April 1989) and hour 0..23; only in the sandbox and before the clock moves.
     bool set_start_time(int day, int hour);
     int sandbox_hostile_formation() const; // -1 until a hostile is placed
+    // The kit a placed unit of this kind gets: its label ("Tank") and equipment for each side
+    // (nullptr when that side cannot have it). False for a kind out of range.
+    static bool sandbox_kit(int kind, const char **label, const char **own_equip, const char **hostile_equip);
 
     // The seat of the company (see SeatStage).
     uint8_t seat_stage = SEAT_BILLET;

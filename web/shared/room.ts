@@ -9,7 +9,7 @@
 
 import { MurksSim, MoveMode } from './murks.ts';
 import {
-  CONTACT_CAP, SEAT_COUNT, SEAT_NAMES, SPEEDS,
+  CONTACT_CAP, SBX, SEAT_COUNT, SEAT_NAMES, SPEEDS,
   type ClientMessage, type SeatInfo, type ServerMessage,
 } from './protocol.ts';
 
@@ -139,6 +139,20 @@ export class Room {
         this.send(p, { t: 'mark', op: msg.op | 0, result });
         // Everyone at the company's seat sees the new markings.
         for (const q of this.players) if (q.seat >= 0 && this.side(q) === this.side(p)) this.raw(q, 'marks', this.sim.markingsText(this.side(q)));
+        return;
+      }
+      // The sandbox (MRK-57): the company's seat only, and only in a sandbox (the simulation
+      // checks both). Everyone at that seat gets the new state.
+      case 'sbstate': return this.raw(p, 'sbstate', this.sim.sandboxStateText());
+      case 'sandbox': {
+        if (p.seat < 0) return;
+        const r = this.sim.sandbox(this.side(p), msg.op | 0, (msg.a ?? 0) | 0, (msg.b ?? 0) | 0, (msg.c ?? 0) | 0, (msg.d ?? 0) | 0);
+        const op = msg.op | 0;
+        this.send(p, { t: 'sandbox', op, a: (msg.a ?? 0) | 0, b: (msg.b ?? 0) | 0, result: r.result, why: r.result < 0 ? r.text : '', name: op === SBX.Place && r.result >= 0 ? r.text : undefined });
+        if (r.result >= 0) {
+          this.viewDirty = true;
+          for (const q of this.players) if (q.seat >= 0 && this.side(q) === this.side(p)) this.raw(q, 'sbstate', this.sim.sandboxStateText());
+        }
         return;
       }
       case 'ccmd': {

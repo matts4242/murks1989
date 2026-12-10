@@ -72,6 +72,8 @@ export interface View {
   outcome: number;
   outcome_text: string;
   scenario?: number;     // 0 contract, 1 three-way, 2 sphere of influence
+  sandbox?: boolean;     // the sandbox tools are on (MRK-57): no victory or defeat
+  reveal?: boolean;      // the sandbox shows every hostile where it is (display only)
   objective?: Objective; // the company's side only
   units: UnitView[];
   teams: TeamView[];
@@ -150,6 +152,16 @@ export interface UnitInfo {
   squads_short?: number; replacements_pool?: number; at_trains?: boolean; vehicles_short?: number;
   reinf_count?: number; reinf_in?: number;
   engineer?: boolean; build_name?: string; build_left?: number; build_why?: string;
+}
+
+// ---- the sandbox (MRK-57) ----
+// mk_sandbox ops. Place: a side (0 company, 1 hostile), b kind, c col, d row. Remove: a unit.
+// Start: a day (14-20 April 1989), b hour. AI, Reveal: a 0 off, 1 on. Weather: a its kind.
+export const SBX = { Place: 1, Remove: 2, Start: 3, Ai: 4, Weather: 5, Reveal: 6 } as const;
+export interface SandboxKind { kind: number; label: string; own: string; hostile?: string }
+export interface SandboxState {
+  sandbox: boolean; clock_started: boolean; day: number; hour: number; hostile_ai: boolean; reveal: boolean;
+  weather: number; weathers: string[]; kinds: SandboxKind[];
 }
 
 // ---- the company (MRK-55) ----
@@ -243,6 +255,8 @@ export type ClientMessage =
   | { t: 'grid' }
   | { t: 'garage'; op: number; hid: number; kind: number; unit?: number }
   | { t: 'mark'; op: number; i: number; name?: string; xy?: number[] }
+  | { t: 'sandbox'; op: number; a?: number; b?: number; c?: number; d?: number }
+  | { t: 'sbstate' }
   | { t: 'speed'; index: number };
 
 // Server -> browser
@@ -272,5 +286,7 @@ export type ServerMessage =
   | { t: 'grid'; data: { e0: number; n0: number } }
   | { t: 'garage'; op: number; kind: number; result: number; why: string }
   | { t: 'mark'; op: number; result: number }
+  | { t: 'sandbox'; op: number; a: number; b: number; result: number; why: string; name?: string } // name: a placed unit's
+  | { t: 'sbstate'; data: SandboxState }
   | { t: 'notice'; text: string }
   | { t: 'error'; text: string };

@@ -86,6 +86,7 @@ try {
   const v0 = await view(page);
   check(v0.units.filter((u: any) => u.own).length === 12 && v0.clock.endsWith('06:00'), `the contract starts paused at ${v0.clock} with the 12 platoons`);
   await page.screenshot({ path: OUT + PREFIX + '02_start.png' });
+  check(await page.evaluate(() => document.getElementById('btn-sandbox')!.classList.contains('hidden')), 'desktop: no Sandbox button in the contract');
   await page.click('#btn-company');
   await page.waitForFunction(() => /Cash/.test(document.getElementById('company-body')!.textContent ?? ''), { timeout: 8000 });
   check(true, 'desktop: Company opens the company panel with the stores');
@@ -295,6 +296,7 @@ try {
   await cp.tap('#m-dock [data-act=company]');
   await cp.waitForFunction(() => /Cash/.test(document.getElementById('m-sheet-body')!.textContent ?? ''), { timeout: 8000 });
   const books = await cp.evaluate(() => ({ text: document.getElementById('m-sheet-body')!.textContent!, own: document.querySelectorAll('#m-sheet .c-place.o0').length, others: document.querySelectorAll('#m-sheet .c-place:not(.o0)').length }));
+  check(await cp.evaluate(() => document.querySelector('#m-dock [data-act=sandbox]')!.classList.contains('hidden')), 'phone: no Sandbox in the dock in the contract');
   check(/Diesel/.test(books.text) && /Seat of the company/.test(books.text) && books.own >= 1 && books.others > 5, `Company shows the stores, the seat and ${books.own} own / ${books.others} other places`);
   await cp.screenshot({ path: OUT + PREFIX + '18_phone_company.png' });
   await cp.tap('#m-sheet .c-place.o0');
@@ -559,7 +561,145 @@ try {
   await sp.tap('#m-dock [data-act=menu]');
   await sleep(400);
   await sp.screenshot({ path: OUT + PREFIX + '17_influence_menu.png' });
+
+  // ---- the sandbox on a phone (MRK-57): place and remove units, start time, hostile AI ----
+  {
+    // The sphere of influence is a sandbox in the rules (its opening report says to add hostiles with the tools).
+    check(await sp.evaluate(() => !document.querySelector('#m-dock [data-act=sandbox]')!.classList.contains('hidden') && /Sphere of influence/.test(document.getElementById('m-sheet-body')!.textContent ?? '')),
+      'the sphere of influence has Sandbox in the dock, and its menu still shows the score');
+    await sp.goto(`http://127.0.0.1:${PORT}/`);
+    await sp.waitForFunction(() => !(document.getElementById('start') as HTMLButtonElement).disabled, { timeout: 60000 });
+    check(await sp.evaluate(() => /Sandbox/.test(document.querySelector('#scenarios [data-scn=sandbox]')?.textContent ?? '')), 'the title offers the sandbox');
+    await sp.tap('#scenarios [data-scn=sandbox]');
+    await sp.tap('#start');
+    await sp.waitForFunction(() => (window as any).murks.view?.sandbox === true && document.getElementById('overlay')!.classList.contains('hidden'), { timeout: 20000 });
+    await settle(sp);
+    check(await sp.evaluate(() => !document.querySelector('#m-dock [data-act=sandbox]')!.classList.contains('hidden')), 'a sandbox game has Sandbox in the dock');
+    await sp.tap('#m-dock [data-act=sandbox]');
+    await sp.waitForFunction(() => !!document.querySelector('#m-sheet [data-sbx-place]'), { timeout: 8000 });
+    const sheet = await sp.evaluate(() => ({
+      text: document.getElementById('m-sheet-body')!.textContent!,
+      kinds: document.querySelectorAll('#m-sheet [data-sbx-place]').length,
+      hours: document.querySelectorAll('#m-sheet [data-sbx-hour]').length,
+    }));
+    check(sheet.kinds === 8 && sheet.hours === 24 && /Starts on Fri 14 April 1989 at 06:00/.test(sheet.text), `the Sandbox sheet: 8 kinds of unit, 24 start hours, ${sheet.text.match(/Starts on [^.]*/)?.[0]}`);
+    // Hostiles: the supply column and engineers are not for them.
+    await sp.tap('#m-sheet [data-sbx-side="1"]');
+    await sp.waitForFunction(() => document.querySelector('#m-sheet [data-sbx-side="1"]')!.classList.contains('on'), { timeout: 3000 });
+    const off = await sp.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('#m-sheet [data-sbx-place]')].filter((b) => b.disabled).map((b) => b.querySelector('b')!.textContent).join(', '));
+    check(off === 'Supply column, Engineers', `for the hostiles, not: ${off}`);
+    await sp.evaluate(() => document.querySelector('#m-sheet [data-sbx-place="0"]')!.scrollIntoView());
+    await sp.tap('#m-sheet [data-sbx-place="0"]');
+    await sp.waitForFunction(() => /Place: hostile tank platoon/.test(document.getElementById('m-card')!.textContent ?? ''), { timeout: 3000 });
+    check(await sp.evaluate(() => document.getElementById('m-sheet')!.classList.contains('hidden')), 'picking a unit closes the sheet; the card guides the placing');
+    // Tap the map five hexes north-east of the HQ: a hostile tank platoon appears there.
+    const spot = await sp.evaluate(() => {
+      const m = (window as any).murks;
+      const hq = m.view.units.find((u: any) => u.own && u.type === 0);
+      const col = hq.col + 5, row = hq.row - 6;
+      m.renderer.centerOn(col, row);
+      m.dirty = true;
+      return { col, row };
+    });
+    await settle(sp);
+    const at = await sp.evaluate((h) => { const r = (window as any).murks.renderer; return { x: r.toScreenX(500 * (h.col + 0.5 * (h.row & 1)) + 250), y: r.toScreenY((500 / Math.sqrt(3)) * (1.5 * h.row + 1)) }; }, spot);
+    await sp.touchscreen.tap(Math.round(at.x), Math.round(at.y));
+    await sp.waitForFunction(() => /Placed SH Tank/.test([...document.querySelectorAll('.m-toast')].map((t) => t.textContent).join('|')), { timeout: 5000 });
+    await sp.waitForFunction(() => (window as any).murks.view.units.some((u: any) => !u.own && !u.ghost && /^SH Tank/.test(u.name ?? '')), { timeout: 5000 });
+    const foe = await sp.evaluate(() => (window as any).murks.view.units.find((u: any) => !u.own && !u.ghost && /^SH Tank/.test(u.name ?? '')));
+    check(Math.abs(foe.col - spot.col) + Math.abs(foe.row - spot.row) <= 3, `${foe.name} placed where tapped (${foe.col},${foe.row} for ${spot.col},${spot.row}), and shown: every hostile is`);
+    check(await sp.evaluate(() => /1 placed/.test(document.getElementById('m-card')!.textContent ?? '')), 'the card counts the units placed');
+    await settle(sp);
+    await sp.screenshot({ path: OUT + PREFIX + '32_phone_sandbox_place.png' });
+    await sp.tap('#m-card [data-act=pick-cancel]');
+    // Remove it: Remove units…, tap it.
+    await sp.tap('#m-dock [data-act=sandbox]');
+    await sp.waitForFunction(() => !!document.querySelector('#m-sheet [data-act=sbx-remove]'), { timeout: 5000 });
+    await sp.evaluate(() => document.querySelector('#m-sheet [data-act=sbx-remove]')!.scrollIntoView());
+    await sp.tap('#m-sheet [data-act=sbx-remove]');
+    await sp.waitForFunction(() => /Remove units/.test(document.getElementById('m-card')!.textContent ?? ''), { timeout: 3000 });
+    const fpos = await sp.evaluate((u) => { const r = (window as any).murks.renderer; return { x: r.toScreenX(500 * (u.col + 0.5 * (u.row & 1)) + 250), y: r.toScreenY((500 / Math.sqrt(3)) * (1.5 * u.row + 1)) }; }, foe);
+    await sp.touchscreen.tap(Math.round(fpos.x), Math.round(fpos.y));
+    await sp.waitForFunction((n) => [...document.querySelectorAll('.m-toast')].some((t) => t.textContent!.includes(`Removed ${n}.`)), { timeout: 5000 }, foe.name);
+    await sp.waitForFunction((id) => !(window as any).murks.view.units.some((u: any) => u.id === id && !u.ghost), { timeout: 5000 }, foe.id);
+    check(true, `${foe.name} removed by tapping it`);
+    await sp.tap('#m-card [data-act=pick-cancel]');
+    // The start time and the hostile AI, before the clock runs.
+    await sp.tap('#m-dock [data-act=sandbox]');
+    await sp.waitForFunction(() => !!document.querySelector('#m-sheet [data-sbx-hour="4"]'), { timeout: 5000 });
+    await sp.evaluate(() => document.querySelector('#m-sheet [data-sbx-hour="4"]')!.scrollIntoView());
+    await sp.tap('#m-sheet [data-sbx-hour="4"]');
+    await sp.waitForFunction(() => (window as any).murks.view.clock.endsWith('04:00'), { timeout: 5000 });
+    await sp.tap('#m-sheet [data-sbx-day="17"]');
+    await sp.waitForFunction(() => /17 Apr 1989\s+04:00/.test((window as any).murks.view.clock), { timeout: 5000 });
+    check(true, `the start time set from the sheet: ${await sp.evaluate(() => (window as any).murks.view.clock)}`);
+    await sp.evaluate(() => document.querySelector('#m-sheet [data-sbx-ai="0"]')!.scrollIntoView());
+    await sp.tap('#m-sheet [data-sbx-ai="0"]');
+    await sp.waitForFunction(() => (window as any).murks.sandbox?.hostile_ai === false && document.querySelector('#m-sheet [data-sbx-ai="0"]')!.classList.contains('on'), { timeout: 5000 });
+    check(true, 'hostile AI turned off from the sheet');
+    await sp.tap('#m-sheet [data-sbx-weather="3"]');
+    await sp.waitForFunction(() => (window as any).murks.view.weather === 3, { timeout: 5000 });
+    check(true, 'the weather set to fog from the sheet');
+    await sleep(300);
+    await sp.screenshot({ path: OUT + PREFIX + '33_phone_sandbox_sheet.png' });
+    await sp.tap('#m-sheet-close');
+    // Once the clock has run, the start time is fixed.
+    await sp.evaluate(() => (window as any).murks.send({ t: 'speed', index: 2 }));
+    await sp.waitForFunction(() => (window as any).murks.view.clock.endsWith('04:30'), { timeout: 20000 });
+    await sp.evaluate(() => (window as any).murks.send({ t: 'speed', index: 0 }));
+    await sp.tap('#m-dock [data-act=sandbox]');
+    await sp.waitForFunction(() => /can only be set before the clock first runs/.test(document.getElementById('m-sheet-body')!.textContent ?? ''), { timeout: 8000 });
+    check(await sp.evaluate(() => !document.querySelector('#m-sheet [data-sbx-hour]')), 'once the clock has run, the sheet no longer offers the start time');
+    await sp.tap('#m-sheet-close');
+    // Landscape: the rail holds all eight buttons.
+    await sp.setViewport({ width: 844, height: 390, isMobile: true, hasTouch: true });
+    await sleep(500);
+    const rail = await sp.evaluate(() => [...document.querySelectorAll('#m-dock button')].filter((b) => !b.classList.contains('hidden')).map((b) => b.getBoundingClientRect().bottom));
+    check(rail.length === 8 && Math.max(...rail) <= 390, `landscape: the rail fits its ${rail.length} buttons (lowest ends at ${Math.round(Math.max(...rail))} px of 390)`);
+    await settle(sp);
+    await sp.screenshot({ path: OUT + PREFIX + '34_landscape_sandbox.png' });
+  }
   await ctx.close();
+
+  // ---- the sandbox on a desktop (MRK-57) ----
+  {
+    const dp = await open({ width: 1600, height: 900 });
+    await dp.goto(`http://127.0.0.1:${PORT}/?start=sandbox`);
+    await dp.waitForFunction(() => (window as any).murks.view?.sandbox === true, { timeout: 60000 });
+    await settle(dp);
+    const bar = await dp.evaluate(() => ({ btn: !document.getElementById('btn-sandbox')!.classList.contains('hidden'), obj: document.getElementById('objective')!.textContent }));
+    check(bar.btn && bar.obj === 'Sandbox: no victory or defeat', `desktop: Sandbox in the bar, "${bar.obj}"`);
+    await dp.click('#btn-sandbox');
+    await dp.waitForFunction(() => document.querySelectorAll('#company-body [data-sbx-place]').length === 8, { timeout: 8000 });
+    await dp.click('#company-body [data-sbx-place="2"]');
+    await dp.waitForFunction(() => /Place: your rifle platoon/.test(document.getElementById('company-body')!.textContent ?? '') && /Click the map/.test(document.getElementById('company-body')!.textContent ?? ''), { timeout: 3000 });
+    const n0 = await dp.evaluate(() => (window as any).murks.view.units.filter((u: any) => u.own).length);
+    const hqd = await unitPos(dp, 0);
+    await dp.mouse.click(Math.round(hqd.x + 120), Math.round(hqd.y - 90));
+    await dp.waitForFunction((n) => (window as any).murks.view.units.filter((u: any) => u.own).length > n, { timeout: 5000 }, n0);
+    const placed = await dp.evaluate(() => [...document.querySelectorAll('#report-list li')].map((l) => l.textContent).find((t) => /Placed/.test(t ?? '')));
+    check(/Placed S Rifle 1\./.test(placed ?? ''), `desktop: a click places a rifle platoon (${placed})`);
+    await settle(dp);
+    await dp.screenshot({ path: OUT + PREFIX + '35_desktop_sandbox.png' });
+    // Ins turns placing off; select the new platoon and Del removes it; Ins arms the last kind again.
+    await dp.keyboard.press('Insert');
+    await dp.waitForFunction(() => !(window as any).murks.pick, { timeout: 3000 });
+    const rifle = await dp.evaluate(() => {
+      const m = (window as any).murks;
+      const u = m.view.units.find((u: any) => u.own && u.name === 'S Rifle 1');
+      const r = m.renderer;
+      return { id: u.id, x: r.toScreenX(500 * (u.col + 0.5 * (u.row & 1)) + 250), y: r.toScreenY((500 / Math.sqrt(3)) * (1.5 * u.row + 1)) };
+    });
+    await dp.mouse.click(Math.round(rifle.x), Math.round(rifle.y));
+    await dp.waitForFunction((id) => (window as any).murks.selected === id, { timeout: 3000 }, rifle.id);
+    await dp.keyboard.press('Delete');
+    await dp.waitForFunction((id) => !(window as any).murks.view.units.some((u: any) => u.id === id && !u.ghost), { timeout: 5000 }, rifle.id);
+    check(true, 'desktop: Del removes the selected platoon');
+    await dp.keyboard.press('Insert');
+    await dp.waitForFunction(() => /Place: your rifle platoon/.test(document.getElementById('company-body')!.textContent ?? ''), { timeout: 3000 });
+    check(true, 'desktop: Ins arms placing again, with the kind last picked');
+    await dp.close();
+  }
 } catch (e) {
   console.error(e);
   failures++;

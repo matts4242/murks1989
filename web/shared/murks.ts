@@ -15,6 +15,9 @@ interface Exports {
   mk_generate(seed: number, cx: number, cy: number): void;
   mk_setup(kind: number, extra: number): void;
   mk_set_hostile_ai(on: number): void;
+  mk_set_sandbox(on: number): void;
+  mk_sandbox(side: number, op: number, a: number, b: number, c: number, d: number): number;
+  mk_sandbox_state(): number;
   mk_tick(n: number): number;
   mk_time(): number;
   mk_in_contact(): number;
@@ -137,6 +140,19 @@ export class MurksSim {
   }
   setHostileAi(on: boolean): void {
     this.x.mk_set_hostile_ai(on ? 1 : 0);
+  }
+  // The sandbox (MRK-57): set after setup; its tools for the company's seat (ops in protocol.ts
+  // SBX). The result (a placed unit's id, or 0), or -1 with a reason, or -2 (not a sandbox).
+  // `text` is the reason, or the placed unit's name.
+  setSandbox(on: boolean): void {
+    this.x.mk_set_sandbox(on ? 1 : 0);
+  }
+  sandbox(side: number, op: number, a = 0, b = 0, c = 0, d = 0): { result: number; text: string } {
+    const result = this.x.mk_sandbox(side, op | 0, a | 0, b | 0, c | 0, d | 0);
+    return { result, text: this.text(this.x.mk_text_len()) };
+  }
+  sandboxStateText(): string {
+    return this.text(this.x.mk_sandbox_state());
   }
   tick(minutes: number): number {
     return this.x.mk_tick(minutes);

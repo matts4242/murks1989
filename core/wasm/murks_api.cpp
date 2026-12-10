@@ -218,6 +218,123 @@ MK_EXPORT(mk_setup) void mk_setup(int kind, int extra_hostile_groups) {
 // the three-way; per-side AI is MRK-47).
 MK_EXPORT(mk_set_hostile_ai) void mk_set_hostile_ai(int on) { W().hostile_ai = on != 0; }
 
+namespace {
+// Show all hostiles (display only): the company's view draws every hostile where it is. Only
+// in a sandbox; the simulation's spotting is unchanged. On by default in each new sandbox.
+bool g_reveal = true;
+} // namespace
+
+// The sandbox (MRK-31 rules, MRK-57 in the browser): the scenario with tools on top, no victory
+// or defeat. Set after mk_setup; saved with the game.
+MK_EXPORT(mk_set_sandbox) void mk_set_sandbox(int on) {
+    W().sandbox = on != 0;
+    g_reveal = true;
+}
+
+
+// The sandbox tools, for the company's seat only and only in a sandbox. `op`:
+//   1 place: a side (0 company, 1 hostile), b kind (World::SandboxKind), c col, d row -> unit id
+//     (mk_text is then the new unit's name)
+//   2 remove unit a (either side) -> 0
+//   3 start time: a day (14-20 April 1989), b hour (0-23); only before the clock moves -> 0
+//   4 hostile AI: a 0 off, 1 on -> 0
+//   5 weather: a Weather kind -> 0
+//   6 show all hostiles: a 0 off, 1 on -> 0
+// Returns -1 when not possible (mk_text says why), -2 when not the company's seat or not a sandbox.
+MK_EXPORT(mk_sandbox) int mk_sandbox(int side, int op, int a, int b, int c, int d) {
+    murks::World &w = W();
+    g_text.clear();
+    if (side != murks::SIDE_PLAYER || !w.sandbox) {
+        g_text = "Only in a sandbox.";
+        return -2;
+    }
+    switch (op) {
+    case 1: {
+        const char *label = nullptr, *own = nullptr, *hostile = nullptr;
+        if ((a != murks::SIDE_PLAYER && a != murks::SIDE_HOSTILE) || !murks::World::sandbox_kit(b, &label, &own, &hostile)) {
+            g_text = "No such unit.";
+            return -1;
+        }
+        if (a == murks::SIDE_HOSTILE && !hostile) {
+            g_text = std::string("The hostiles have no ") + (b == murks::World::SB_SUPPLY ? "supply columns" : "engineers") + " yet.";
+            return -1;
+        }
+        if (!w.map.in_bounds({c, d})) {
+            g_text = "Off the map.";
+            return -1;
+        }
+        const int id = w.sandbox_place(a, b, {c, d});
+        g_text = id < 0 ? std::string("No free land there.") : w.units[id].name;
+        return id;
+    }
+    case 2:
+        if (a < 0 || a >= (int)w.units.size() || !w.sandbox_remove(a)) {
+            g_text = "Nothing to remove.";
+            return -1;
+        }
+        return 0;
+    case 3:
+        if (w.clock_started()) {
+            g_text = "The clock has moved: the start time is set.";
+            return -1;
+        }
+        if (!w.set_start_time(a, b)) {
+            g_text = "14 to 20 April 1989, hours 0 to 23.";
+            return -1;
+        }
+        return 0;
+    case 4:
+        w.hostile_ai = a != 0;
+        return 0;
+    case 5: {
+        if (a < 0 || a >= murks::W_COUNT) return -1;
+        // Rain and snow wet the ground; anything else keeps it as it is.
+        const float wet = a == murks::W_RAIN ? std::max(w.ground_wet, 0.6f) : a == murks::W_SNOW ? std::max(w.ground_wet, 0.4f) : w.ground_wet;
+        w.set_weather(a, wet);
+        return 0;
+    }
+    case 6:
+        g_reveal = a != 0;
+        return 0;
+    }
+    return -1;
+}
+
+// The sandbox's state for the sheet: {sandbox, clock_started, day, hour, hostile_ai, reveal,
+// weather, weathers: [name], kinds: [{kind, label, own, hostile?}]}. Returns the text length.
+MK_EXPORT(mk_sandbox_state) int mk_sandbox_state() {
+    const murks::World &w = W();
+    Json j;
+    j.open_obj();
+    j.kv("sandbox", w.sandbox);
+    j.kv("clock_started", w.clock_started());
+    j.kv("day", (int)(14 + w.time_min / 1440));
+    j.kv("hour", (int)((w.time_min % 1440) / 60));
+    j.kv("hostile_ai", w.hostile_ai);
+    j.kv("reveal", g_reveal);
+    j.kv("weather", (int)w.weather);
+    j.open_arr("weathers");
+    for (int k = 0; k < murks::W_COUNT; ++k) {
+        j.comma();
+        j.str(murks::weather_name(k));
+    }
+    j.close_arr();
+    j.open_arr("kinds");
+    for (int k = 0; k < murks::World::SB_KIND_COUNT; ++k) {
+        const char *label = nullptr, *own = nullptr, *hostile = nullptr;
+        murks::World::sandbox_kit(k, &label, &own, &hostile);
+        j.open_obj();
+        j.kv("kind", k);
+        j.kv("label", label);
+        j.kv("own", own);
+        if (hostile) j.kv("hostile", hostile);
+        j.close_obj();
+    }
+    j.close_arr();
+    j.close_obj();
+    return answer(j);
+}
+
 // ---- running -----------------------------------------------------------------------------
 
 // Runs `ticks` game minutes (no early stop: the server keeps the clock). Returns the minute.
@@ -395,6 +512,9 @@ MK_EXPORT(mk_view) int mk_view(int side) {
     j.kv("outcome", (int)w.outcome());
     j.kv("outcome_text", w.outcome_text());
     j.kv("scenario", (int)w.scenario);
+    j.kv("sandbox", w.sandbox);
+    const bool reveal = g_reveal && w.sandbox && side == murks::SIDE_PLAYER;
+    if (reveal) j.kv("reveal", true);
     // The objectives (MRK-53), for the company's side: fighting strength on both sides, and in
     // the sphere-of-influence scenario the land it holds and the score.
     if (side == murks::SIDE_PLAYER && !w.formations.empty()) {
@@ -422,7 +542,7 @@ MK_EXPORT(mk_view) int mk_view(int side) {
         if (!u.alive || u.removed) continue;
         if (u.side == side) {
             write_unit(j, w, u, side, true, false);
-        } else if (w.seen_by(u, side)) {
+        } else if (w.seen_by(u, side) || reveal) {
             write_unit(j, w, u, side, false, false);
         } else if (now - u.last_seen[side] <= GHOST_MIN) {
             write_unit(j, w, u, side, false, true);

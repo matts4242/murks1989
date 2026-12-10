@@ -248,3 +248,7 @@ body.picking #map { cursor: crosshair; }
 #company .m-x { background: transparent; border: 0; color: var(--dim); font-size: 16px; cursor: pointer; align-self: flex-end; }
 #company .m-hint { color: var(--dim); font-size: 11px; }
 #company .o-grid.c-shop { grid-template-columns: 1fr; }
+
+/* ---- the sandbox (MRK-57) ---- */
+#company .o-seg-row.sbx-hours { display: grid; grid-template-columns: repeat(8, 1fr); }
+#company .o-seg-row.sbx-hours button { padding: 3px 0; font-variant-numeric: tabular-nums; }

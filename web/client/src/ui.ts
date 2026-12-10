@@ -13,7 +13,7 @@ export interface Ui {
   hover?(h: Hex | null): void;                              // the mouse over a hex
   minHit?: number;                                          // finger-sized hit radius, px
   onInfo?(unit: number): void;                              // a unit's details arrived (MRK-52)
-  onCompany?(): void;                                       // company or fire support data arrived
+  onCompany?(): void;                                       // company, fire support or sandbox data arrived
   onPlan?(): void;                                          // the plan of the route waiting for Send arrived
   onMapTools?(): void;                                      // map tool answers arrived (layers, ruler, hex, marks)
 }

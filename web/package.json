@@ -11,7 +11,7 @@
     "start": "tsx server/src/main.ts",
     "dev": "vite --config client/vite.config.ts",
     "typecheck": "tsc --noEmit -p .",
-    "test": "tsx test/two_players.test.ts",
+    "test": "tsx test/two_players.test.ts && tsx test/sandbox.test.ts",
     "shots": "tsx test/screenshots.ts",
     "alpha": "npx --yes serve -l 8090 client/dist-alpha",
     "test:alpha": "tsx test/alpha.ts"

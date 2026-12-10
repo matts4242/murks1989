@@ -5487,6 +5487,16 @@ const SandboxKit kSandboxKit[World::SB_KIND_COUNT] = {
 };
 } // namespace
 
+bool World::sandbox_kit(int kind, const char **label, const char **own_equip, const char **hostile_equip) {
+    if (kind < 0 || kind >= SB_KIND_COUNT) return false;
+    const SandboxKit &k = kSandboxKit[kind];
+    if (label) *label = k.label;
+    if (own_equip) *own_equip = k.own_equip;
+    // Hostile trains and engineers are not modelled yet (see sandbox_place).
+    if (hostile_equip) *hostile_equip = (kind == SB_SUPPLY || kind == SB_ENGINEERS) ? nullptr : k.hostile_equip;
+    return true;
+}
+
 int World::sandbox_hostile_formation() const {
     for (int i = 0; i < (int)formations.size(); ++i)
         if (formations[i].side == SIDE_HOSTILE && formations[i].name == "Sandbox Hostiles") return i;

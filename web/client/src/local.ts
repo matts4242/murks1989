@@ -13,8 +13,9 @@ import { loadMapInto, loadSim, type LoadedMap, type Status } from './mapdata.ts'
 export const MAP_FILES = ['poland_1989.murkz', 'poland_1989.map.json'];
 export const HOSTILE_BANDS = 24; // as in the Godot game
 
-export type ScenarioName = 'contract' | 'influence';
-const KINDS: Record<ScenarioName, Scenario> = { contract: Scenario.Contract, influence: Scenario.Test };
+export type ScenarioName = 'contract' | 'influence' | 'sandbox';
+// The sandbox is the contract with the sandbox tools on top (as in the Godot game, MRK-31).
+const KINDS: Record<ScenarioName, Scenario> = { contract: Scenario.Contract, influence: Scenario.Test, sandbox: Scenario.Contract };
 
 export interface LocalGame {
   map: LoadedMap;
@@ -48,9 +49,13 @@ export async function prepareLocal(onMessage: (m: ServerMessage) => void, status
     scenario: 'contract',
     send: () => {},
     begin(scenario, save) {
-      sim.setup(KINDS[scenario], scenario === 'contract' ? HOSTILE_BANDS : 0);
+      const setup = () => {
+        sim.setup(KINDS[scenario], KINDS[scenario] === Scenario.Contract ? HOSTILE_BANDS : 0);
+        if (scenario === 'sandbox') sim.setSandbox(true);
+      };
+      setup();
       if (save && !sim.load(save)) {
-        sim.setup(KINDS[scenario], scenario === 'contract' ? HOSTILE_BANDS : 0);
+        setup();
         return false;
       }
       game.scenario = scenario;

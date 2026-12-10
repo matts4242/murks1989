@@ -21,6 +21,7 @@ import { onToolsMessage, stopTools, tools, toolsOverlay, toolsPoll } from './map
 import { desktopUi } from './desktop.ts';
 import { registerWorker, watchInstall } from './install.ts';
 import { prepareLocal, type LocalGame, type ScenarioName } from './local.ts';
+import { removeSelection, sandboxNotice, togglePlace } from './sandbox.ts';
 import { clearSave, readSave, writeSave } from './saves.ts';
 import { loadServerMap } from './mapdata.ts';
 import { mobileUi } from './mobile.ts';
@@ -29,7 +30,7 @@ import type { Ui } from './ui.ts';
 
 const SITE = import.meta.env.MODE === 'site'; // the alpha on spiralnet.io
 const LOCAL = import.meta.env.MODE === 'alpha' || SITE;
-const VERSION = 'alpha 0.7';
+const VERSION = 'alpha 0.8';
 const LEVY_NAMES = ['Food', 'Fuel', 'Cash', 'Men'];
 const AUTOSAVE_MIN = 15; // game minutes between autosaves while the clock runs (MRK-53)
 const OUT_VICTORY = 1;
@@ -109,8 +110,10 @@ async function startAlpha(): Promise<void> {
   };
   if (save) {
     $('continue-box').classList.remove('hidden');
-    $('continue-note').textContent = `${save.scenario === 'influence' ? 'Sphere of influence' : 'The contract'}, ${save.clock}${save.version !== __FILES_V__ ? ' (saved by an older version: it may not load)' : ''}.`;
-    $('continue').onclick = () => begin(save.scenario === 'influence' ? 'influence' : 'contract', save.bytes);
+    const saved: ScenarioName = save.scenario === 'influence' || save.scenario === 'sandbox' ? save.scenario : 'contract';
+    const label = saved === 'influence' ? 'Sphere of influence' : saved === 'sandbox' ? 'Sandbox' : 'The contract';
+    $('continue-note').textContent = `${label}, ${save.clock}${save.version !== __FILES_V__ ? ' (saved by an older version: it may not load)' : ''}.`;
+    $('continue').onclick = () => begin(saved, save.bytes);
     $('start-note').classList.remove('hidden');
   }
   start.disabled = false;
@@ -119,7 +122,7 @@ async function startAlpha(): Promise<void> {
   if (params.has('continue') && save) $('continue').click();
   else if (params.has('start')) {
     const pick = params.get('start');
-    if (pick === 'influence') scenario = 'influence';
+    if (pick === 'influence' || pick === 'sandbox') scenario = pick;
     start.click();
   }
 }
@@ -262,6 +265,14 @@ async function onMessage(m: ServerMessage): Promise<void> {
       state.fire = m.data;
       ui.onCompany?.();
       state.dirty = true;
+      break;
+    case 'sbstate':
+      state.sandbox = m.data;
+      ui.onCompany?.();
+      break;
+    case 'sandbox':
+      report({ text: sandboxNotice(m), notice: true });
+      ui.onCompany?.();
       break;
     case 'influence':
       decodeInfluence(m.data);
@@ -515,6 +526,12 @@ function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
       case '-': r.zoomAt(r.width / 2, r.height / 2, 0.8); break;
       case 'h': case 'H': sendHold(); break;
       case 'i': case 'I': sendCmd(CMD.Insist); break; // the officers carry out the orders as given
+      case 'Insert': // the sandbox (MRK-57): placing on or off
+        if (togglePlace()) ui.onSelection();
+        break;
+      case 'Delete': // the sandbox: remove the selection
+        if (removeSelection()) ui.onSelection();
+        break;
       case 'c': case 'C': {
         const u = orderUnit();
         if (u) r.centerOn(u.col, u.row);

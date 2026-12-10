@@ -174,6 +174,14 @@ try {
     check(none.count === 0 && /Nothing to insist on/.test(none.failed[0]?.why ?? ''), `${idle.name} has no order to insist on: "${none.failed[0]?.why}"`);
   }
 
+  // The sandbox tools (MRK-57) are only in a sandbox: not in the server's contract.
+  a.send({ t: 'sandbox', op: 1, a: 1, b: 0, c: 100, d: 100 });
+  const sbx = (await a.waitFor((m) => m.t === 'sandbox')) as { result: number; why: string };
+  check(sbx.result === -2, `no sandbox tools in the contract: "${sbx.why}"`);
+  a.send({ t: 'sbstate' });
+  const sbs = (await a.waitFor((m) => m.t === 'sbstate')) as { data: { sandbox: boolean } };
+  check(!sbs.data.sandbox && !a.view?.sandbox, 'the contract says it is no sandbox');
+
   // The company and fire support (MRK-55, MRK-54).
   a.send({ t: 'company' });
   const comp = (await a.waitFor((m) => m.t === 'company')) as { data: { stores?: { cash: number }; places?: { id: number; own: boolean; name: string }[] } };
