@@ -27,7 +27,7 @@
 - **Live version:** see "Murks 1989" in spiraloutweb `main`'s `wargaming/index.html`
   ("early alpha (0.N, date)"), or the title screen at https://murks.spiralnet.io. On
   10 December 2026 the site was on alpha 0.7 (Insist, spiraloutweb PR #83, merged 9 December).
-  PR #76 (alpha 0.5) was closed unmerged. Alpha 0.8 (the sandbox, murks1989 PR #27) is the
-  next release.
+  PR #76 (alpha 0.5) was closed unmerged. Alpha 0.8 (the sandbox, murks1989 PR #27) was
+  waiting for the owner to merge in spiraloutweb PR #86.
 - Owner's standing rules: realism over balance, always; plan changes on the project work
   board before coding; focus on the sandbox and tests.
