@@ -243,3 +243,9 @@ body.m-sheet-open #m-toasts { display: none; }
 .o-seg-row.sbx-hours { display: grid; grid-template-columns: repeat(6, 1fr); }
 .o-seg-row.sbx-days button, .o-seg-row.sbx-hours button { min-width: 0; padding: 0 4px; font-variant-numeric: tabular-nums; }
 .m-head .civ { color: #a8d897; }
+
+/* The vehicle profile (MRK-77) on a phone. "#m svg" above sizes the dock's icons at 24 px and
+   outranks a class rule, so the drawing has to take its width back by id, as t-profile does. */
+#m svg.veh { width: 100%; height: auto; display: block; }
+body.mobile .d-veh { margin: 8px 0 6px; }
+body.mobile .d-veh figcaption { font-size: 12px; }

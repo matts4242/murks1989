@@ -128,6 +128,69 @@ try {
   await page.waitForFunction(() => /Insist: at once/.test(document.getElementById('report-list')!.textContent ?? ''), { timeout: 5000 });
   check(true, 'I insists: the officer carries out the order as given');
 
+  // Vehicle profiles (MRK-77): the panel draws what the platoon actually drives, to scale.
+  const veh = await page.evaluate(() => {
+    const f = document.querySelector('#detail .d-veh');
+    const svg = f?.querySelector('svg.veh') as SVGSVGElement | null;
+    return {
+      caption: f?.querySelector('figcaption')?.textContent ?? '',
+      box: svg?.getAttribute('viewBox') ?? '',
+      label: svg?.getAttribute('aria-label') ?? '',
+      shapes: svg ? svg.querySelectorAll('path, circle').length : 0,
+      width: svg ? Math.round(svg.getBoundingClientRect().width) : 0,
+      height: svg ? Math.round(svg.getBoundingClientRect().height) : 0,
+    };
+  });
+  check(/T-55A medium tank/.test(veh.caption) && /9 m long/.test(veh.caption),
+    `desktop: the tank platoon's panel names its vehicle (${veh.caption.slice(0, 54).trim()}...)`);
+  check(/drawn to scale/.test(veh.label), 'the drawing names itself for a screen reader');
+  check(veh.shapes > 12, `the T-55A is drawn, not a placeholder (${veh.shapes} shapes)`);
+  check(veh.width > 120 && veh.height > 30, `and laid out in the panel (${veh.width}x${veh.height} px)`);
+  check(/Bar: 5 m/.test(veh.caption), 'the caption carries the scale bar, which SVG text could not do legibly');
+  // Every platoon's drawing shares one box, so two vehicles' sizes can be compared honestly.
+  const mech = await unitPos(page, 2);
+  await page.mouse.click(mech.x, mech.y);
+  await sleep(400);
+  const m = await page.evaluate(() => ({
+    caption: document.querySelector('#detail .d-veh figcaption')?.textContent ?? '',
+    box: document.querySelector('#detail svg.veh')?.getAttribute('viewBox') ?? '',
+  }));
+  check(m.box === veh.box && veh.box !== '',
+    `a mech platoon's drawing shares the tank's box (${veh.box}), so the two sizes compare`);
+  check(/BMP|BWP|OT-64|BTR|MT-LB/.test(m.caption), `and names its own vehicle (${m.caption.slice(0, 44).trim()}...)`);
+
+  // Every platoon's panel has to work, drawing or no drawing: nothing in the company is
+  // allowed to lose its details because no profile has been drawn for what it rides in.
+  const spots: { id: number; x: number; y: number }[] = await page.evaluate(() => {
+    const mk = (window as any).murks;
+    const r = mk.renderer;
+    return mk.view.units.filter((u: any) => u.own).map((u: any) => {
+      const x = 500 * (u.col + 0.5 * (u.row & 1)) + 250, y = (500 / Math.sqrt(3)) * (1.5 * u.row + 1);
+      return { id: u.id, x: r.toScreenX(x), y: r.toScreenY(y) };
+    });
+  });
+  const vp = page.viewport()!;
+  let drew = 0;
+  let shown = 0;
+  let tried = 0;
+  for (const sp of spots) {
+    if (sp.x < 10 || sp.y < 50 || sp.x > vp.width - 10 || sp.y > vp.height - 10) continue;
+    tried++;
+    await page.mouse.click(sp.x, sp.y);
+    await sleep(220);
+    const seen = await page.evaluate(() => ({
+      status: /Status/.test(document.getElementById('detail')!.textContent ?? ''),
+      veh: !!document.querySelector('#detail .d-veh svg.veh'),
+    }));
+    if (seen.status) shown++;
+    if (seen.veh) drew++;
+  }
+  check(tried > 4 && shown === tried, `all ${tried} platoons on screen still show their details`);
+  check(drew > 0 && drew < tried,
+    `${drew} of ${tried} have a profile drawn; the other ${tried - drew} fall through to the text, as intended`);
+  await page.mouse.click(tank.x, tank.y);
+  await sleep(300);
+
   // The clock in the page: 30 game minutes a second.
   const tStart = (await view(page)).time;
   await page.keyboard.press('3');
@@ -261,6 +324,19 @@ try {
   const det = await phone.evaluate(() => document.getElementById('m-sheet-body')!.textContent!);
   check(det.includes('Time to engage') && det.includes('Orders take'), 'the details sheet shows engagement time and command');
   check(/Officer(Lt|Capt|Sgt)\./.test(det) && det.includes('Trust in you'), 'and the officer in command, with his trust in you');
+  const pveh = await phone.evaluate(() => {
+    const svg = document.querySelector('#m-sheet .d-veh svg.veh') as SVGSVGElement | null;
+    return {
+      caption: document.querySelector('#m-sheet .d-veh figcaption')?.textContent ?? '',
+      width: svg ? Math.round(svg.getBoundingClientRect().width) : 0,
+      height: svg ? Math.round(svg.getBoundingClientRect().height) : 0,
+      shapes: svg ? svg.querySelectorAll('path, circle').length : 0,
+    };
+  });
+  check(pveh.shapes > 12 && pveh.width > 200 && pveh.height > 60,
+    `phone: the details sheet draws the vehicle too (${pveh.shapes} shapes, ${pveh.width}x${pveh.height} px)`);
+  check(/m long, .* m wide, .* m high/.test(pveh.caption),
+    `with its real size (${pveh.caption.slice(0, 56).trim()}...)`);
   await sleep(400);
   await phone.screenshot({ path: OUT + PREFIX + '15_phone_details.png' });
   // With the dismount on its way, Insist is open: the officer carries it out as given.

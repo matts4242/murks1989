@@ -253,3 +253,15 @@ body.picking #map { cursor: crosshair; }
 #company .o-seg-row.sbx-hours { display: grid; grid-template-columns: repeat(8, 1fr); }
 #company .o-seg-row.sbx-hours button { padding: 3px 0; font-variant-numeric: tabular-nums; }
 #detail .civ { color: #a8d897; }
+
+/* Vehicle profiles in the unit details (MRK-77). Every drawing shares one viewBox, so the
+   sizes compare honestly across vehicles; the caption carries the scale bar's length. */
+:root { --veh-ink: #20261b; --veh-rule: #5c6647; --veh-mark: #8b976b; }
+.d-veh { margin: 6px 0 4px; }
+.d-veh svg.veh { width: 100%; height: auto; display: block; }
+.d-veh .veh-ground, .d-veh .veh-scale { fill: none; }
+.d-veh .veh-ground { stroke: var(--veh-rule); }
+.d-veh .veh-scale { stroke: var(--veh-mark); }
+.d-veh figcaption { color: var(--dim); font-size: 11px; line-height: 1.3; margin-top: 2px; }
+.d-veh figcaption b { color: var(--text); font-weight: 600; }
+.d-veh figcaption i { font-style: normal; white-space: nowrap; }

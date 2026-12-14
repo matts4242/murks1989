@@ -1,0 +1,53 @@
+{
+  "model": "BMP-1",
+  "images": [
+    {
+      "file": "01-BMP-1-RAF-Museum-Cosford.jpg",
+      "title": "BMP-1 RAF Museum Cosford.jpg",
+      "kb": 234,
+      "description": "English: An amphibious tracked infantry fighting vehicle that was used by the Soviets during the Cold War. BMP is the abbreviation for \"Boyevaya Mashina Pekhoty\" (Russian: Боевая Машина Пехоты) Taken on Wednesday 11th May at the National Cold War Museum in Cosford",
+      "date": "11 May 2011, 14:53:24",
+      "source": "https://www.flickr.com/photos/90384027@N00/5899445204/",
+      "author": "Gene Hunt",
+      "licence": "CC BY 2.0",
+      "licence_url": "https://creativecommons.org/licenses/by/2.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:BMP-1_RAF_Museum_Cosford.jpg"
+    },
+    {
+      "file": "02-Puckapunyal-BMP-1-1.jpg",
+      "title": "Puckapunyal-BMP-1-1.jpg",
+      "kb": 301,
+      "description": "English: Royal Australian Armoured Corps Tank Museum, Puckapunyal, Victoria, Australia.",
+      "date": "18 January 2007, 05:53:34",
+      "source": "Own work",
+      "author": "Bukvoed",
+      "licence": "CC BY 4.0",
+      "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:Puckapunyal-BMP-1-1.jpg"
+    },
+    {
+      "file": "03-BMP-in-the-Kubinka-Tank-Museum.jpg",
+      "title": "BMP in the Kubinka Tank Museum.jpg",
+      "kb": 261,
+      "description": "Deutsch: Tank Museum, Kubinka",
+      "date": "1 September 2013, 10:03:31",
+      "source": "Own work",
+      "author": "Hornet Driver",
+      "licence": "CC BY-SA 3.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:BMP_in_the_Kubinka_Tank_Museum.jpg"
+    },
+    {
+      "file": "04-BMP-1-Bovington-Tank-Museum-2.jpg",
+      "title": "BMP-1, Bovington Tank Museum 2.jpg",
+      "kb": 265,
+      "description": "BMP-1 in the Bovington Tank Museum.",
+      "date": "18 April 2010, 14:02",
+      "source": "BMP 1 Infantry Fighting Vehicle",
+      "author": "Simon from United Kingdom",
+      "licence": "CC BY 2.0",
+      "licence_url": "https://creativecommons.org/licenses/by/2.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:BMP-1%2C_Bovington_Tank_Museum_2.jpg"
+    }
+  ]
+}

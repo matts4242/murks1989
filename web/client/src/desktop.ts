@@ -13,7 +13,7 @@ import {
 } from './app.ts';
 import { companyButton, companyHtml, fireHtml, pickHtml, placeHtml, type CompanyHooks } from './company.ts';
 import { hexIntelHtml, mapSheetHtml, toolActive, toolCardHtml, tools, toolsButton, toolsTap, type ToolHooks } from './maptools.ts';
-import { detailsHtml, ordersHtml } from './details.ts';
+import { detailsHtml, ordersHtml, vehicleFigure } from './details.ts';
 import { sandboxButton, sandboxHtml, type SandboxHooks } from './sandbox.ts';
 import type { Ui } from './ui.ts';
 
@@ -119,6 +119,7 @@ export function desktopUi(): Ui {
     const m = ordersModel();
     const html = `<h3>${escapeHtml(u.name ?? '')}</h3>
       <div class="eq">${escapeHtml(u.equipment ?? '')}${t ? ` · ${escapeHtml(t.name)}${u.leader ? ' leader' : ''}` : ''}</div>
+      ${vehicleFigure(u.equipment)}
       <table>
         <tr><td>Elements</td><td>${u.elements} of ${u.elements_max}</td></tr>
         <tr><td>Strength</td><td>${pct(u.strength)}</td></tr>
@@ -133,7 +134,7 @@ export function desktopUi(): Ui {
       ${u.militia ? '' : `<div class="o-h">Fire support</div><div class="o-grid">${selectedGun()
         ? '<button class="o-btn" data-act="pick-blind"><b>Fire blind…</b><small>then click the target</small></button>'
         : spotter() ? '<button class="o-btn" data-act="pick-call"><b>Call for fire…</b><small>then click what it sees</small></button>' : ''}</div>`}
-      ${info ? `<details${detailsOpen ? ' open' : ''}><summary>More details</summary>${detailsHtml(info)}</details>` : ''}`;
+      ${info ? `<details${detailsOpen ? ' open' : ''}><summary>More details</summary>${detailsHtml(info, { noVehicle: true })}</details>` : ''}`;
     if (html === lastDetail) return; // unchanged: keep the buttons under the mouse
     lastDetail = html;
     el.innerHTML = html;
