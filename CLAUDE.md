@@ -7,9 +7,16 @@
   it or deploy it.
 - `web/` is on `main` (merged from `mobile-full` on 7 December 2026). The save format is
   v24. Officers and Insist are in the browser (MRK-74, alpha 0.7), and so are the sandbox
-  (MRK-57, alpha 0.8) and civilians (MRK-75, alpha 0.9). HQ links (MRK-36) run in
-  the rules but aren't in the browser's interface (`core/wasm/murks_api.cpp`, `web/`) yet;
-  that is planned on the work board as MRK-76 (alpha 0.10).
+  (MRK-57, alpha 0.8), civilians (MRK-75, alpha 0.9) and each platoon's vehicles drawn to
+  scale (MRK-77, alpha 0.10). HQ links (MRK-36) run in the rules but aren't in the
+  browser's interface (`core/wasm/murks_api.cpp`, `web/`) yet; that is planned on the work
+  board as MRK-76.
+- **Vehicle drawings** live in `web/client/src/vehicles.ts`, authored in metres in one
+  shared box so sizes compare. Their sources, the measurements and the decisions behind
+  them (why a T-55AM gets no drawing, why the D-30 is drawn deployed) are in
+  `docs/vehicles/reference.md`. Sourced photographs of the real vehicles, freely licensed
+  only, are in `docs/vehicles/images/<model>/` with a `SOURCES.md` each; nothing there is
+  built into the game or copied to the site.
 - **Always publish to spiralnet.io (murks.spiralnet.io). The owner asked for this on
   8 December 2026.** Every change to the game (`core/` or `web/`) that is merged into `main`
   goes on to the site in the same session, without waiting to be asked:
@@ -28,9 +35,11 @@
 - **Live version:** see "Murks 1989" in spiraloutweb `main`'s `wargaming/index.html`
   ("early alpha (0.N, date)"), or the title screen at https://murks.spiralnet.io. On
   14 December 2026 the site was still on alpha 0.7 (Insist, spiraloutweb PR #83, merged
-  9 December). PR #76 (alpha 0.5) was closed unmerged. Alpha 0.8 (the sandbox, murks1989
-  PR #27) sat unmerged in spiraloutweb PR #86, so alpha 0.9 (civilians, murks1989 PR #29)
-  went out as spiraloutweb PR #92, which carries 0.8 and 0.9 together and replaces #86:
-  close #86 rather than merge it.
+  9 December). Three releases have piled up behind it, each superseding the last because
+  the owner hadn't merged the one before: 0.8 (the sandbox) in PR #86, then 0.9
+  (civilians) in PR #92, now **0.10 (vehicle profiles) in spiraloutweb PR #93**, built
+  fresh from spiraloutweb `main` and carrying 0.8, 0.9 and 0.10 together. #86 is closed.
+  **Close #92 rather than merge it**; #93 replaces it. PR #76 (alpha 0.5) was also closed
+  unmerged.
 - Owner's standing rules: realism over balance, always; plan changes on the project work
   board before coding; focus on the sandbox and tests.
