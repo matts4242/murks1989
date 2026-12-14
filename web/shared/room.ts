@@ -144,11 +144,12 @@ export class Room {
       // The sandbox (MRK-57): the company's seat only, and only in a sandbox (the simulation
       // checks both). Everyone at that seat gets the new state.
       case 'sbstate': return this.raw(p, 'sbstate', this.sim.sandboxStateText());
+      case 'civinfo': return this.raw(p, 'civinfo', this.sim.civilianInfoText(this.side(p), msg.id | 0));
       case 'sandbox': {
         if (p.seat < 0) return;
         const r = this.sim.sandbox(this.side(p), msg.op | 0, (msg.a ?? 0) | 0, (msg.b ?? 0) | 0, (msg.c ?? 0) | 0, (msg.d ?? 0) | 0);
         const op = msg.op | 0;
-        this.send(p, { t: 'sandbox', op, a: (msg.a ?? 0) | 0, b: (msg.b ?? 0) | 0, result: r.result, why: r.result < 0 ? r.text : '', name: op === SBX.Place && r.result >= 0 ? r.text : undefined });
+        this.send(p, { t: 'sandbox', op, a: (msg.a ?? 0) | 0, b: (msg.b ?? 0) | 0, result: r.result, why: r.result < 0 ? r.text : '', name: (op === SBX.Place || op === SBX.PlaceCivilian) && r.result >= 0 ? r.text : undefined });
         if (r.result >= 0) {
           this.viewDirty = true;
           for (const q of this.players) if (q.seat >= 0 && this.side(q) === this.side(p)) this.raw(q, 'sbstate', this.sim.sandboxStateText());

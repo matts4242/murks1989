@@ -71,6 +71,21 @@ async function unitPos(page: Page, type: number): Promise<{ id: number; x: numbe
   }, type);
 }
 const view = (page: Page) => page.evaluate(() => (window as any).murks.view);
+// Pixels in the colour of a civilian counter (MRK-75) around a civilian's spot on the map.
+async function civPixels(page: Page, id: number): Promise<number> {
+  return page.evaluate((id) => {
+    const m = (window as any).murks;
+    const r = m.renderer;
+    const at = r.civilianScreen(m.view.civilians ?? [], id);
+    if (!at) return -1;
+    const cv = document.getElementById('map') as HTMLCanvasElement;
+    const k = cv.width / cv.clientWidth, half = Math.ceil(r.civSize() * 0.6 * k);
+    const box = cv.getContext('2d')!.getImageData(Math.round(at.x * k) - half, Math.round(at.y * k) - half, half * 2, half * 2).data;
+    let n = 0;
+    for (let i = 0; i < box.length; i += 4) if (Math.abs(box[i] - 0xb9) < 12 && Math.abs(box[i + 1] - 0xdc) < 12 && Math.abs(box[i + 2] - 0xaa) < 12) n++;
+    return n;
+  }, id);
+}
 
 try {
   // ---- desktop ----
@@ -624,6 +639,72 @@ try {
     await sp.waitForFunction((id) => !(window as any).murks.view.units.some((u: any) => u.id === id && !u.ghost), { timeout: 5000 }, foe.id);
     check(true, `${foe.name} removed by tapping it`);
     await sp.tap('#m-card [data-act=pick-cancel]');
+    // Civilians (MRK-75): place a bus by tapping the map, it is drawn, tap it for its card,
+    // the Map sheet hides and shows them, remove it from its card.
+    await sp.tap('#m-dock [data-act=sandbox]');
+    await sp.waitForFunction(() => !!document.querySelector('#m-sheet [data-sbx-side="2"]'), { timeout: 5000 });
+    await sp.tap('#m-sheet [data-sbx-side="2"]');
+    await sp.waitForFunction(() => document.querySelector('#m-sheet [data-sbx-side="2"]')!.classList.contains('on'), { timeout: 3000 });
+    const civKinds = await sp.evaluate(() => [...document.querySelectorAll('#m-sheet [data-sbx-place]')].map((b) => b.querySelector('b')!.textContent).join(', '));
+    check(civKinds === 'Car, Bus, Tractor, Lorry, Police car, Fire engine, Ambulance', `the sheet's civilians: ${civKinds}`);
+    await sp.evaluate(() => document.querySelector('#m-sheet [data-sbx-place="1"]')!.scrollIntoView());
+    await sp.tap('#m-sheet [data-sbx-place="1"]');
+    await sp.waitForFunction(() => /Place: civilian bus/.test(document.getElementById('m-card')!.textContent ?? ''), { timeout: 3000 });
+    // A spot clear of the company's units, so the tap on the bus later finds the bus.
+    const cspot = await sp.evaluate(() => {
+      const m = (window as any).murks;
+      const own = m.view.units.filter((u: any) => u.own && !u.ghost);
+      const hq = own.find((u: any) => u.type === 0);
+      const tries = [[-6, 6], [6, 6], [-6, -6], [8, 0], [-8, 0], [0, 10], [10, 10], [-10, -10]];
+      const [dc, dr] = tries.find(([dc, dr]) => own.every((u: any) => Math.abs(u.col - hq.col - dc) + Math.abs(u.row - hq.row - dr) >= 5)) ?? tries[0];
+      const col = hq.col + dc, row = hq.row + dr;
+      m.renderer.centerOn(col, row);
+      m.dirty = true;
+      return { col, row };
+    });
+    await settle(sp);
+    const cat = await sp.evaluate((h) => { const r = (window as any).murks.renderer; return { x: r.toScreenX(500 * (h.col + 0.5 * (h.row & 1)) + 250), y: r.toScreenY((500 / Math.sqrt(3)) * (1.5 * h.row + 1)) }; }, cspot);
+    await sp.touchscreen.tap(Math.round(cat.x), Math.round(cat.y));
+    await sp.waitForFunction(() => /Placed a civilian bus/.test([...document.querySelectorAll('.m-toast')].map((t) => t.textContent).join('|')), { timeout: 5000 });
+    await sp.waitForFunction(() => (window as any).murks.view.civilians?.some((c: any) => c.kind === 1), { timeout: 5000 });
+    const bus = await sp.evaluate(() => (window as any).murks.view.civilians.find((c: any) => c.kind === 1));
+    check(Math.abs(bus.col - cspot.col) + Math.abs(bus.row - cspot.row) <= 3, `a civilian bus placed where tapped (${bus.col},${bus.row} for ${cspot.col},${cspot.row})`);
+    await sp.tap('#m-card [data-act=pick-cancel]');
+    await settle(sp);
+    const drawn = await civPixels(sp, bus.id);
+    check(drawn > 20, `the bus is drawn on the map as a green civilian counter (${drawn} px)`);
+    const bpos = await sp.evaluate((id) => { const m = (window as any).murks; return m.renderer.civilianScreen(m.view.civilians, id); }, bus.id);
+    await sp.touchscreen.tap(Math.round(bpos.x), Math.round(bpos.y));
+    await sp.waitForFunction(() => /Civilian bus/.test(document.getElementById('m-card')!.textContent ?? '') && /from /.test(document.getElementById('m-card')!.textContent ?? ''), { timeout: 5000 });
+    const civCard = await sp.evaluate(() => document.querySelector('#m-card .m-head')!.textContent!.replace('×', '').trim());
+    check(/^Civilian bus/.test(civCard), `tapping the bus shows it on the card: "${civCard}"`);
+    await settle(sp);
+    await sp.screenshot({ path: OUT + PREFIX + '36_phone_civilian.png' });
+    // The Map sheet turns civilians off and on.
+    await sp.tap('#m-dock [data-act=map]');
+    await sp.waitForFunction(() => !!document.querySelector('#m-sheet [data-tool=civilians]'), { timeout: 5000 });
+    await sp.evaluate(() => document.querySelector('#m-sheet [data-tool=civilians]')!.scrollIntoView());
+    await sp.tap('#m-sheet [data-tool=civilians]');
+    await sp.waitForFunction(() => (window as any).murks.layers.civilians === false && /Civilians: off/.test(document.getElementById('m-sheet-body')!.textContent ?? ''), { timeout: 3000 });
+    await sp.tap('#m-sheet-close');
+    await settle(sp);
+    const hidden = await civPixels(sp, bus.id);
+    check(hidden === 0, `Map sheet, Civilians off: the bus is no longer drawn (${hidden} px)`);
+    await sp.tap('#m-dock [data-act=map]');
+    await sp.waitForFunction(() => !!document.querySelector('#m-sheet [data-tool=civilians]'), { timeout: 5000 });
+    await sp.evaluate(() => document.querySelector('#m-sheet [data-tool=civilians]')!.scrollIntoView());
+    await sp.tap('#m-sheet [data-tool=civilians]');
+    await sp.waitForFunction(() => (window as any).murks.layers.civilians === true, { timeout: 3000 });
+    await sp.tap('#m-sheet-close');
+    await settle(sp);
+    check((await civPixels(sp, bus.id)) > 20, 'and on again');
+    // Remove it from its card.
+    if (!(await sp.evaluate(() => /Civilian bus/.test(document.getElementById('m-card')!.textContent ?? '')))) await sp.touchscreen.tap(Math.round(bpos.x), Math.round(bpos.y));
+    await sp.waitForFunction(() => !!document.querySelector('#m-card [data-act=sbx-remove-sel]'), { timeout: 5000 });
+    await sp.tap('#m-card [data-act=sbx-remove-sel]');
+    await sp.waitForFunction(() => [...document.querySelectorAll('.m-toast')].some((t) => t.textContent!.includes('Removed the civilian bus.')), { timeout: 5000 });
+    await sp.waitForFunction((id) => !(window as any).murks.view.civilians?.some((c: any) => c.id === id), { timeout: 5000 }, bus.id);
+    check(true, 'the bus removed from its card');
     // The start time and the hostile AI, before the clock runs.
     await sp.tap('#m-dock [data-act=sandbox]');
     await sp.waitForFunction(() => !!document.querySelector('#m-sheet [data-sbx-hour="4"]'), { timeout: 5000 });
@@ -698,6 +779,34 @@ try {
     await dp.keyboard.press('Insert');
     await dp.waitForFunction(() => /Place: your rifle platoon/.test(document.getElementById('company-body')!.textContent ?? ''), { timeout: 3000 });
     check(true, 'desktop: Ins arms placing again, with the kind last picked');
+    // Civilians (MRK-75): place a car, the status bar names it under the mouse, a click shows it.
+    await dp.keyboard.press('Insert');
+    await dp.waitForFunction(() => !(window as any).murks.pick, { timeout: 3000 });
+    // The Sandbox panel is still open from placing (the button toggles it).
+    if (!(await dp.evaluate(() => document.getElementById('btn-sandbox')!.classList.contains('on')))) await dp.click('#btn-sandbox');
+    await dp.waitForFunction(() => !!document.querySelector('#company-body [data-sbx-side="2"]') && !document.getElementById('company')!.classList.contains('hidden'), { timeout: 5000 });
+    await dp.click('#company-body [data-sbx-side="2"]');
+    await dp.waitForFunction(() => document.querySelectorAll('#company-body [data-sbx-place]').length === 7, { timeout: 3000 });
+    await dp.click('#company-body [data-sbx-place="0"]');
+    await dp.waitForFunction(() => /Place: civilian car/.test(document.getElementById('company-body')!.textContent ?? ''), { timeout: 3000 });
+    const hq2 = await unitPos(dp, 0);
+    await dp.mouse.click(Math.round(hq2.x - 160), Math.round(hq2.y + 120));
+    await dp.waitForFunction(() => (window as any).murks.view.civilians?.some((c: any) => c.kind === 0), { timeout: 5000 });
+    await dp.keyboard.press('Insert');
+    await dp.waitForFunction(() => !(window as any).murks.pick, { timeout: 3000 });
+    await settle(dp);
+    const car = await dp.evaluate(() => { const m = (window as any).murks; const c = m.view.civilians.find((c: any) => c.kind === 0); return { id: c.id, ...m.renderer.civilianScreen(m.view.civilians, c.id) }; });
+    await dp.mouse.move(Math.round(car.x), Math.round(car.y));
+    await dp.waitForFunction(() => /civilian car, /.test(document.getElementById('status')!.textContent ?? ''), { timeout: 3000 });
+    check(true, `desktop: the status bar names the car under the mouse (${await dp.evaluate(() => document.getElementById('status')!.textContent!.match(/civilian car, [a-z ]+/)?.[0])})`);
+    await dp.mouse.click(Math.round(car.x), Math.round(car.y));
+    await dp.waitForFunction(() => /Civilian car/.test(document.querySelector('#detail h3')?.textContent ?? '') && /Del removes it/.test(document.getElementById('detail')!.textContent ?? ''), { timeout: 5000 });
+    check(true, `desktop: a click on it shows "${await dp.evaluate(() => document.querySelector('#detail h3')!.textContent)}"`);
+    await settle(dp);
+    await dp.screenshot({ path: OUT + PREFIX + '37_desktop_civilian.png' });
+    await dp.keyboard.press('Delete');
+    await dp.waitForFunction((id) => !(window as any).murks.view.civilians?.some((c: any) => c.id === id), { timeout: 5000 }, car.id);
+    check(true, 'desktop: Del removes the civilian shown');
     await dp.close();
   }
 } catch (e) {

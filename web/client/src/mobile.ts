@@ -21,9 +21,9 @@
 
 import type { Hex } from '../../shared/hex.ts';
 import { MoveMode } from '../../shared/murks.ts';
-import { CONTACT_CAP, PLACE_KINDS, SPEEDS, UNIT_TYPE_NAMES, type UnitView } from '../../shared/protocol.ts';
+import { CIV_KINDS, CIV_STATES, CONTACT_CAP, PLACE_KINDS, SPEEDS, UNIT_TYPE_NAMES, type UnitView } from '../../shared/protocol.ts';
 import {
-  TEAM_COLOURS, addWaypoint, bearing, currentPlan, callFire, clearSelection, undoWaypoint, escapeHtml, inFormation, nearestTown, orderUnit, ordersModel, pickTap,
+  TEAM_COLOURS, addWaypoint, bearing, civiliansShown, currentPlan, callFire, clearSelection, showCivilian, undoWaypoint, escapeHtml, inFormation, nearestTown, orderUnit, ordersModel, pickTap,
   placeAt, placeById, requestInfo, selectUnit, selectedGun, selectionIds, selectionName, send, sendCmd, sendFollow, sendHold,
   sendMove, spotter, state, teamOf, togglePause, unitById, type Report,
 } from './app.ts';
@@ -340,7 +340,19 @@ export function mobileUi(opts: MobileOptions): Ui {
       const e = state.inspect >= 0 ? state.view?.units.find((u) => u.id === state.inspect) : undefined;
       if (e) {
         html = `<div class="m-head"><b class="foe">${escapeHtml(e.ghost ? 'Enemy, last seen here' : e.name ?? 'Enemy')}</b><span>${UNIT_TYPE_NAMES[e.type]}${e.ghost ? ` · ${e.seen_min} min ago` : e.moving ? ' · moving' : ' · stationary'}${e.firing ? ' · firing' : ''}</span><button class="m-x" data-act="deselect" aria-label="Close">×</button></div>
-          <p class="m-note">${e.ghost ? 'Where it was last seen. It may have moved since.' : 'Seen now. Its strength and orders are not known.'}</p>`;
+          <p class="m-note">${e.ghost ? 'Where it was last seen. It may have moved since.' : 'Seen now. Its strength and orders are not known.'}</p>
+          ${state.view?.sandbox && state.seat === 0 && !e.ghost ? '<div class="m-row"><button class="m-plain" data-act="sbx-remove-sel">Remove it</button></div>' : ''}`;
+      } else if (state.civ >= 0) {
+        // A civilian (MRK-75): what it is, where from and to, what it is doing.
+        const c = state.view?.civilians?.find((x) => x.id === state.civ);
+        const i = state.civInfo;
+        const name = i?.name ?? CIV_KINDS[c?.kind ?? -1] ?? 'vehicle';
+        const sub = !c ? 'out of sight now'
+          : i?.state ? [i.home ? `from ${escapeHtml(i.home)}` : '', i.dest && i.state === 'driving' ? `${i.fleeing ? 'turned back to' : 'to'} ${escapeHtml(i.dest)}` : '', escapeHtml(i.state)].filter(Boolean).join(' · ')
+          : CIV_STATES[c.state] ?? '';
+        html = `<div class="m-head"><b class="civ">Civilian ${escapeHtml(name)}</b><span>${sub}</span><button class="m-x" data-act="deselect" aria-label="Close">×</button></div>
+          <p class="m-note">${i?.fleeing ? 'Turned away from the fighting. ' : ''}Civilians are no side: nobody orders or fires at them, and they take no damage. They slow columns on the roads they share and get out of the way of fighting.</p>
+          ${state.view?.sandbox && state.seat === 0 && c ? '<div class="m-row"><button class="m-plain" data-act="sbx-remove-sel">Remove it</button></div>' : ''}`;
       } else if (hexInfo && placeAt(hexInfo)) {
         const p = placeAt(hexInfo)!;
         const owner = p.own ? 'yours' : p.owner === 1 ? 'held by the hostiles' : p.owner === 2 ? 'held by a rival band' : 'nobody holds it, as far as you know';
@@ -786,6 +798,9 @@ export function mobileUi(opts: MobileOptions): Ui {
       if (sheet === 'map') renderSheet();
       renderCard();
     },
+    onCivilian() {
+      renderCard();
+    },
     onCompany() {
       if (sheet === 'company' || sheet === 'place' || sheet === 'fire' || sheet === 'sandbox') renderSheet();
       if (state.pick || hexInfo) renderCard();
@@ -813,14 +828,16 @@ export function mobileUi(opts: MobileOptions): Ui {
         return changed();
       }
       if (state.pick?.kind === 'sbx-remove') {
-        // The unit under the finger (the top one of a stack: tap again for the next).
+        // The unit under the finger (the top one of a stack: tap again for the next), or else
+        // a civilian.
         const hit = r.unitsAt(state.view?.units ?? [], sx, sy, ui.minHit).find((u) => !u.ghost);
+        const civ = hit ? null : r.civilianAt(civiliansShown(), sx, sy, ui.minHit);
         const h = r.hexAt(sx, sy);
-        if (hit && h) {
-          pickTap(h, hit.id);
+        if (h && (hit || civ)) {
+          pickTap(h, hit?.id ?? -1, civ?.id ?? -1);
           navigator.vibrate?.(15);
         } else {
-          toast({ text: 'No unit there: tap the unit to remove.', notice: true });
+          toast({ text: 'Nothing there: tap the unit or civilian to remove.', notice: true });
         }
         return changed();
       }
@@ -855,9 +872,16 @@ export function mobileUi(opts: MobileOptions): Ui {
           state.followTarget = -1;
           hexInfo = null;
         } else {
+          // A civilian under the finger shows on the card (MRK-75); open map shows the ground.
+          const civ = r.civilianAt(civiliansShown(), sx, sy, ui.minHit);
           clearSelection();
-          hexInfo = h;
-          if (h && tools.layer === PLAN_SIGHT) tools.sightFrom = h; // look from where was tapped
+          if (civ) {
+            showCivilian(civ.id);
+            hexInfo = null;
+          } else {
+            hexInfo = h;
+            if (h && tools.layer === PLAN_SIGHT) tools.sightFrom = h; // look from where was tapped
+          }
         }
       }
       changed();

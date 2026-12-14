@@ -88,13 +88,16 @@ to insist on or it already is.
 as in the Godot game (MRK-31). The dock gets **Sandbox** (the bar's Sandbox button on a
 desktop), whose sheet has:
 
-- **Place units:** pick the side (your company or the hostiles) and the kind (tank, mechanised
-  and rifle platoons, recon, a battery, an HQ, a supply column, engineers; the hostiles have no
-  supply columns or engineers yet), then tap the map: each tap places one on the nearest free
-  land, with that side's kit, until Done. Own units join Company Murks, hostile ones a
-  "Sandbox Hostiles" formation.
-- **Remove units:** Remove units..., then tap each one to take off (squads go with their
-  vehicles; it is no kill or loss), or remove the selection from the sheet.
+- **Place units:** pick the side (your company, the hostiles or civilians) and the kind (tank,
+  mechanised and rifle platoons, recon, a battery, an HQ, a supply column, engineers; the
+  hostiles have no supply columns or engineers yet), then tap the map: each tap places one on
+  the nearest free land, with that side's kit, until Done. Own units join Company Murks,
+  hostile ones a "Sandbox Hostiles" formation. For civilians the kinds are a car, a bus, a
+  tractor, a lorry, a police car, a fire engine and an ambulance: traffic sets off for a town
+  nearby, and the services drive to the nearest town and park there (see Civilians below).
+- **Remove units:** Remove units..., then tap each unit or civilian to take off (squads go with
+  their vehicles; it is no kill or loss), or remove the selection, or the civilian on the card,
+  from the sheet or the card's **Remove it**.
 - **Start time:** 14 to 20 April 1989, any hour, until the clock first runs.
 - **Hostile AI** on or off (off: the hostiles stay where they are but still fire at what they
   see) and **show all hostiles** (display only: your platoons still know only what they see).
@@ -106,6 +109,35 @@ with the sandbox tools), so it has the same Sandbox sheet; its score still shows
 is saved with the game. `mk_sandbox` and `mk_sandbox_state` in `core/wasm/murks_api.cpp`;
 `web/client/src/sandbox.ts`; `test/sandbox.test.ts` (in `npm test`) checks the messages on
 the real simulation.
+
+### Civilians (MRK-75)
+
+The rules' traffic and town services (MRK-34) are on the map in the browser too: cars, buses,
+tractors and lorries driving between towns, and the police, fire engines and ambulances that
+drive out once a place that was hit has been quiet for half an hour. They are no side: nobody
+orders or fires at them, they take no damage, they slow a column on the road they share, and
+they turn away from fighting within 3 km and pull over within 1 km.
+
+- **Only what the company sees.** The rules keep what the company's units see of civilians
+  (spotting range and line of sight, and round the places it holds), checked every 5 minutes,
+  so the company's view lists only those; the opposing force's player sees none (the rules
+  don't track what the hostiles see of them). In a sandbox, **show all hostiles** shows every
+  civilian too.
+- **Counters:** neutral green squares with CAR, BUS, TRC, LRY, POL, FIRE or AMB, a notch for
+  the way they are heading, and a bar while pulled over or at a scene; a dot when zoomed far
+  out. They sit at the lower left of the hex, so the units stay clear.
+- **Tap one** (click on a desktop) for its card: what it is (the police car says Milicja
+  Obywatelska or Volkspolizei), its home town, where it is going and what it is doing
+  ("turned back" when it fled the fighting). On a desktop the status bar names the civilian
+  under the mouse.
+- **Map > Civilians: on/off** hides them (display only).
+- **Sandbox:** place them (side *Civilians*) and remove them (Remove units..., the card's
+  Remove it, or Del on a desktop).
+
+`mk_view` (`civilians`), `mk_civilian_info` and `mk_sandbox` ops 7 and 8 in
+`core/wasm/murks_api.cpp`; `drawCivilian` in `web/client/src/symbols.ts`. `test/sandbox.test.ts`
+checks placing, sighting, the details and removing on the real simulation, and
+`test/two_players.test.ts` that only the company is told about civilians.
 
 The game saves itself in the browser (IndexedDB) every 15 game minutes while the clock runs
 and whenever the page is put away; the title then offers **Continue**. **New game** picks the
@@ -150,7 +182,7 @@ start it or change the speed.
 | Shift / Ctrl / Alt + right-click | careful / assault / road march |
 | H | hold |
 | I | insist: the officers carry out the orders under way or on their way as given |
-| Ins / Del | sandbox only: placing on or off (the side and kind last picked in the panel); remove the selection |
+| Ins / Del | sandbox only: placing on or off (the side and kind last picked in the panel); remove the selection, or the civilian shown |
 | Space, 1-4 | pause / resume, speed 1, 5, 30 or 120 game minutes a second |
 | C | centre on the selected unit |
 

@@ -6,9 +6,9 @@
 
 import type { Hex } from '../../shared/hex.ts';
 import { MoveMode } from '../../shared/murks.ts';
-import { CONTACT_CAP, MODE_NAMES, ORDER_NAMES, SEAT_NAMES, SPEEDS, UNIT_TYPE_NAMES, type UnitView } from '../../shared/protocol.ts';
+import { CIV_KINDS, CIV_STATES, CONTACT_CAP, MODE_NAMES, ORDER_NAMES, SEAT_NAMES, SPEEDS, UNIT_TYPE_NAMES, type UnitView } from '../../shared/protocol.ts';
 import {
-  escapeHtml, nearestTown, ordersModel, pickTap, placeAt, placeById, requestInfo, selectUnit, selectedGun, selectionIds, send,
+  civilianText, civiliansShown, showCivilian, escapeHtml, nearestTown, ordersModel, pickTap, placeAt, placeById, requestInfo, selectUnit, selectedGun, selectionIds, send,
   sendCmd, sendFollow, sendHold, sendMove, spotter, state, teamOf, unitById, type Report,
 } from './app.ts';
 import { companyButton, companyHtml, fireHtml, pickHtml, placeHtml, type CompanyHooks } from './company.ts';
@@ -90,6 +90,15 @@ export function desktopUi(): Ui {
   const showDetail = () => {
     const el = $('detail');
     const u = unitById(state.selected);
+    if (!u && state.civ >= 0) { // a civilian (MRK-75)
+      const c = state.view?.civilians?.find((x) => x.id === state.civ);
+      lastDetail = '';
+      el.innerHTML = `<h3 class="civ">${escapeHtml(civilianText(state.civInfo) || `Civilian ${CIV_KINDS[c?.kind ?? -1] ?? 'vehicle'}`)}</h3>
+        <div class="eq">${c ? '' : 'Out of sight now.'}</div>
+        <div class="hint">${state.civInfo?.fleeing ? 'Turned away from the fighting. ' : ''}Civilians are no side: nobody orders or fires at them, and they take no damage. They slow columns on the roads they share and get out of the way of fighting.</div>
+        ${state.view?.sandbox && state.seat === 0 && c ? '<div class="hint">Del removes it.</div>' : ''}`;
+      return;
+    }
     if (!u) {
       lastDetail = '';
       el.innerHTML = `<div class="hint">Left-click a unit to select it. Right-click the map to move it there, or another of your units to follow it in formation. Orders travel down the chain of command, so they arrive after the command delay.</div>`;
@@ -320,6 +329,9 @@ export function desktopUi(): Ui {
     onMapTools() {
       if (panel === 'map' || toolActive()) showPanel();
     },
+    onCivilian() {
+      showDetail();
+    },
     onPlan() {
       showDetail();
     },
@@ -347,8 +359,10 @@ export function desktopUi(): Ui {
         const place = h ? placeAt(h) : undefined;
         if (p.kind === 'sbx-remove') {
           const hit = r.unitAt(state.view?.units ?? [], sx, sy);
+          const civ = hit && !hit.ghost ? null : r.civilianAt(civiliansShown(), sx, sy);
           if (h && hit && !hit.ghost) pickTap(h, hit.id);
-          else ui.report({ text: 'No unit there: click the unit to remove.', notice: true });
+          else if (h && civ) pickTap(h, -1, civ.id);
+          else ui.report({ text: 'Nothing there: click the unit or civilian to remove.', notice: true });
         } else if (h && p.kind === 'route' && (!place || !place.own)) {
           ui.report({ text: !place ? 'Not a place: click a town, a farm or a depot.' : `${place.name} is not yours.`, notice: true });
         } else if (h) {
@@ -359,8 +373,10 @@ export function desktopUi(): Ui {
         return;
       }
       const u = r.unitAt(state.view?.units ?? [], sx, sy);
+      // A civilian under the mouse, with no unit there, shows in the unit panel (MRK-75).
+      const civ = u ? null : r.civilianAt(civiliansShown(), sx, sy);
       // A click on a place, with nothing selected before and no unit there, opens its page.
-      const h = !u && state.selected < 0 ? r.hexAt(sx, sy) : null;
+      const h = !u && !civ && state.selected < 0 ? r.hexAt(sx, sy) : null;
       const place = h ? placeAt(h) : undefined;
       if (h && !place) {
         lastHex = h;
@@ -373,6 +389,7 @@ export function desktopUi(): Ui {
       }
       selectUnit(u ? u.id : -1, !u?.leader);
       if (u && !u.own) state.inspect = u.id;
+      if (civ) showCivilian(civ.id);
       ui.onSelection();
     },
     secondary(sx, sy, e) {
@@ -395,13 +412,16 @@ export function desktopUi(): Ui {
       sendMove({ col: h.col, row: h.row, mode });
       showDetail();
     },
-    hover(h: Hex | null) {
+    hover(h: Hex | null, civId: number) {
       const m = state.map;
       if (!h || !m) return;
       const g = m.grid;
       const t = g.terrain(h.col, h.row);
       const town = nearestTown(h);
-      $('status').textContent = `${TERRAIN[t] ?? ''}${t === 0 ? '' : `, ${g.elev(h.col, h.row)} m`}   hex ${h.col},${h.row}${town ? `   ${town}` : ''}`;
+      // The civilian under the mouse (MRK-75): "civilian bus, driving".
+      const c = civId >= 0 ? civiliansShown().find((x) => x.id === civId) : undefined;
+      const civ = c ? `   civilian ${CIV_KINDS[c.kind] ?? 'vehicle'}, ${CIV_STATES[c.state] ?? ''}` : '';
+      $('status').textContent = `${TERRAIN[t] ?? ''}${t === 0 ? '' : `, ${g.elev(h.col, h.row)} m`}   hex ${h.col},${h.row}${town ? `   ${town}` : ''}${civ}`;
     },
   };
   return ui;

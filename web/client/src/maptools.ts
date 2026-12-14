@@ -300,6 +300,7 @@ export function mapSheetHtml(): string {
     <div class="o-grid">
       ${btn('data-tool="grid"', tools.grid ? '1 km grid: on' : '1 km grid: off', 'grid squares with references')}
       ${state.view?.objective?.points !== undefined ? btn('data-tool="influence"', state.layers.influence ? 'Influence: on' : 'Influence: off', 'the sphere of influence') : ''}
+      ${state.seat === 0 ? btn('data-tool="civilians"', state.layers.civilians ? 'Civilians: on' : 'Civilians: off', 'the traffic and services you see') : ''}
     </div>
     <div class="o-h">Tools</div>
     <div class="o-grid">
@@ -500,6 +501,10 @@ export function toolsButton(b: HTMLElement, hooks: ToolHooks): boolean {
         return true;
       case 'influence':
         state.layers.influence = !state.layers.influence;
+        hooks.render();
+        return true;
+      case 'civilians':
+        state.layers.civilians = !state.layers.civilians;
         hooks.render();
         return true;
       case 'ruler':

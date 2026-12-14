@@ -240,6 +240,8 @@ MK_EXPORT(mk_set_sandbox) void mk_set_sandbox(int on) {
 //   4 hostile AI: a 0 off, 1 on -> 0
 //   5 weather: a Weather kind -> 0
 //   6 show all hostiles: a 0 off, 1 on -> 0
+//   7 place a civilian (MRK-75): a CivKind, c col, d row -> civilian id (mk_text: its kind)
+//   8 remove civilian a -> 0
 // Returns -1 when not possible (mk_text says why), -2 when not the company's seat or not a sandbox.
 MK_EXPORT(mk_sandbox) int mk_sandbox(int side, int op, int a, int b, int c, int d) {
     murks::World &w = W();
@@ -296,6 +298,25 @@ MK_EXPORT(mk_sandbox) int mk_sandbox(int side, int op, int a, int b, int c, int 
     case 6:
         g_reveal = a != 0;
         return 0;
+    case 7: {
+        if (a < 0 || a >= murks::CV_KIND_COUNT) {
+            g_text = "No such civilian.";
+            return -1;
+        }
+        if (!w.map.in_bounds({c, d})) {
+            g_text = "Off the map.";
+            return -1;
+        }
+        const int id = w.sandbox_place_civilian(a, {c, d});
+        g_text = id < 0 ? "No land or town near there." : murks::civ_kind_name(a);
+        return id;
+    }
+    case 8:
+        if (!w.sandbox_remove_civilian(a)) {
+            g_text = "Nothing to remove.";
+            return -1;
+        }
+        return 0;
     }
     return -1;
 }
@@ -317,6 +338,12 @@ MK_EXPORT(mk_sandbox_state) int mk_sandbox_state() {
     for (int k = 0; k < murks::W_COUNT; ++k) {
         j.comma();
         j.str(murks::weather_name(k));
+    }
+    j.close_arr();
+    j.open_arr("civ_kinds");
+    for (int k = 0; k < murks::CV_KIND_COUNT; ++k) {
+        j.comma();
+        j.str(murks::civ_kind_name(k));
     }
     j.close_arr();
     j.open_arr("kinds");
@@ -493,6 +520,21 @@ MK_EXPORT(mk_hex_count) int mk_hex_count() { return W().map.hex_count(); }
 
 // What `side` knows now: the clock, the weather, its own units, and the enemy units it can
 // see (plus last known positions up to an hour old). Returns the text length.
+// The way a civilian is heading on screen, in whole degrees (0 east, 90 south): toward its next
+// hex, or on from where it came; -1 when it has not moved.
+static int civ_heading(const murks::World &w, const murks::Civilian &c) {
+    murks::Vec2 a = murks::hex_center(c.pos), b = a;
+    if (c.moving()) {
+        b = murks::hex_center(w.map.coord_of(c.path[c.path_i]));
+    } else if (c.prev_pos != c.pos) {
+        const murks::Vec2 p = murks::hex_center(c.prev_pos);
+        b = {a.x + (a.x - p.x), a.y + (a.y - p.y)};
+    }
+    if (b.x == a.x && b.y == a.y) return -1;
+    const int deg = (int)std::lround(std::atan2(b.y - a.y, b.x - a.x) * 180.0 / 3.14159265358979323846);
+    return (deg + 360) % 360;
+}
+
 MK_EXPORT(mk_view) int mk_view(int side) {
     murks::World &w = W();
     Json j;
@@ -578,6 +620,49 @@ MK_EXPORT(mk_view) int mk_view(int side) {
         j.close_obj();
     }
     j.close_arr();
+    // Civilians (MRK-34, MRK-75), for the company's side only (the rules keep what it sees of
+    // them, checked every 5 min): those it sees, or all while the sandbox shows every hostile.
+    if (side == murks::SIDE_PLAYER) {
+        j.open_arr("civilians");
+        for (const auto &c : w.civilians) {
+            if (!c.alive || !(c.seen || reveal)) continue;
+            j.open_obj();
+            j.kv("id", c.id);
+            j.kv("kind", (int)c.kind);
+            j.kv("col", c.pos.col);
+            j.kv("row", c.pos.row);
+            j.kv("state", (int)c.state);
+            j.kv("dir", civ_heading(w, c));
+            j.close_obj();
+        }
+        j.close_arr();
+    }
+    j.close_obj();
+    return answer(j);
+}
+
+// What the company knows about a civilian it sees (or any, while the sandbox shows every
+// hostile): {id, kind, name, state, home, dest, fleeing, col, row}. {} otherwise.
+MK_EXPORT(mk_civilian_info) int mk_civilian_info(int side, int id) {
+    const murks::World &w = W();
+    Json j;
+    j.open_obj();
+    const murks::Civilian *c = side == murks::SIDE_PLAYER ? w.civilian(id) : nullptr;
+    const bool reveal = g_reveal && w.sandbox;
+    if (c && (c->seen || reveal)) {
+        const auto &st = w.map.settlements;
+        std::string name = murks::civ_kind_name(c->kind);
+        if (c->kind == murks::CV_POLICE) name += c->country == murks::CC_POLAND ? " (Milicja Obywatelska)" : " (Volkspolizei)";
+        j.kv("id", c->id);
+        j.kv("kind", (int)c->kind);
+        j.kv("name", name);
+        j.kv("state", murks::civ_state_name(c->state));
+        j.kv("home", c->home >= 0 && c->home < (int)st.size() ? st[c->home].name : std::string());
+        j.kv("dest", c->dest >= 0 && c->dest < (int)st.size() ? st[c->dest].name : std::string());
+        j.kv("fleeing", c->fleeing);
+        j.kv("col", c->pos.col);
+        j.kv("row", c->pos.row);
+    }
     j.close_obj();
     return answer(j);
 }

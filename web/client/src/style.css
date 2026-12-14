@@ -252,3 +252,4 @@ body.picking #map { cursor: crosshair; }
 /* ---- the sandbox (MRK-57) ---- */
 #company .o-seg-row.sbx-hours { display: grid; grid-template-columns: repeat(8, 1fr); }
 #company .o-seg-row.sbx-hours button { padding: 3px 0; font-variant-numeric: tabular-nums; }
+#detail .civ { color: #a8d897; }

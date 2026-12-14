@@ -142,3 +142,68 @@ export function drawCounter(g: CanvasRenderingContext2D, type: number, cx: numbe
   }
   g.restore();
 }
+
+// ---- civilians (MRK-75) ------------------------------------------------------------------
+// Traffic and services are no side: a small green counter with the kind (CAR, BUS, ...), a
+// notch on the edge the way it is heading, and a bar under it when it has stopped by the road
+// or works a scene. Colours as in the Godot game.
+const CIV_FILL = '#b9dcaa', CIV_FRAME = '#2f5a28', CIV_INK = '#1d3519', CIV_PAPER = '#f1f7ec';
+const CIV_TEXT = ['CAR', 'BUS', 'TRC', 'LRY', 'POL', 'FIRE', 'AMB'];
+
+export function drawCivilian(g: CanvasRenderingContext2D, kind: number, cx: number, cy: number, size: number, state: number, dir: number, selected = false): void {
+  g.save();
+  if (size < 9) { // far out: a dot
+    g.fillStyle = CIV_FRAME;
+    g.beginPath();
+    g.arc(cx, cy, 3, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = CIV_FILL;
+    g.beginPath();
+    g.arc(cx, cy, 2, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+    return;
+  }
+  const h = size / 2;
+  if (selected) {
+    g.fillStyle = '#ffe14a';
+    g.fillRect(cx - h - 3, cy - h - 3, size + 6, size + 6);
+  }
+  g.fillStyle = 'rgba(0,0,0,0.28)';
+  g.fillRect(cx - h + size * 0.05, cy - h + size * 0.07, size, size);
+  g.fillStyle = CIV_FILL;
+  g.fillRect(cx - h, cy - h, size, size);
+  g.lineWidth = Math.max(1, size * 0.06);
+  g.strokeStyle = CIV_FRAME;
+  g.strokeRect(cx - h, cy - h, size, size);
+  const bw = size * 0.8, bh = size * 0.52;
+  g.fillStyle = CIV_PAPER;
+  g.fillRect(cx - bw / 2, cy - bh / 2, bw, bh);
+  g.lineWidth = Math.max(0.8, size * 0.03);
+  g.strokeStyle = CIV_INK;
+  g.strokeRect(cx - bw / 2, cy - bh / 2, bw, bh);
+  const text = CIV_TEXT[kind] ?? '?';
+  g.fillStyle = CIV_INK;
+  g.font = `bold ${Math.max(6, Math.round(size * (text.length > 3 ? 0.22 : 0.26)))}px system-ui, sans-serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(text, cx, cy + size * 0.02);
+  if (dir >= 0) { // the way it is heading: a notch on the counter's edge
+    const a = (dir * Math.PI) / 180, ux = Math.cos(a), uy = Math.sin(a);
+    const k = h / Math.max(Math.abs(ux), Math.abs(uy)); // to the square's edge
+    const tx = cx + ux * (k + size * 0.16), ty = cy + uy * (k + size * 0.16);
+    const w = size * 0.14;
+    g.fillStyle = CIV_FRAME;
+    g.beginPath();
+    g.moveTo(tx, ty);
+    g.lineTo(cx + ux * k - uy * w, cy + uy * k + ux * w);
+    g.lineTo(cx + ux * k + uy * w, cy + uy * k - ux * w);
+    g.closePath();
+    g.fill();
+  }
+  if (state === 2 || state === 4) { // pulled over, or at a scene: not driving
+    g.fillStyle = CIV_INK;
+    g.fillRect(cx - size * 0.3, cy + size * 0.32, size * 0.6, Math.max(1.5, size * 0.07));
+  }
+  g.restore();
+}
