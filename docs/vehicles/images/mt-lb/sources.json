@@ -1,0 +1,53 @@
+{
+  "model": "MT-LB",
+  "images": [
+    {
+      "file": "01-MT-LB-Texas-Military-Forces-Museum.jpg",
+      "title": "MT-LB Texas Military Forces Museum.jpg",
+      "kb": 294,
+      "description": "English: MT-LB Texas Military Forces Museum",
+      "date": "11 June 2016, 09:22:21",
+      "source": "Own work",
+      "author": "Pi3.124",
+      "licence": "CC BY-SA 4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:MT-LB_Texas_Military_Forces_Museum.jpg"
+    },
+    {
+      "file": "02-MT-LB-in-the-Texas-Military-Forces-Museum.jpg",
+      "title": "MT-LB in the Texas Military Forces Museum.jpg",
+      "kb": 377,
+      "description": "English: MT-LB in the Texas Military Forces Museum",
+      "date": "1 September 2018, 14:32:07",
+      "source": "Own work",
+      "author": "Articseahorse",
+      "licence": "CC BY-SA 4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:MT-LB_in_the_Texas_Military_Forces_Museum.jpg"
+    },
+    {
+      "file": "03-MT-LB-at-Fort-Lewis-Military-Museum-2.jpg",
+      "title": "MT-LB at Fort Lewis Military Museum 2.jpg",
+      "kb": 291,
+      "description": "English: MT-LB at Fort Lewis Military Museum",
+      "date": "28 August 2015",
+      "source": "Own work",
+      "author": "Articseahorse",
+      "licence": "CC BY-SA 4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:MT-LB_at_Fort_Lewis_Military_Museum_2.jpg"
+    },
+    {
+      "file": "04-MT-LB-at-Fort-Lewis-Military-Museum-1.jpg",
+      "title": "MT-LB at Fort Lewis Military Museum 1.jpg",
+      "kb": 352,
+      "description": "English: MT-LB at Fort Lewis Military Museum",
+      "date": "28 August 2015",
+      "source": "Own work",
+      "author": "Articseahorse",
+      "licence": "CC BY-SA 4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:MT-LB_at_Fort_Lewis_Military_Museum_1.jpg"
+    }
+  ]
+}

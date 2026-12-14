@@ -41,15 +41,23 @@ simulation runs inside the page, and the Node server is not used.
 - **Civilians** are in the browser from alpha 0.9 (MRK-75): the traffic and town services the
   company sees are on the map, a tap gives their details, Map > Civilians hides them, and the
   sandbox places and removes them.
+- **Vehicle profiles** are in the browser from alpha 0.10 (MRK-77): a platoon's details draw
+  the vehicle it rides in, in side profile, thirteen models to one shared scale. Drawings in
+  `web/client/src/vehicles.ts`, sources and decisions in `docs/vehicles/reference.md`.
 - **Not in the browser yet:** moving units to another HQ in the order of battle (MRK-36).
   The rules run in the WebAssembly build, but `core/wasm/murks_api.cpp` doesn't offer it.
-  Planned on the work board as MRK-76, for alpha 0.10.
+  Planned on the work board as MRK-76.
 - **Live:** alpha 0.7 (spiraloutweb PR #83, merged 9 December 2026). The old alpha 0.5 pull
   request (#76) was closed unmerged.
-- **Waiting for the owner:** alpha 0.9, spiraloutweb PR #92 (the sandbox and civilians
-  together, murks1989 PRs #27 and #29), built from `main` at `42e2fb1`. It replaces PR #86
-  (alpha 0.8), which never reached the site. Close #86 rather than merge it: merged after
-  #92 it would put 0.8 back over 0.9.
+- **Waiting for the owner:** alpha 0.10, **spiraloutweb PR #93** (the sandbox, civilians and
+  vehicle profiles together, murks1989 PRs #27, #29 and #31), built from spiraloutweb `main`
+  at `a47238c`. It replaced PR #92 (alpha 0.9), which replaced PR #86 (alpha 0.8). #86 and
+  #92 are both closed unmerged, so #93 is the only Murks pull request open on spiraloutweb
+  and nothing can put an older build back over it.
+
+  Three releases have now piled up unmerged in a row. Each new one is built from spiraloutweb
+  `main`, not on top of the stale branch, and its notes cover everything since the live
+  version — that is what "Release" below means by replacing an older pull request.
 
 ## Release: from a merged change to the live site
 

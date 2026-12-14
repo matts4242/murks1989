@@ -1,0 +1,29 @@
+{
+  "model": "BTR-60PU",
+  "images": [
+    {
+      "file": "01-BTR-60-PU-12.jpg",
+      "title": "BTR 60 - PU-12.JPG",
+      "kb": 414,
+      "description": "Čeština: BTR 60 - PU-12",
+      "date": "13 April 2008, 09:37:51",
+      "source": "Own work",
+      "author": "Kaufi",
+      "licence": "CC BY-SA 3.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:BTR_60_-_PU-12.JPG"
+    },
+    {
+      "file": "02-12.jpg",
+      "title": "ПУ-12.jpg",
+      "kb": 212,
+      "description": "Українська: ПУ-12",
+      "date": "3 June 2013",
+      "source": "Own work",
+      "author": "Zvonok2016",
+      "licence": "CC BY-SA 4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:%D0%9F%D0%A3-12.jpg"
+    }
+  ]
+}
