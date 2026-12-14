@@ -5,6 +5,18 @@ import {
   BREAKS, CMD, HK_DEPOT, HK_GARAGE, MODE_NAMES, ORDER_NAMES, ROES, STANDOFFS, UNIT_TYPE_NAMES, type UnitInfo,
 } from '../../shared/protocol.ts';
 import { escapeHtml, type OrdersModel } from './app.ts';
+import { SCALE_BAR_M, vehicleFor, vehicleSvg } from './vehicles.ts';
+
+/**
+ * A platoon's vehicle drawn to scale (MRK-77), with what it is underneath. Every drawing
+ * shares one box, so two platoons' vehicles can be held up against each other. A vehicle
+ * with no drawing yet gives nothing back, and the panel reads as it did before.
+ */
+export function vehicleFigure(equipment: string | undefined): string {
+  const v = vehicleFor(equipment);
+  if (!v) return '';
+  return `<figure class="d-veh">${vehicleSvg(v)}<figcaption><b>${escapeHtml(v.name)}</b> — ${v.length} m long, ${v.width} m wide, ${v.height} m high. ${escapeHtml(v.note)} <i>Bar: ${SCALE_BAR_M} m.</i></figcaption></figure>`;
+}
 
 const pct = (v?: number) => (v === undefined ? '-' : `${Math.round(v)}%`);
 const km = (v?: number) => (v === undefined ? '-' : `${v < 10 ? v.toFixed(1) : Math.round(v)} km`);
@@ -86,13 +98,14 @@ function officerRows(i: UnitInfo): string {
 }
 
 // What the commander knows about one unit.
-export function detailsHtml(i: UnitInfo): string {
+export function detailsHtml(i: UnitInfo, opts?: { noVehicle?: boolean }): string {
   if (!i.own) {
     return `<div class="d-head"><b class="foe">Enemy ${escapeHtml(i.type_name)}</b><span>${i.seen ? 'seen now' : `last seen ${i.seen_min} min ago`}${i.location ? `, ${escapeHtml(i.location)}` : ''}</span></div>
       <p class="o-note">Strength, equipment and orders are not known.</p>`;
   }
   const order = i.moving && i.order === 1 ? MODE_NAMES[i.mode ?? 0] : ORDER_NAMES[i.order ?? 0];
   let html = `<div class="d-head"><b>${escapeHtml(i.name ?? '')}</b><span>${escapeHtml(i.equipment ?? '')} · ${UNIT_TYPE_NAMES[i.type]} · ${escapeHtml(i.formation ?? '')}</span><span>${escapeHtml(i.location ?? '')}</span></div>
+    ${opts?.noVehicle ? '' : vehicleFigure(i.equipment)}
     <h3 class="o-h">Status</h3><table class="d-t">
       ${row('In the fight', `${i.elements} of ${i.elements_max} ${i.element_noun}${i.crew ? `, ${i.crew} men` : ''}`)}
       ${row('Strength', pct(i.strength))}${row('Morale', pct(i.morale))}${row('Readiness', pct(i.readiness))}
