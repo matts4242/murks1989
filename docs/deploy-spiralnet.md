@@ -43,10 +43,13 @@ simulation runs inside the page, and the Node server is not used.
   sandbox places and removes them.
 - **Not in the browser yet:** moving units to another HQ in the order of battle (MRK-36).
   The rules run in the WebAssembly build, but `core/wasm/murks_api.cpp` doesn't offer it.
+  Planned on the work board as MRK-76, for alpha 0.10.
 - **Live:** alpha 0.7 (spiraloutweb PR #83, merged 9 December 2026). The old alpha 0.5 pull
   request (#76) was closed unmerged.
-- **Waiting for the owner:** alpha 0.8, spiraloutweb PR #86 (the sandbox in the browser,
-  murks1989 PR #27), built from `main` at `6f4693b`.
+- **Waiting for the owner:** alpha 0.9, spiraloutweb PR #92 (the sandbox and civilians
+  together, murks1989 PRs #27 and #29), built from `main` at `42e2fb1`. It replaces PR #86
+  (alpha 0.8), which never reached the site. Close #86 rather than merge it: merged after
+  #92 it would put 0.8 back over 0.9.
 
 ## Release: from a merged change to the live site
 
