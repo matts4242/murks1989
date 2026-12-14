@@ -25,3 +25,17 @@ Anything not listed below has a title that names its model.
 | File | Why |
 |---|---|
 | `bmp-2/04-BMP-1-Bovington-Tank-Museum-2.jpg` | A BMP-1, returned by a BMP-2 search. The two differ in exactly the way the drawings are meant to show — flat cone and fat 73 mm against a taller circular turret and a long thin 30 mm — so a BMP-1 filed under BMP-2 would teach the wrong thing. Deleted; the BMP-2 folder has three photographs. |
+
+## Right vehicle, limited use
+
+| File | Note |
+|---|---|
+| `2s1/01-…interpretive-plaque.jpg` | The museum's own plaque, not the vehicle. Kept: it carries the holding museum's data on the piece. |
+| `2s1/02-…interior-ammo-rack.jpg` | Inside the fighting compartment. Kept as documentation, but it is no use as a silhouette; `03` and `04` are the side views. |
+
+## What was skipped, and why
+
+The collector kept only files under a licence that allows reuse. Two were passed over for
+that reason alone, not because they were wrong: `122 mm howitzer 2A18 (D-30).jpg`, where no
+free licence could be read from the file page, and `UAZ-469 in UAZ museum.jpg`, which
+Commons refused to serve before the run ended. Both are findable on Commons if wanted.
