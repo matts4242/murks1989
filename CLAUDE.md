@@ -38,8 +38,8 @@
   9 December). Three releases have piled up behind it, each superseding the last because
   the owner hadn't merged the one before: 0.8 (the sandbox) in PR #86, then 0.9
   (civilians) in PR #92, now **0.10 (vehicle profiles) in spiraloutweb PR #93**, built
-  fresh from spiraloutweb `main` and carrying 0.8, 0.9 and 0.10 together. #86 is closed.
-  **Close #92 rather than merge it**; #93 replaces it. PR #76 (alpha 0.5) was also closed
-  unmerged.
+  fresh from spiraloutweb `main` and carrying 0.8, 0.9 and 0.10 together. #86 and #92 are
+  both closed unmerged, so **#93 is the only Murks pull request open there**. PR #76
+  (alpha 0.5) was also closed unmerged.
 - Owner's standing rules: realism over balance, always; plan changes on the project work
   board before coding; focus on the sandbox and tests.

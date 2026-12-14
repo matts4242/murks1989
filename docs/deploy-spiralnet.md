@@ -51,9 +51,9 @@ simulation runs inside the page, and the Node server is not used.
   request (#76) was closed unmerged.
 - **Waiting for the owner:** alpha 0.10, **spiraloutweb PR #93** (the sandbox, civilians and
   vehicle profiles together, murks1989 PRs #27, #29 and #31), built from spiraloutweb `main`
-  at `a47238c`. It replaces PR #92 (alpha 0.9), which replaced PR #86 (alpha 0.8). #86 is
-  closed. **Close #92 rather than merge it:** merged after #93 it would put 0.9 back over
-  0.10.
+  at `a47238c`. It replaced PR #92 (alpha 0.9), which replaced PR #86 (alpha 0.8). #86 and
+  #92 are both closed unmerged, so #93 is the only Murks pull request open on spiraloutweb
+  and nothing can put an older build back over it.
 
   Three releases have now piled up unmerged in a row. Each new one is built from spiraloutweb
   `main`, not on top of the stale branch, and its notes cover everything since the live
