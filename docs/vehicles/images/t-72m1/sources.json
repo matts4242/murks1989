@@ -1,0 +1,53 @@
+{
+  "model": "T-72M1",
+  "images": [
+    {
+      "file": "01-T-72M1-Parola-tank-museum.jpg",
+      "title": "T-72M1 Parola tank museum.jpg",
+      "kb": 456,
+      "description": "English: T-72M1 in Parola tank museum Suomi: T-72M1 taistelupanssarivaunu",
+      "date": "1 June 2008, 10:59:29 (according to Exif data)",
+      "source": "Photo by me, Pitkäkaula",
+      "author": "Pitkäkaula",
+      "licence": "CC BY-SA 3.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:T-72M1_Parola_tank_museum.jpg"
+    },
+    {
+      "file": "02-T-72M1-in-Pie-any-v2.jpg",
+      "title": "T-72M1 in Piešťany v2.jpg",
+      "kb": 274,
+      "description": "English: A T-72M1 in a military museum in Piešťany. Magyar: Egy T-72M1 a Pöstyéni Hadtörténeti Múzeumban.",
+      "date": "13 August 2016, 13:46:14",
+      "source": "Own work",
+      "author": "Hangyász",
+      "licence": "CC BY-SA 4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:T-72M1_in_Pie%C5%A1%C5%A5any_v2.jpg"
+    },
+    {
+      "file": "03-T-72M1-in-Pie-any-v1.jpg",
+      "title": "T-72M1 in Piešťany v1.jpg",
+      "kb": 339,
+      "description": "English: A T-72M1 in a military museum in Piešťany. Magyar: Egy T-72M1 a Pöstyéni Hadtörténeti Múzeumban.",
+      "date": "13 August 2016, 13:46:07",
+      "source": "Own work",
+      "author": "Hangyász",
+      "licence": "CC BY-SA 4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:T-72M1_in_Pie%C5%A1%C5%A5any_v1.jpg"
+    },
+    {
+      "file": "04-T-72M1-in-Pie-any-v3.jpg",
+      "title": "T-72M1 in Piešťany v3.jpg",
+      "kb": 270,
+      "description": "English: A T-72M1 in a military museum in Piešťany. Magyar: Egy T-72M1 a Pöstyéni Hadtörténeti Múzeumban.",
+      "date": "13 August 2016, 14:36:45",
+      "source": "Own work",
+      "author": "Hangyász",
+      "licence": "CC BY-SA 4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "page": "https://commons.wikimedia.org/wiki/File:T-72M1_in_Pie%C5%A1%C5%A5any_v3.jpg"
+    }
+  ]
+}
