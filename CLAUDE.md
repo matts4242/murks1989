@@ -8,7 +8,8 @@
 - `web/` is on `main` (merged from `mobile-full` on 7 December 2026). The save format is
   v24. Officers and Insist are in the browser (MRK-74, alpha 0.7), and so are the sandbox
   (MRK-57, alpha 0.8) and civilians (MRK-75, alpha 0.9). HQ links (MRK-36) run in
-  the rules but aren't in the browser's interface (`core/wasm/murks_api.cpp`, `web/`) yet.
+  the rules but aren't in the browser's interface (`core/wasm/murks_api.cpp`, `web/`) yet;
+  that is planned on the work board as MRK-76 (alpha 0.10).
 - **Always publish to spiralnet.io (murks.spiralnet.io). The owner asked for this on
   8 December 2026.** Every change to the game (`core/` or `web/`) that is merged into `main`
   goes on to the site in the same session, without waiting to be asked:
@@ -26,8 +27,10 @@
   that repository's `main`.
 - **Live version:** see "Murks 1989" in spiraloutweb `main`'s `wargaming/index.html`
   ("early alpha (0.N, date)"), or the title screen at https://murks.spiralnet.io. On
-  10 December 2026 the site was on alpha 0.7 (Insist, spiraloutweb PR #83, merged 9 December).
-  PR #76 (alpha 0.5) was closed unmerged. Alpha 0.8 (the sandbox, murks1989 PR #27) was
-  waiting for the owner to merge in spiraloutweb PR #86.
+  14 December 2026 the site was still on alpha 0.7 (Insist, spiraloutweb PR #83, merged
+  9 December). PR #76 (alpha 0.5) was closed unmerged. Alpha 0.8 (the sandbox, murks1989
+  PR #27) sat unmerged in spiraloutweb PR #86, so alpha 0.9 (civilians, murks1989 PR #29)
+  went out as spiraloutweb PR #92, which carries 0.8 and 0.9 together and replaces #86:
+  close #86 rather than merge it.
 - Owner's standing rules: realism over balance, always; plan changes on the project work
   board before coding; focus on the sandbox and tests.
