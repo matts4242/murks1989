@@ -98,6 +98,14 @@ try {
   check(va.units.filter((u) => !u.own).length === 0, 'at the start the company sees no enemy (they are far off)');
   check(vb.units.filter((u) => !u.own).length === 0, 'at the start the opposing force sees no company unit');
   check(va.units.every((u) => u.own || (u.strength === undefined && u.equipment === undefined)), 'no enemy strength or equipment in a view');
+  // Civilians (MRK-75): the rules keep only what the company sees of them.
+  check(Array.isArray(va.civilians) && vb.civilians === undefined, `the company's view lists the civilians it sees (${va.civilians?.length}), the opposing force's has none`);
+  a.send({ t: 'civinfo', id: va.civilians?.[0]?.id ?? 0 });
+  b.send({ t: 'civinfo', id: va.civilians?.[0]?.id ?? 0 });
+  const bciv = (await b.waitFor((m) => m.t === 'civinfo')) as { data: { id?: number } };
+  check(bciv.data.id === undefined, 'the opposing force is told nothing about a civilian');
+  const aciv = (await a.waitFor((m) => m.t === 'civinfo')) as { data: { id?: number; name?: string } };
+  check(!va.civilians?.length || aciv.data.id === va.civilians[0].id, `the company is told about one it sees (${aciv.data.name ?? 'none seen yet'})`);
 
   // Orders: only your own units, and they arrive after the command delay.
   const tank = ownA.find((u) => u.type === 1)!;

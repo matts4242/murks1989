@@ -242,3 +242,4 @@ body.m-sheet-open #m-toasts { display: none; }
 .o-seg-row.sbx-days { display: grid; grid-template-columns: repeat(4, 1fr); }
 .o-seg-row.sbx-hours { display: grid; grid-template-columns: repeat(6, 1fr); }
 .o-seg-row.sbx-days button, .o-seg-row.sbx-hours button { min-width: 0; padding: 0 4px; font-variant-numeric: tabular-nums; }
+.m-head .civ { color: #a8d897; }

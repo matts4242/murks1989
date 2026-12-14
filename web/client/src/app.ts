@@ -5,7 +5,7 @@
 import { hexCenterX, hexCenterY, type Hex } from '../../shared/hex.ts';
 import { MoveMode } from '../../shared/murks.ts';
 import {
-  CMD, SBX, type ClientMessage, type CompanyData, type FireState, type GameEvent, type Place, type SeatInfo, type TeamView,
+  CMD, SBX, type CivilianInfo, type CivilianView, type ClientMessage, type CompanyData, type FireState, type GameEvent, type Place, type SeatInfo, type TeamView,
   type UnitInfo, type UnitView, type View, type RoutePlan, type SandboxState, type Wp,
 } from '../../shared/protocol.ts';
 import { hexDistance } from '../../shared/hex.ts';
@@ -45,7 +45,10 @@ export const state = {
   fire: null as FireState | null,      // fire requests, plans, guns (MRK-54)
   sandbox: null as SandboxState | null, // the sandbox's tools and settings (MRK-57)
   influence: null as { col: number; row: number; w: number; h: number; mask: Uint8Array } | null,
-  layers: { influence: true },
+  layers: { influence: true, civilians: true },
+  // A civilian shown on the card (phone) or the status line (desktop), and what is known of it.
+  civ: -1,
+  civInfo: null as CivilianInfo | null,
   // A map pick under way: a supply route (source, then destination), a fire plan's targets,
   // (desktop) the next click calls for fire / fires blind, or the sandbox places or removes
   // units with each tap.
@@ -117,6 +120,8 @@ export function selectUnit(id: number, platoon = false): void {
   state.waypoints = [];
   state.followTarget = -1;
   state.inspect = -1;
+  state.civ = -1;
+  state.civInfo = null;
   state.dirty = true;
 }
 
@@ -313,17 +318,19 @@ export function callFire(col: number, row: number, blind: boolean): void {
   if (u) send({ t: 'fire', kind: blind ? 2 : 1, a: u.id, col, row });
 }
 
-// A tap on the map during a pick (`unit`: the unit tapped, for removing it in the sandbox).
-// Returns true when the tap was the pick's.
-export function pickTap(h: { col: number; row: number }, unit = -1): boolean {
+// A tap on the map during a pick (`unit` or `civ`: the unit or civilian tapped, for removing
+// it in the sandbox). Returns true when the tap was the pick's.
+export function pickTap(h: { col: number; row: number }, unit = -1, civ = -1): boolean {
   const p = state.pick;
   if (!p) return false;
   if (p.kind === 'sbx-place') {
-    send({ t: 'sandbox', op: SBX.Place, a: p.side, b: p.type, c: h.col, d: h.row });
+    if (p.side === SANDBOX_CIVILIANS) send({ t: 'sandbox', op: SBX.PlaceCivilian, a: p.type, c: h.col, d: h.row });
+    else send({ t: 'sandbox', op: SBX.Place, a: p.side, b: p.type, c: h.col, d: h.row });
     return true;
   }
   if (p.kind === 'sbx-remove') {
     if (unit >= 0) send({ t: 'sandbox', op: SBX.Remove, a: unit });
+    else if (civ >= 0) send({ t: 'sandbox', op: SBX.RemoveCivilian, a: civ });
     return true;
   }
   if (p.kind === 'route') {
@@ -356,7 +363,35 @@ export function savePlan(): void {
   state.pick = null;
 }
 
+// ---- civilians (MRK-75) ------------------------------------------------------------------
+
+// The sandbox sheet's third side: civilians (placed with their own op).
+export const SANDBOX_CIVILIANS = 2;
+
+// The civilians to draw: those the company sees, unless the layer is off.
+export function civiliansShown(): CivilianView[] {
+  return state.layers.civilians ? state.view?.civilians ?? [] : [];
+}
+
+// Show a civilian (and ask what is known of it); -1 stops.
+export function showCivilian(id: number): void {
+  state.civ = id;
+  state.civInfo = null;
+  lastCiv = -1e9;
+  state.dirty = true;
+}
+
+// "Civilian bus from Sulechów to Zielona Góra, driving", as the Godot game named them.
+export function civilianText(i: CivilianInfo | null): string {
+  if (!i?.name) return '';
+  let t = `Civilian ${i.name}`;
+  if (i.home) t += ` from ${i.home}`;
+  if (i.dest && i.state === 'driving') t += `${i.fleeing ? ', turned back to ' : ' to '}${i.dest}`;
+  return `${t}, ${i.state}`;
+}
+
 // Keeps the company and fire support data fresh (more often while their sheet is open).
+let lastCiv = -1e9;
 let lastCompany = -1e9, lastFire = -1e9, lastInfluence = -1e9, lastSandbox = -1e9;
 export function poll(): void {
   if (state.seat < 0 || !state.view) return;
@@ -365,6 +400,10 @@ export function poll(): void {
   if (state.seat === 0 && t - lastCompany > (state.companyOpen || state.pick ? 2000 : 6000)) {
     lastCompany = t;
     send({ t: 'company' });
+  }
+  if (state.civ >= 0 && t - lastCiv > 3000) {
+    lastCiv = t;
+    send({ t: 'civinfo', id: state.civ });
   }
   if (state.seat === 0 && state.view.sandbox && t - lastSandbox > (state.companyOpen || !state.sandbox ? 2000 : 10000)) {
     lastSandbox = t;

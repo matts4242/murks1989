@@ -26,7 +26,7 @@ through a pull request on spiraloutweb that the owner merges.
 spiralnet.io has static hosting only, so the site runs the single-player alpha: the
 simulation runs inside the page, and the Node server is not used.
 
-## Where things stand (10 December 2026)
+## Where things stand (14 December 2026)
 
 - **`web/` is on `main`.** It was built in a Claude Cowork session on the branches
   `web-trial`, `mobile-ui` and `mobile-full` (pushed to GitHub on 7 December 2026, tip
@@ -38,7 +38,9 @@ simulation runs inside the page, and the Node server is not used.
   platoon's officer, and the orders (I on a desktop) offer Insist.
 - **The sandbox** is in the browser from alpha 0.8 (MRK-57): New game > Sandbox, and the
   Sandbox sheet (place and remove units, start time, hostile AI, show all hostiles, weather).
-  Placing and removing civilians is not in the browser yet (card MRK-75).
+- **Civilians** are in the browser from alpha 0.9 (MRK-75): the traffic and town services the
+  company sees are on the map, a tap gives their details, Map > Civilians hides them, and the
+  sandbox places and removes them.
 - **Not in the browser yet:** moving units to another HQ in the order of battle (MRK-36).
   The rules run in the WebAssembly build, but `core/wasm/murks_api.cpp` doesn't offer it.
 - **Live:** alpha 0.7 (spiraloutweb PR #83, merged 9 December 2026). The old alpha 0.5 pull

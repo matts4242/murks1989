@@ -6,8 +6,8 @@
   `extension/`, `SConstruct`, `godot-cpp/`) is retired: don't add features to it, export
   it or deploy it.
 - `web/` is on `main` (merged from `mobile-full` on 7 December 2026). The save format is
-  v24. Officers and Insist are in the browser (MRK-74, alpha 0.7), and so is the sandbox
-  (MRK-57, alpha 0.8). HQ links (MRK-36) run in
+  v24. Officers and Insist are in the browser (MRK-74, alpha 0.7), and so are the sandbox
+  (MRK-57, alpha 0.8) and civilians (MRK-75, alpha 0.9). HQ links (MRK-36) run in
   the rules but aren't in the browser's interface (`core/wasm/murks_api.cpp`, `web/`) yet.
 - **Always publish to spiralnet.io (murks.spiralnet.io). The owner asked for this on
   8 December 2026.** Every change to the game (`core/` or `web/`) that is merged into `main`

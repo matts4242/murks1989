@@ -1,15 +1,17 @@
-// The sandbox (MRK-57) for both layouts: the HTML of the Sandbox sheet (place and remove units,
-// the start time, the hostile AI, show all hostiles, the weather), the card while units are
+// The sandbox (MRK-57) for both layouts: the HTML of the Sandbox sheet (place and remove units
+// and civilians (MRK-75), the start time, the hostile AI, show all hostiles, the weather), the card while units are
 // being placed or removed on the map, and what their buttons do. The state comes from the
 // sandbox state that main.ts keeps (state.sandbox); the buttons send sandbox messages and the
 // answers arrive as notices. Only the company's seat has the tools, and only in a sandbox.
 
-import { SBX, type SandboxState } from '../../shared/protocol.ts';
-import { clearSelection, escapeHtml, selectionIds, selectionName, send, state, unitById } from './app.ts';
+import { CIV_KINDS, SBX, type SandboxState } from '../../shared/protocol.ts';
+import { SANDBOX_CIVILIANS, clearSelection, escapeHtml, selectionIds, selectionName, send, state, unitById } from './app.ts';
 
 // 14 April 1989 was a Friday.
 const DAYS = ['Fri', 'Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu'];
-export const SIDES = ['Your company', 'Hostiles'];
+export const SIDES = ['Your company', 'Hostiles', 'Civilians'];
+// What each kind of civilian is (traffic heads for a town nearby, services park in the nearest).
+const CIV_HINTS = ['traffic between towns', 'traffic between towns', 'farm traffic', 'goods traffic', 'parks in the nearest town', 'parks in the nearest town', 'parks in the nearest town'];
 // The kinds of unit by World::SandboxKind, in full (the rules' labels name the units: "S Tank 2").
 const KIND_NAMES = ['Tank platoon', 'Mechanised platoon', 'Rifle platoon', 'Recon section', 'Artillery battery', 'Headquarters', 'Supply column', 'Engineers'];
 const kindName = (kind: number, label?: string) => KIND_NAMES[kind] ?? label ?? 'Unit';
@@ -17,6 +19,7 @@ const kindName = (kind: number, label?: string) => KIND_NAMES[kind] ?? label ?? 
 // The side and kind units are placed as, as last chosen in the sheet (Ins on a desktop).
 let side = 0;
 let lastKind = 0;
+const lastKinds = [0, 0, 0]; // the kind last picked on each side
 const sandboxOn = () => !!state.view?.sandbox && state.seat === 0;
 
 const btn = (attrs: string, label: string, hint = '', disabled = false) =>
@@ -30,22 +33,26 @@ export function dayName(day: number): string {
   return `${DAYS[(day - 14 + 7 * 10) % 7]} ${day} April 1989`;
 }
 
-// The unit the sheet offers to remove: the selection (the whole team when a team is selected),
-// or the enemy shown on the card.
-function removable(): { ids: number[]; name: string } | undefined {
+// What the sheet offers to remove: the selection (the whole team when a team is selected), the
+// enemy shown on the card, or the civilian shown on it.
+function removable(): { ids: number[]; name: string; civ?: boolean } | undefined {
   const ids = selectionIds();
   if (ids.length) return { ids, name: selectionName() };
   const e = state.inspect >= 0 ? state.view?.units.find((u) => u.id === state.inspect && !u.ghost) : undefined;
-  return e ? { ids: [e.id], name: e.name ?? 'this hostile' } : undefined;
+  if (e) return { ids: [e.id], name: e.name ?? 'this hostile' };
+  const c = state.civ >= 0 ? state.view?.civilians?.find((x) => x.id === state.civ) : undefined;
+  return c ? { ids: [c.id], name: `the civilian ${CIV_KINDS[c.kind] ?? 'vehicle'}`, civ: true } : undefined;
 }
 
 export function sandboxHtml(): string {
   const s: SandboxState | null = state.sandbox;
   if (!s) return '<p class="o-note">Getting the sandbox…</p>';
-  const kinds = s.kinds.map((k) => {
-    const equip = side === 0 ? k.own : k.hostile;
-    return btn(`data-sbx-place="${k.kind}"`, kindName(k.kind, k.label), equip ? escapeHtml(equip) : 'not for the hostiles yet', !equip);
-  }).join('');
+  const kinds = side === SANDBOX_CIVILIANS
+    ? (s.civ_kinds ?? CIV_KINDS).map((n, k) => btn(`data-sbx-place="${k}"`, cap(escapeHtml(n)), CIV_HINTS[k] ?? '')).join('')
+    : s.kinds.map((k) => {
+      const equip = side === 0 ? k.own : k.hostile;
+      return btn(`data-sbx-place="${k.kind}"`, kindName(k.kind, k.label), equip ? escapeHtml(equip) : 'not for the hostiles yet', !equip);
+    }).join('');
   const rm = removable();
   const start = s.clock_started
     ? `<p class="o-note">The game started on <b>${dayName(s.day)}</b> at ${hh(s.hour)}. The start time can only be set before the clock first runs.</p>`
@@ -56,9 +63,11 @@ export function sandboxHtml(): string {
     <div class="o-h">Place units</div>
     <div class="o-seg"><div class="o-seg-label">For</div>${seg('sbx-side', SIDES.map((n, i) => ({ v: i, name: n })), side)}</div>
     <div class="o-grid">${kinds}</div>
-    <p class="o-note">Pick a unit, then tap the map: each tap places one, on the nearest free land.</p>
+    <p class="o-note">${side === SANDBOX_CIVILIANS
+    ? 'Pick a vehicle, then tap the map: each tap places one. Civilians are no side: nobody orders or fires at them, they take no damage, they slow columns on the roads they share and they get out of the way of fighting.'
+    : 'Pick a unit, then tap the map: each tap places one, on the nearest free land.'}</p>
     <div class="o-h">Remove units</div>
-    <div class="o-grid">${btn('data-act="sbx-remove"', 'Remove units…', 'tap them on the map')}${rm ? btn('data-act="sbx-remove-sel"', `Remove ${escapeHtml(rm.name)}`, rm.ids.length > 1 ? `${rm.ids.length} platoons` : '') : ''}</div>
+    <div class="o-grid">${btn('data-act="sbx-remove"', 'Remove units…', 'tap units or civilians on the map')}${rm ? btn('data-act="sbx-remove-sel"', `Remove ${escapeHtml(rm.name)}`, rm.ids.length > 1 ? `${rm.ids.length} platoons` : '') : ''}</div>
     <div class="o-h">Start time</div>
     ${start}
     <div class="o-h">The hostiles</div>
@@ -76,12 +85,12 @@ export function sandboxPickHtml(): string {
   const p = state.pick;
   if (p?.kind === 'sbx-place') {
     const k = state.sandbox?.kinds.find((x) => x.kind === p.type);
-    const what = `${p.side === 1 ? 'hostile' : 'your'} ${kindName(p.type, k?.label).toLowerCase()}`;
+    const what = p.side === SANDBOX_CIVILIANS ? `civilian ${CIV_KINDS[p.type] ?? 'vehicle'}` : `${p.side === 1 ? 'hostile' : 'your'} ${kindName(p.type, k?.label).toLowerCase()}`;
     return `<div class="m-head"><b>Place: ${escapeHtml(what)}</b><span>Tap the map: each tap places one${p.placed ? ` (${p.placed} placed)` : ''}.</span></div>
       <div class="m-row"><button class="m-plain" data-act="sbx-open">Other unit</button><button class="m-go" data-act="pick-cancel">Done</button></div>`;
   }
   if (p?.kind === 'sbx-remove') {
-    return `<div class="m-head"><b>Remove units</b><span>Tap a unit on the map to take it off${p.removed ? ` (${p.removed} removed)` : ''}. Squads go with their vehicles.</span></div>
+    return `<div class="m-head"><b>Remove units</b><span>Tap a unit or a civilian on the map to take it off${p.removed ? ` (${p.removed} removed)` : ''}. Squads go with their vehicles.</span></div>
       <div class="m-row"><button class="m-go" data-act="pick-cancel">Done</button></div>`;
   }
   return '';
@@ -99,11 +108,12 @@ export function sandboxButton(b: HTMLElement, hooks: SandboxHooks): boolean {
   const s = state.sandbox;
   if (d.sbxSide !== undefined) {
     side = Number(d.sbxSide);
+    lastKind = lastKinds[side] ?? 0;
     hooks.render();
     return true;
   }
   if (d.sbxPlace !== undefined) {
-    lastKind = Number(d.sbxPlace);
+    lastKind = lastKinds[side] = Number(d.sbxPlace);
     state.pick = { kind: 'sbx-place', side, type: lastKind, placed: 0 };
     hooks.close();
     return true;
@@ -151,7 +161,7 @@ export function togglePlace(): boolean {
 export function removeSelection(): boolean {
   const rm = removable();
   if (!sandboxOn() || !rm) return false;
-  for (const id of rm.ids) send({ t: 'sandbox', op: SBX.Remove, a: id });
+  for (const id of rm.ids) send({ t: 'sandbox', op: rm.civ ? SBX.RemoveCivilian : SBX.Remove, a: id });
   clearSelection();
   return true;
 }
@@ -168,6 +178,14 @@ export function sandboxNotice(m: { op: number; a: number; b: number; result: num
       if (ok && p?.kind === 'sbx-remove') p.removed++;
       const name = state.view?.units.find((u) => u.id === m.a)?.name ?? unitById(m.a)?.name ?? 'the unit';
       return ok ? `Removed ${name}.` : `Not removed: ${m.why || 'not possible.'}`;
+    }
+    case SBX.PlaceCivilian:
+      if (ok && p?.kind === 'sbx-place') p.placed++;
+      return ok ? `Placed a civilian ${m.name ?? 'vehicle'}.` : `Not placed: ${m.why || 'not possible there.'}`;
+    case SBX.RemoveCivilian: {
+      if (ok && p?.kind === 'sbx-remove') p.removed++;
+      const c = state.view?.civilians?.find((x) => x.id === m.a);
+      return ok ? `Removed the civilian ${c ? CIV_KINDS[c.kind] : 'vehicle'}.` : `Not removed: ${m.why || 'not possible.'}`;
     }
     case SBX.Start:
       return ok ? `The game now starts on ${dayName(m.a)} at ${hh(m.b)}.` : `Start time: ${m.why || 'not possible.'}`;

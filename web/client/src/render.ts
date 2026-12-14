@@ -11,8 +11,8 @@ import {
   CORNER_X, CORNER_Y, EDGE_CORNERS, F_MAJOR_RIVER, F_MAJOR_ROAD, HEX_WIDTH, HexGrid, ROW_SPACING,
   hexCenterX, hexCenterY, neighborCol, neighborRow, worldToHex, type Hex, Terrain,
 } from '../../shared/hex.ts';
-import type { MapInfo, Mark, Place, Route, UnitView } from '../../shared/protocol.ts';
-import { drawCounter } from './symbols.ts';
+import type { CivilianView, MapInfo, Mark, Place, Route, UnitView } from '../../shared/protocol.ts';
+import { drawCivilian, drawCounter } from './symbols.ts';
 
 // What goes on the map besides terrain and counters (MRK-51).
 export interface Overlay {
@@ -30,6 +30,8 @@ export interface Overlay {
   planTargets?: { col: number; row: number; label: string; live: boolean }[]; // fire plan targets
   routePick?: { source: number } | null;                      // a new supply route: its source
   tools?: ToolsOverlay;                                        // map tools (MRK-56)
+  civilians?: CivilianView[];                                  // civilians the company sees (MRK-75)
+  civSelected?: number;                                        // the civilian shown on the card
 }
 
 // Map tools (MRK-56): layer images as bricks of cells (a cell = `step` hexes, odd rows half a hex
@@ -447,6 +449,7 @@ export class MapRenderer {
     if (overlay.tools) this.drawMarks(overlay.tools.marks, overlay.tools.markDraft);
     this.drawFire(overlay);
     this.drawOverlay(overlay);
+    if (overlay.civilians?.length) this.drawCivilians(overlay.civilians, overlay.civSelected ?? -1);
     this.drawUnits(units, selected, mySide, overlay);
     this.drawPlaces(overlay); // over the counters, at the hex's corner, so a garrison never hides it
     if (overlay.tools?.ruler) this.drawRuler(overlay.tools.ruler);
@@ -997,6 +1000,50 @@ export class MapRenderer {
         g.fill();
       }
     }
+  }
+
+  // ---- civilians (MRK-75) -----------------------------------------------------------------
+  // Under the military counters, a little below and left of the hex's centre so a unit in the
+  // same hex does not hide them; several in one hex fan out.
+  private civSpots(civs: CivilianView[]): { c: CivilianView; x: number; y: number }[] {
+    const size = this.civSize();
+    const stack = new Map<string, number>();
+    return civs.map((c) => {
+      const key = `${c.col},${c.row}`;
+      const n = stack.get(key) ?? 0;
+      stack.set(key, n + 1);
+      const fan = Math.min(n, 5) * size * 0.3;
+      return { c, x: this.toScreenX(hexCenterX(c.col, c.row)) - size * 0.35 + fan, y: this.toScreenY(hexCenterY(c.row)) + size * 0.45 - fan * 0.6 };
+    });
+  }
+  civSize(): number {
+    return this.counterSize() * 0.62;
+  }
+  private drawCivilians(civs: CivilianView[], selected: number): void {
+    const size = this.civSize();
+    for (const s of this.civSpots(civs)) {
+      if (s.x < -size || s.y < -size || s.x > this.width + size || s.y > this.height + size) continue;
+      drawCivilian(this.g, s.c.kind, s.x, s.y, size, s.c.state, s.c.dir, s.c.id === selected);
+    }
+  }
+  // The civilian under a screen point (the nearest within reach), or null.
+  civilianAt(civs: CivilianView[], sx: number, sy: number, minRadius = 0): CivilianView | null {
+    const reach = Math.max(this.civSize() * 0.6 + 3, minRadius);
+    let best: CivilianView | null = null;
+    let bestD = Infinity;
+    for (const s of this.civSpots(civs)) {
+      const d = Math.hypot(sx - s.x, sy - s.y);
+      if (d <= reach && d < bestD) {
+        best = s.c;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+  // Where a civilian is drawn, for tests and the card.
+  civilianScreen(civs: CivilianView[], id: number): { x: number; y: number } | null {
+    const s = this.civSpots(civs).find((x) => x.c.id === id);
+    return s ? { x: s.x, y: s.y } : null;
   }
 
   // Every unit within reach of a screen point, nearest first (own units ahead of others at the

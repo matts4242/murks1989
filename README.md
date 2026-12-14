@@ -159,7 +159,9 @@ The full game is coming to the phone in steps (MRK-48 roadmap). So far: every or
 standing orders, the unit details with each platoon's officer, Insist (MRK-74), saves with
 Continue, the choice of scenario (the contract, the sphere of influence, or the sandbox), and
 the sandbox tools (MRK-57): place and remove units for either side, the start time, the
-hostile AI, show all hostiles, the weather.
+hostile AI, show all hostiles, the weather; and the civilians (MRK-75): the traffic and town
+services the company sees, with their details on a tap, a Map layer to hide them, and placing
+and removing them in the sandbox.
 
 ![Web alpha on a phone: the orders sheet](docs/screenshots/78_web_phone_orders.png)
 
@@ -168,6 +170,10 @@ hostile AI, show all hostiles, the weather.
 ![Web alpha on a phone: the Sandbox sheet](docs/screenshots/80_web_phone_sandbox.png)
 
 ![Web alpha on a phone: a hostile tank platoon placed with a tap](docs/screenshots/81_web_phone_sandbox_place.png)
+
+![Web alpha on a phone: a civilian bus placed in the sandbox, its card naming its home town and where it is going](docs/screenshots/82_web_phone_civilian.png)
+
+![Web alpha on a desktop: a civilian car in the unit panel, the Sandbox panel on the Civilians side](docs/screenshots/83_web_desktop_civilian.png)
 
 ![Web trial: the company at Sulechów with a move order on its way](docs/screenshots/70_web_company_order.png)
 

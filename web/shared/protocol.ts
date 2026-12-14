@@ -76,6 +76,7 @@ export interface View {
   reveal?: boolean;      // the sandbox shows every hostile where it is (display only)
   objective?: Objective; // the company's side only
   units: UnitView[];
+  civilians?: CivilianView[]; // the company's side: the civilians it sees (MRK-75)
   teams: TeamView[];
   formations: { index: number; name: string }[];
 }
@@ -157,11 +158,20 @@ export interface UnitInfo {
 // ---- the sandbox (MRK-57) ----
 // mk_sandbox ops. Place: a side (0 company, 1 hostile), b kind, c col, d row. Remove: a unit.
 // Start: a day (14-20 April 1989), b hour. AI, Reveal: a 0 off, 1 on. Weather: a its kind.
-export const SBX = { Place: 1, Remove: 2, Start: 3, Ai: 4, Weather: 5, Reveal: 6 } as const;
+// ---- civilians (MRK-34, MRK-75): traffic and services, not a side; they take no damage ----
+export const CIV_KINDS = ['car', 'bus', 'tractor', 'lorry', 'police car', 'fire engine', 'ambulance'];
+export const CIV_ABBR = ['CAR', 'BUS', 'TRC', 'LRY', 'POL', 'FIRE', 'AMB'];
+export const CIV_STATES = ['driving', 'parked', 'pulled over', 'on its way to a scene', 'at a scene', 'going home'];
+export const CIV_STATE = { Driving: 0, Parked: 1, PulledOver: 2, Responding: 3, AtScene: 4, Returning: 5 } as const;
+// dir: the way it is heading on screen, degrees (0 east, 90 south), -1 when it has not moved.
+export interface CivilianView { id: number; kind: number; col: number; row: number; state: number; dir: number }
+export interface CivilianInfo { id?: number; kind?: number; name?: string; state?: string; home?: string; dest?: string; fleeing?: boolean; col?: number; row?: number }
+
+export const SBX = { Place: 1, Remove: 2, Start: 3, Ai: 4, Weather: 5, Reveal: 6, PlaceCivilian: 7, RemoveCivilian: 8 } as const;
 export interface SandboxKind { kind: number; label: string; own: string; hostile?: string }
 export interface SandboxState {
   sandbox: boolean; clock_started: boolean; day: number; hour: number; hostile_ai: boolean; reveal: boolean;
-  weather: number; weathers: string[]; kinds: SandboxKind[];
+  weather: number; weathers: string[]; kinds: SandboxKind[]; civ_kinds: string[];
 }
 
 // ---- the company (MRK-55) ----
@@ -257,6 +267,7 @@ export type ClientMessage =
   | { t: 'mark'; op: number; i: number; name?: string; xy?: number[] }
   | { t: 'sandbox'; op: number; a?: number; b?: number; c?: number; d?: number }
   | { t: 'sbstate' }
+  | { t: 'civinfo'; id: number }
   | { t: 'speed'; index: number };
 
 // Server -> browser
@@ -288,5 +299,6 @@ export type ServerMessage =
   | { t: 'mark'; op: number; result: number }
   | { t: 'sandbox'; op: number; a: number; b: number; result: number; why: string; name?: string } // name: a placed unit's
   | { t: 'sbstate'; data: SandboxState }
+  | { t: 'civinfo'; data: CivilianInfo }
   | { t: 'notice'; text: string }
   | { t: 'error'; text: string };

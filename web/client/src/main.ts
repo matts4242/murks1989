@@ -14,7 +14,7 @@ import {
   BREAKS, CCMD, CMD, CMD_NAMES, FIRE, PROTOCOL_VERSION, ROES, SEAT_NAMES, SPEEDS, STANDOFFS, type ServerMessage,
 } from '../../shared/protocol.ts';
 import {
-  TEAM_COLOURS, decodeInfluence, escapeHtml, orderUnit, placeById, poll, requestInfo, selectionIds, send, sendCmd, sendHold, state, teamOf, togglePause,
+  TEAM_COLOURS, civiliansShown, decodeInfluence, escapeHtml, orderUnit, placeById, poll, requestInfo, selectionIds, send, sendCmd, sendHold, state, teamOf, togglePause,
   unitById, type Report,
 } from './app.ts';
 import { onToolsMessage, stopTools, tools, toolsOverlay, toolsPoll } from './maptools.ts';
@@ -30,7 +30,7 @@ import type { Ui } from './ui.ts';
 
 const SITE = import.meta.env.MODE === 'site'; // the alpha on spiralnet.io
 const LOCAL = import.meta.env.MODE === 'alpha' || SITE;
-const VERSION = 'alpha 0.8';
+const VERSION = 'alpha 0.9';
 const LEVY_NAMES = ['Food', 'Fuel', 'Cash', 'Men'];
 const AUTOSAVE_MIN = 15; // game minutes between autosaves while the clock runs (MRK-53)
 const OUT_VICTORY = 1;
@@ -270,6 +270,12 @@ async function onMessage(m: ServerMessage): Promise<void> {
       state.sandbox = m.data;
       ui.onCompany?.();
       break;
+    case 'civinfo':
+      if (m.data.id === state.civ) {
+        state.civInfo = m.data;
+        ui.onCivilian?.();
+      }
+      break;
     case 'sandbox':
       report({ text: sandboxNotice(m), notice: true });
       ui.onCompany?.();
@@ -419,6 +425,8 @@ function frame(): void {
       planTargets,
       routePick: pick?.kind === 'route' ? { source: pick.source } : null,
       tools: toolsOverlay(),
+      civilians: civiliansShown(),
+      civSelected: state.civ,
       dest: state.pending && ou ? { from: ou, col: state.pending.col, row: state.pending.row, mode: state.pending.mode } : undefined,
       waypoints: ou ? state.waypoints.map((w) => ({ col: w[0], row: w[1], mode: w[2] })) : undefined,
       routeFrom: ou ? { col: ou.col, row: ou.row } : undefined,
@@ -436,6 +444,7 @@ function frame(): void {
 // ---- input: mouse, touch and pen through pointer events -----------------------------------
 
 function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
+  let hoverCiv = -1;
   const pointers = new Map<number, { x: number; y: number }>();
   let press: { id: number; x: number; y: number; camX: number; camY: number; moved: boolean; touch: boolean } | null = null;
   let pinch: { d0: number; pp0: number; wx: number; wy: number } | null = null;
@@ -482,10 +491,14 @@ function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
     }
     if (e.pointerType === 'mouse') {
       const h = r.hexAt(e.clientX, e.clientY);
-      if (h?.col !== state.hover?.col || h?.row !== state.hover?.row) {
+      // The civilian counter under the mouse (MRK-75): drawn off the hex centre, so it can
+      // sit over the next hex.
+      const civ = r.civilianAt(civiliansShown(), e.clientX, e.clientY)?.id ?? -1;
+      if (h?.col !== state.hover?.col || h?.row !== state.hover?.row || civ !== hoverCiv) {
         state.hover = h;
+        hoverCiv = civ;
         state.dirty = true;
-        ui.hover?.(h);
+        ui.hover?.(h, civ);
       }
     }
   });
@@ -552,6 +565,7 @@ function bindInput(canvas: HTMLCanvasElement, r: MapRenderer): void {
         state.pending = null;
         state.followTarget = -1;
         state.inspect = -1;
+        state.civ = -1;
         ui.onSelection();
         break;
       default: return;

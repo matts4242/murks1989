@@ -18,6 +18,7 @@ interface Exports {
   mk_set_sandbox(on: number): void;
   mk_sandbox(side: number, op: number, a: number, b: number, c: number, d: number): number;
   mk_sandbox_state(): number;
+  mk_civilian_info(side: number, id: number): number;
   mk_tick(n: number): number;
   mk_time(): number;
   mk_in_contact(): number;
@@ -153,6 +154,10 @@ export class MurksSim {
   }
   sandboxStateText(): string {
     return this.text(this.x.mk_sandbox_state());
+  }
+  // A civilian the side sees (MRK-75), as JSON ({} when it does not see it).
+  civilianInfoText(side: number, id: number): string {
+    return this.text(this.x.mk_civilian_info(side, id));
   }
   tick(minutes: number): number {
     return this.x.mk_tick(minutes);
