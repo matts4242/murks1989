@@ -8,6 +8,7 @@ import { hexDistance } from '../../shared/hex.ts';
 import { CCMD, FIRE, GARAGE, PLACE_KINDS, type Place, type Route, type Workshop } from '../../shared/protocol.ts';
 import { escapeHtml, placeById, savePlan, send, state, unitById } from './app.ts';
 import { sandboxPickHtml } from './sandbox.ts';
+import { haptic } from './feedbackui.ts';
 
 const OWNER_NAMES: Record<number, string> = { 0: 'yours', 1: 'held by the hostiles', 2: 'held by a rival band', [-1]: 'nobody holds it, as far as you know' };
 const FS_POOLS = 3;
@@ -270,12 +271,12 @@ export function companyButton(b: HTMLElement, hooks: CompanyHooks): boolean {
   }
   if (d.ccmd !== undefined) {
     send({ t: 'ccmd', kind: Number(d.ccmd), a: Number(d.a ?? -1), b: Number(d.b ?? 0) });
-    navigator.vibrate?.(25);
+    haptic('order');
     return true;
   }
   if (d.garageOrder !== undefined) {
     send({ t: 'garage', op: 1, hid: Number(d.hid), kind: Number(d.garageOrder), unit: Number(d.unit ?? -1) });
-    navigator.vibrate?.(25);
+    haptic('order');
     return true;
   }
   if (d.garageCancel !== undefined) {
@@ -284,7 +285,7 @@ export function companyButton(b: HTMLElement, hooks: CompanyHooks): boolean {
   }
   if (d.fire !== undefined) {
     send({ t: 'fire', kind: Number(d.fire), a: Number(d.a ?? -1) });
-    navigator.vibrate?.(25);
+    haptic('order');
     return true;
   }
   const p = state.pick;

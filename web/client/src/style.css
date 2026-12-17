@@ -265,3 +265,46 @@ body.picking #map { cursor: crosshair; }
 .d-veh figcaption { color: var(--dim); font-size: 11px; line-height: 1.3; margin-top: 2px; }
 .d-veh figcaption b { color: var(--text); font-weight: 600; }
 .d-veh figcaption i { font-style: normal; white-space: nowrap; }
+
+/* Feedback foundation (feedback.ts): the severity is written on every alert and history line
+   ("Critical", "Urgent", "Important"); the colours only back the words up. */
+.sev { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; margin-right: 6px; padding: 0 4px; border-radius: 3px; border: 1px solid currentColor; font-weight: 700; }
+.sev-critical .sev { color: #ff6a5c; }
+.sev-urgent .sev { color: #ffa040; }
+.sev-important .sev { color: #ffe9a0; }
+.conf, .rep { color: var(--dim); font-size: 11px; }
+#report-list li.sev-critical { color: #ffb0a8; background: rgba(160, 30, 20, 0.22); }
+#report-list li.sev-urgent { color: #ffc890; }
+#report-list li.sev-info, #report-list li.sev-routine:not(.notice) { color: #c4c8c2; }
+#report-list li.go { cursor: pointer; }
+#report-list li.go:hover { background: #2a3238; }
+#report-filter { position: sticky; top: 0; z-index: 1; background: rgba(22, 26, 29, 0.96); border-bottom: 1px solid #262d32; }
+.fb-filter { display: flex; gap: 6px; padding: 4px 8px; }
+.fb-filter select { font: inherit; font-size: 12px; background: #2a3136; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 2px 4px; }
+/* Bottom of the map, right of the reports: clear of the unit list, the panels and the unit panel.
+   The unit panel (#detail) takes the right 8 + 270 px plus its padding, so the alerts stop 300 px
+   short of the right edge; where that leaves them too narrow they go above the reports instead. */
+#alerts { position: fixed; z-index: 4; bottom: 34px; left: 460px; width: min(520px, calc(100vw - 460px - 300px)); display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+@media (max-width: 1100px) { #alerts { left: 8px; right: 300px; width: auto; bottom: 34vh; } }
+@media (max-width: 760px) { #alerts { right: 8px; } } /* the unit panel sits at the bottom here, under 32vh */
+#alerts .alert { pointer-events: auto; text-align: left; font: inherit; color: var(--text); background: rgba(20, 24, 27, 0.95); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px; padding: 7px 10px; cursor: pointer; }
+#alerts .alert .t { color: var(--dim); margin-right: 6px; font-variant-numeric: tabular-nums; }
+.alert.sev-critical, .m-toast.sev-critical { border-left-width: 8px !important; border-left-color: #ff4a3d !important; border-color: #ff4a3d !important; background: rgba(60, 16, 12, 0.96) !important; }
+.alert.sev-urgent, .m-toast.sev-urgent { border-left-color: #ffa040 !important; border-left-style: double !important; border-left-width: 6px !important; }
+#unit-list .st.ack, #unit-list .st.done { color: #7fe08a; }
+#unit-list .st.fail { color: #ff7a6a; }
+/* The settings (the Alerts panel on a desktop, Menu > Alerts on a phone). */
+.fb-settings { display: flex; flex-direction: column; gap: 4px; }
+.fb-note { color: var(--dim); font-size: 12px; margin: 4px 0; line-height: 1.4; }
+.fb-h { font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; margin: 10px 0 2px; }
+.fb-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.fb-grid.fb-three { grid-template-columns: 1fr 1fr 1fr; }
+.fb-toggle, .fb-choice { font: inherit; text-align: left; padding: 5px 7px; border-radius: 4px; border: 1px solid var(--line); background: #2a3136; color: var(--text); cursor: pointer; display: flex; flex-direction: column; }
+.fb-toggle span { font-size: 11px; color: var(--dim); }
+.fb-toggle.on span { color: var(--accent); font-weight: 700; }
+.fb-toggle small { color: var(--dim); font-size: 10px; line-height: 1.2; }
+.fb-choice.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.fb-toggle:hover, .fb-choice:hover { border-color: var(--accent); }
+.fb-vol { display: grid; grid-template-columns: 9.5em 1fr 2.4em; align-items: center; gap: 6px; font-size: 12px; }
+.fb-vol output { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
+.fb-vol input { width: 100%; accent-color: var(--accent); }

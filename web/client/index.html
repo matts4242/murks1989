@@ -28,6 +28,7 @@
     <button id="btn-fire" class="bar-btn">Fire</button>
     <button id="btn-map" class="bar-btn">Map</button>
     <button id="btn-sandbox" class="bar-btn hidden">Sandbox</button>
+    <button id="btn-feedback" class="bar-btn" title="Alerts, sound and vibration">Alerts</button>
     <button id="btn-units" class="fold">Units</button>
     <button id="btn-reports" class="fold">Reports</button>
     <span id="seats"></span>
@@ -49,8 +50,11 @@
 
   <section id="reports" class="panel hidden">
     <h2>Reports</h2>
+    <div id="report-filter"></div>
     <ol id="report-list"></ol>
   </section>
+
+  <div id="alerts" aria-live="polite"></div>
 
   <footer id="status" class="hidden"></footer>
 

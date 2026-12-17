@@ -249,3 +249,15 @@ body.m-sheet-open #m-toasts { display: none; }
 #m svg.veh { width: 100%; height: auto; display: block; }
 body.mobile .d-veh { margin: 8px 0 6px; }
 body.mobile .d-veh figcaption { font-size: 12px; }
+
+/* Feedback foundation: order states on the units, severities in the history, the settings. */
+.m-state.ack, .m-state.done, .m-unit .s.ack, .m-unit .s.done { color: #7fe08a; }
+.m-state.fail, .m-unit .s.fail { color: #ff7a6a; }
+.m-reports li.sev-critical { color: #ffb0a8; background: rgba(160, 30, 20, 0.22); }
+.m-reports li.sev-urgent { color: #ffc890; }
+.m-reports li.sev-info, .m-reports li.sev-routine:not(.notice) { color: #c4c8c2; }
+body.mobile .fb-filter { padding: 6px 0; }
+body.mobile .fb-filter select { min-height: 40px; font-size: 14px; flex: 1; }
+body.mobile .fb-toggle, body.mobile .fb-choice { min-height: 48px; font-size: 14px; border-radius: 10px; }
+body.mobile .fb-vol { grid-template-columns: 8.5em 1fr 2.4em; min-height: 40px; font-size: 14px; }
+body.mobile .fb-settings .fb-note { font-size: 13px; }

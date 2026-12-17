@@ -15,18 +15,33 @@ import { companyButton, companyHtml, fireHtml, pickHtml, placeHtml, type Company
 import { hexIntelHtml, mapSheetHtml, toolActive, toolCardHtml, tools, toolsButton, toolsTap, type ToolHooks } from './maptools.ts';
 import { detailsHtml, ordersHtml, vehicleFigure } from './details.ts';
 import { sandboxButton, sandboxHtml, type SandboxHooks } from './sandbox.ts';
+import { SEVERITY_RANK } from './feedback.ts';
+import { alertMs, eventClass, eventHtml, filterChange, historyFilterHtml, orderStatus, passesFilter, settingsButton, settingsHtml, settingsInput, stageText } from './feedbackui.ts';
 import type { Ui } from './ui.ts';
 
 const WEATHER = ['clear', 'overcast', 'rain', 'fog', 'snow', 'mist'];
 const TERRAIN = ['water', 'open', 'fields', 'forest', 'wetland', 'town', 'farmland with hedges'];
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-export function unitState(u: UnitView): { text: string; pending: boolean } {
-  if (u.order_in !== undefined) return { text: `order in ${u.order_in} min`, pending: true };
-  if (u.militia) return { text: 'garrison', pending: false };
-  if (u.moving) return { text: MODE_NAMES[u.mode ?? 0].toLowerCase(), pending: false };
-  if (teamOf(u) && !u.leader && u.follow) return { text: 'in formation', pending: false };
-  return { text: ORDER_NAMES[u.order ?? 0].toLowerCase(), pending: false };
+// What a unit is doing, and where its latest order stands (feedback foundation): on its way
+// (orange), received by the unit (a tick), carried out (two ticks), failed or halted (a cross).
+// The sign and the words tell them apart, not the colour alone.
+export type OrderClass = '' | 'pend' | 'ack' | 'done' | 'fail';
+export function unitState(u: UnitView): { text: string; pending: boolean; cls: OrderClass } {
+  if (u.order_in !== undefined) return { text: `order in ${u.order_in} min`, pending: true, cls: 'pend' };
+  const base = unitActivity(u);
+  const o = u.own ? orderStatus(u.id) : undefined;
+  if (o?.stage === 'acknowledged') return { text: `\u2713 received, ${base}`, pending: false, cls: 'ack' };
+  if (o?.stage === 'completed') return { text: '\u2713\u2713 carried out', pending: false, cls: 'done' };
+  if (o?.stage === 'failed') return { text: `\u2715 ${stageText(o)}`, pending: false, cls: 'fail' };
+  return { text: base, pending: false, cls: '' };
+}
+
+function unitActivity(u: UnitView): string {
+  if (u.militia) return 'garrison';
+  if (u.moving) return MODE_NAMES[u.mode ?? 0].toLowerCase();
+  if (teamOf(u) && !u.leader && u.follow) return 'in formation';
+  return ORDER_NAMES[u.order ?? 0].toLowerCase();
 }
 
 export function desktopUi(): Ui {
@@ -35,7 +50,8 @@ export function desktopUi(): Ui {
   let detailsOpen = false;
   let lastDetail = '';
   // The company/fire panel: what it shows ('' closed), and the place on its place page.
-  let panel: '' | 'company' | 'place' | 'fire' | 'map' | 'sandbox' = '';
+  let panel: '' | 'company' | 'place' | 'fire' | 'map' | 'sandbox' | 'feedback' = '';
+  const reports: Report[] = []; // the event history, newest first
   let lastHex: Hex | null = null; // the hex last clicked on open map: its terrain in the Map panel
   let placeId = -1;
   let lastPanel = '';
@@ -69,7 +85,7 @@ export function desktopUi(): Ui {
       .map((u) => {
         const s = unitState(u);
         const t = teamOf(u);
-        return `<li data-id="${u.id}" class="${sel.has(u.id) ? 'sel' : ''}"><span class="ty">${UNIT_TYPE_NAMES[u.type]}</span><span>${escapeHtml(u.name ?? '')}${t ? ` <small class="tm">${escapeHtml(t.name)}</small>` : ''}</span><span class="st${s.pending ? ' pend' : ''}">${s.text}</span></li>`;
+        return `<li data-id="${u.id}" class="${sel.has(u.id) ? 'sel' : ''}"><span class="ty">${UNIT_TYPE_NAMES[u.type]}</span><span>${escapeHtml(u.name ?? '')}${t ? ` <small class="tm">${escapeHtml(t.name)}</small>` : ''}</span><span class="st${s.cls ? ` ${s.cls}` : ''}">${escapeHtml(s.text)}</span></li>`;
       })
       .join('');
     if (html === lastUnitList) return;
@@ -218,6 +234,7 @@ export function desktopUi(): Ui {
     $('btn-fire').classList.toggle('on', panel === 'fire');
     $('btn-map').classList.toggle('on', panel === 'map');
     $('btn-sandbox').classList.toggle('on', panel === 'sandbox');
+    $('btn-feedback').classList.toggle('on', panel === 'feedback');
     document.body.classList.toggle('picking', !!state.pick || toolActive());
     if (!open) return;
     let title = '', html = '';
@@ -236,6 +253,9 @@ export function desktopUi(): Ui {
       html = mapSheetHtml().replace(/Tap /g, 'Click ').replace(/tap /g, 'click ').replace(/tapped/g, 'clicked')
         + (lastHex ? `<div class="o-h">Terrain at hex ${lastHex.col},${lastHex.row}</div>${hexIntelHtml(lastHex)}
           <div class="o-grid"><button class="o-btn" data-tool="ruler" data-col="${lastHex.col}" data-row="${lastHex.row}"><b>Measure from here</b></button><button class="o-btn" data-tool="sight" data-col="${lastHex.col}" data-row="${lastHex.row}"><b>Sight from here</b></button></div>` : '<p class="o-note">Click open map to read the ground there.</p>');
+    } else if (panel === 'feedback') {
+      title = 'Alerts, sound and vibration';
+      html = settingsHtml().replace('first tap or key', 'first click or key');
     } else if (panel === 'sandbox') {
       title = 'Sandbox';
       html = sandboxHtml().replace(/tap the map/g, 'click the map').replace(/each tap/g, 'each click').replace(/tap them/g, 'click them');
@@ -250,6 +270,39 @@ export function desktopUi(): Ui {
     if (html === lastPanel) return;
     lastPanel = html;
     $('company-body').innerHTML = html;
+  };
+
+  // The event history in the Reports panel, as filtered (feedback foundation).
+  const showReports = () => {
+    $('report-list').innerHTML = reports
+      .map((r, i) => (passesFilter(r.fb) ? `<li class="${eventClass(r.fb, r.notice, r.pause)}${r.unit !== undefined || r.fb?.location ? ' go' : ''}" data-r="${i}">${eventHtml(r.text, r.clock, r.fb)}</li>` : ''))
+      .join('');
+  };
+
+  // Alerts under the bar: the severity written on each, the most severe first, three at most;
+  // a critical one stays until clicked (or 30 s). Click one to go where it happened.
+  const alert = (r: Report) => {
+    const box = $('alerts');
+    const e = r.fb;
+    const el = document.createElement('button');
+    el.className = `alert ${eventClass(e, false, r.pause)}`;
+    if (e?.severity === 'critical') el.setAttribute('role', 'alert');
+    el.innerHTML = eventHtml(r.text, r.clock, e);
+    const rank = e ? SEVERITY_RANK[e.severity] : 1;
+    el.dataset.rank = String(rank);
+    el.onclick = () => {
+      const u = r.unit !== undefined ? unitById(r.unit) : undefined;
+      const at = u ?? e?.location;
+      if (at && state.renderer) {
+        state.renderer.centerOn(at.col, at.row);
+        state.dirty = true;
+      }
+      el.remove();
+    };
+    const before = [...box.children].find((c) => Number((c as HTMLElement).dataset.rank ?? 1) <= rank);
+    box.insertBefore(el, before ?? null);
+    while (box.children.length > 3) box.lastChild?.remove();
+    setTimeout(() => el.remove(), alertMs(e, 4500));
   };
 
   const showSpeedButtons = () => {
@@ -285,6 +338,10 @@ export function desktopUi(): Ui {
         const b = (e.target as HTMLElement).closest('button');
         if (!b) return;
         if (b.dataset.act === 'to-company') return openPanel('company');
+        if (panel === 'feedback' && settingsButton(b)) {
+          lastPanel = '';
+          return showPanel();
+        }
         if (toolsButton(b, toolHooks)) return showPanel();
         if (sandboxButton(b, sandboxHooks)) return showPanel();
         if (companyButton(b, hooks)) showPanel();
@@ -301,6 +358,24 @@ export function desktopUi(): Ui {
       $('btn-fire').onclick = () => openPanel(panel === 'fire' ? '' : 'fire');
       $('btn-map').onclick = () => openPanel(panel === 'map' ? '' : 'map');
       $('btn-sandbox').onclick = () => openPanel(panel === 'sandbox' ? '' : 'sandbox');
+      $('btn-feedback').onclick = () => openPanel(panel === 'feedback' ? '' : 'feedback');
+      $('company-body').addEventListener('input', (e) => settingsInput(e.target as HTMLElement));
+      $('company-body').addEventListener('change', (e) => settingsInput(e.target as HTMLElement));
+      $('report-filter').innerHTML = historyFilterHtml();
+      $('report-filter').addEventListener('change', (e) => {
+        if (filterChange(e.target as HTMLElement)) showReports();
+      });
+      // A line of the history: go where it happened (as far as the company knows).
+      $('report-list').addEventListener('click', (e) => {
+        const li = (e.target as HTMLElement).closest('li[data-r]') as HTMLElement | null;
+        const r = li ? reports[Number(li.dataset.r)] : undefined;
+        const u = r?.unit !== undefined ? unitById(r.unit) : undefined;
+        const at = u ?? r?.fb?.location;
+        if (at && state.renderer) {
+          state.renderer.centerOn(at.col, at.row);
+          state.dirty = true;
+        }
+      });
       if (state.seat !== 0) $('btn-company').classList.add('hidden');
       for (const id of ['bar', 'units', 'detail', 'reports', 'status']) $(id).classList.remove('hidden');
       $('side-name').textContent = SEAT_NAMES[state.seat];
@@ -337,13 +412,12 @@ export function desktopUi(): Ui {
       showDetail();
     },
     report(e: Report) {
-      const list = $('report-list');
-      const li = document.createElement('li');
-      if (e.notice) li.className = 'notice';
-      else if (e.pause) li.className = 'pause';
-      li.innerHTML = `${e.clock ? `<span class="t">${escapeHtml(e.clock.slice(-5))}</span>` : ''}${escapeHtml(e.text)}`;
-      list.prepend(li);
-      while (list.children.length > 200) list.lastChild?.remove();
+      if (!(e.fb && reports.slice(0, 20).some((x) => x.fb === e.fb))) { // a repeat folded in: its count changes
+        reports.unshift(e);
+        if (reports.length > 200) reports.pop();
+        if (e.fb?.channels.visual) alert(e);
+      }
+      showReports();
     },
     tap(sx, sy) {
       const r = state.renderer!;

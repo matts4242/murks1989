@@ -52,10 +52,10 @@ below. Portrait puts the controls along the bottom, landscape down the sides.
 | Drag, pinch, double-tap | pan, zoom, zoom in |
 | Strip | play/pause, the clock, the weather, contact, the speed (1, 5, 30, 120 game min a second) |
 | Card | the selection; Hold, **Orders** (every order and the standing orders), **Details** |
-| Dock | Units (the company by team), Reports (with a count of new ones), Company, Fire, Sandbox (in a sandbox game), Map, Centre, Menu (objective, save, how to play, install, back to the title) |
+| Dock | Units (the company by team), Reports (with a count of new ones), Company, Fire, Sandbox (in a sandbox game), Map, Centre, Menu (objective, alerts, sound and vibration, save, how to play, install, back to the title) |
 
-Reports that matter (contact, losses, an order sent) also show as toasts; tap one to jump to
-the unit.
+Reports that matter (contact, losses, an order sent) also show as alerts; tap one to jump to
+where it happened (see Feedback below).
 
 ### Every order, the details, saves (MRK-52, MRK-53)
 
@@ -138,6 +138,59 @@ they turn away from fighting within 3 km and pull over within 1 km.
 `core/wasm/murks_api.cpp`; `drawCivilian` in `web/client/src/symbols.ts`. `test/sandbox.test.ts`
 checks placing, sighting, the details and removing on the real simulation, and
 `test/two_players.test.ts` that only the company is told about civilians.
+
+### Feedback: alerts, the map, sound and vibration (work board card to be assigned)
+
+What happened, where, how much it matters and whether to act, without reading every report.
+Everything the player is told goes through one pipeline in the client,
+`web/client/src/feedback.ts` (the model, `FeedbackManager`) and `feedbackui.ts` (the presenters):
+the company's reports, the answers to orders and each view are classified, given a severity,
+folded when repeated, and then shown, drawn on the map, heard and felt. It only reads what the
+client is told; it never changes the simulation, and the core and the protocol are unchanged.
+
+- **Five severities, written on every alert and history line** (never colour alone):
+  *Critical* (the HQ under fire or destroyed, an own platoon destroyed, an officer killed,
+  friendly fire, the end of the contract), *Urgent* (contact, under fire, pinned, falling back,
+  squads lost, out of fuel or food, diesel running low, a supply route suspended, an order
+  refused or an officer halting short, a town lost), *Important* (enemy destroyed,
+  reinforcements, supplies delivered, an order carried out, a new commander), *Routine*
+  (orders sent and received, routes adjusted, arrivals) and *Info* (the war diary, the
+  sandbox, background notes; weather, when the rules report it). Each event also has a category (combat, logistics, command, recon, personnel,
+  objectives, weather), the game time, the unit, where it happened and, for the enemy, how sure:
+  a unit only known as a "?" is marked *last known position*.
+- **Fog of war:** reports are the company's own (the server sends them to its seat only),
+  positions come from the side's view, and nothing is ever derived from enemies merely being in
+  the view, so no alert, pulse or sound gives away an enemy the company has not been told
+  about, even with the sandbox's *show all hostiles* on.
+- **Alerts:** toasts on a phone, a stack under the bar on a desktop, the most severe on top,
+  three at most. A critical one is outlined in red, stays until tapped (or 30 s) and is read
+  out by screen readers. Tap or click one to go where it happened.
+- **On the map:** a located alert pulses there for a few seconds: one ring for important, two
+  for urgent, three and a "!" for critical; still rings with *reduce motion* on.
+- **Orders:** sent (the counter's orange mark and dashed line, "order in N min"), received by
+  the unit ("✓ received", a tick pulse, a double tap, a radio double beep), carried out
+  ("✓✓ carried out", on arrival) or failed ("✕", refused, overtaken by falling back, or
+  "halted: insist?"), each with its own sign and words in the unit list and on the card.
+- **Sound** is synthesised in the page with WebAudio, no sound files: short tones through a
+  narrow band-pass (a field radio passes roughly 300-3000 Hz) and squelch bursts of filtered
+  noise. A radio click for an order sent, a double beep when it is received, a low two-tone for
+  contact, three pulses for critical, a low buzz for a refusal, a muffled crump when an enemy is
+  destroyed, and a faint radio hiss while the clock runs. It starts after the first tap or key.
+- **Vibration** (phones that have it): a light tap to select, a medium one for an order, a
+  double tap when it is received, a double pulse for contact, a strong pattern for critical, a
+  short buzz for a refusal. All vibration goes through one presenter, and nothing only vibrates.
+- **Reports** keep everything (300 events): filter by kind and severity, a count on repeats,
+  tap or click a line to go there.
+- **Settings** (Menu > Alerts, sound, vibration on a phone; Alerts in the bar on a desktop),
+  kept in the browser: alerts on screen, sound, vibration, mute; alert me about everything,
+  important and critical, or critical only; fewer repeats (the same kind for the same unit
+  within 30 s is kept but not alerted again; critical events and the answers to your own orders
+  always are); volumes for master, ambience, combat, radio, interface and alerts.
+
+`test/feedback.test.ts` (in `npm test`) checks the classification on the rules' own report
+texts, the severity filter and intensities, folding and the cooldown, the order of alerts,
+the order lifecycle, the map pulses, the settings kept and read back (and broken ones refused),
+the vibration patterns, and that with sound off nothing plays and no audio context is made.
 
 The game saves itself in the browser (IndexedDB) every 15 game minutes while the clock runs
 and whenever the page is put away; the title then offers **Continue**. **New game** picks the
@@ -224,7 +277,7 @@ wasi-sdk: https://github.com/WebAssembly/wasi-sdk/releases (version 25 or later)
 
 ```
 npm run typecheck
-npm test                                   # two players: seats, fog of war, orders, clock
+npm test                                   # two players, the sandbox, vehicles, feedback
 npm start & CHROME=/usr/bin/google-chrome npm run shots   # screenshots into test/shots/ (one player on a phone)
 npm run build:alpha && npm run test:alpha  # the alpha: desktop, phone portrait and landscape
 npm run build:site && npx tsx test/offline.ts   # installable app: manifest, service worker, offline

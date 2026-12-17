@@ -19,6 +19,8 @@ import {
 } from './app.ts';
 import { onToolsMessage, stopTools, tools, toolsOverlay, toolsPoll } from './maptools.ts';
 import { desktopUi } from './desktop.ts';
+import { audio, feedback, startFeedback } from './feedbackui.ts';
+import type { FeedbackEvent } from './feedback.ts';
 import { registerWorker, watchInstall } from './install.ts';
 import { prepareLocal, type LocalGame, type ScenarioName } from './local.ts';
 import { removeSelection, sandboxNotice, togglePlace } from './sandbox.ts';
@@ -30,7 +32,7 @@ import type { Ui } from './ui.ts';
 
 const SITE = import.meta.env.MODE === 'site'; // the alpha on spiralnet.io
 const LOCAL = import.meta.env.MODE === 'alpha' || SITE;
-const VERSION = 'alpha 0.10';
+const VERSION = 'alpha 0.11';
 const LEVY_NAMES = ['Food', 'Fuel', 'Cash', 'Men'];
 const AUTOSAVE_MIN = 15; // game minutes between autosaves while the clock runs (MRK-53)
 const OUT_VICTORY = 1;
@@ -41,6 +43,7 @@ const MOBILE = params.get('ui') === 'mobile' || (params.get('ui') !== 'desktop' 
 const ui: Ui = MOBILE ? mobileUi({ local: LOCAL, site: SITE, version: VERSION }) : desktopUi();
 (window as unknown as { murks: typeof state }).murks = state; // for tests and the console
 (window as unknown as { murksTools: typeof tools }).murksTools = tools;
+startFeedback();
 
 if (SITE) {
   watchInstall();
@@ -152,8 +155,12 @@ function autosave(game: LocalGame): void {
 
 // ---- messages ----------------------------------------------------------------------------
 
-function report(r: Report): void {
-  ui.report(r);
+// Every report and notice goes through the feedback manager (feedback.ts): classified, given
+// a severity, folded when repeated, then shown by the layout and heard and felt by the
+// presenters. `fb`: an event the manager already made (orders sent or refused).
+function report(r: Report, fb?: FeedbackEvent): void {
+  const e = fb ?? feedback.report(r);
+  ui.report({ ...r, fb: e });
 }
 
 async function onMessage(m: ServerMessage): Promise<void> {
@@ -188,6 +195,7 @@ async function onMessage(m: ServerMessage): Promise<void> {
       state.speed = m.speed;
       state.pace = m.pace;
       state.capped = m.capped;
+      audio.ambience(m.speed > 0);
       if (!LOCAL && m.by !== 'server' && state.seat >= 0) {
         report({ text: m.speed === 0 ? `${m.by} paused the game.` : `${m.by} set the speed to ${SPEEDS[m.speed]} min/s.`, notice: true });
       }
@@ -198,6 +206,9 @@ async function onMessage(m: ServerMessage): Promise<void> {
       state.speed = m.speed;
       state.pace = m.pace;
       state.capped = m.capped;
+      audio.ambience(m.speed > 0);
+      // Orders reaching their units (feedback.ts): "order received" on the unit and the map.
+      if (state.seat >= 0) for (const e of feedback.observeView(m.view)) ui.report({ text: e.message, unit: e.unit, clock: e.clock, fb: e });
       if (!state.centred && state.renderer) centreOnOwn();
       if (state.renderer) ui.onView();
       showOutcome();
@@ -208,14 +219,15 @@ async function onMessage(m: ServerMessage): Promise<void> {
       break;
     case 'order': {
       if (m.error) {
-        report({ text: m.error, notice: true });
+        report({ text: m.error, notice: true, unit: m.unit }, feedback.orderFailed(m.unit, m.error));
         break;
       }
       const u = unitById(m.unit);
       const t = teamOf(u);
       const who = u && t && u.leader && m.kind !== 'follow' ? t.name : u?.name ?? 'Unit';
       const what = m.kind === 'follow' ? `will follow ${unitById(m.target ?? -1)?.name ?? 'them'}` : m.kind === 'hold' ? 'told to hold' : 'order sent';
-      report({ text: `${who}: ${what}, arrives in ${m.delay} min.`, notice: true, unit: m.unit });
+      const text = `${who}: ${what}, arrives in ${m.delay} min.`;
+      report({ text, notice: true, unit: m.unit }, feedback.orderSent(m.unit, m.delay, text, m.kind !== 'hold'));
       requestInfo(selectionIds()); // the order on its way: Insist opens up even while paused
       break;
     }
@@ -224,8 +236,14 @@ async function onMessage(m: ServerMessage): Promise<void> {
         : m.kind === CMD.Standoff ? `Stand-off: ${STANDOFFS.find((s) => s.value === m.arg)?.name ?? m.arg}` : m.kind === CMD.Pool ? `Fire support pool ${m.arg}`
         : CMD_NAMES[m.kind] ?? 'Order';
       if (m.count === 0) {
-        report({ text: `${what}: ${m.failed[0]?.why || 'not possible for this unit.'}`, notice: true });
+        const text = `${what}: ${m.failed[0]?.why || 'not possible for this unit.'}`;
+        report({ text, notice: true }, feedback.orderFailed(m.failed[0]?.unit ?? -1, text));
       } else {
+        // Orders that move the platoons are followed to the end; the standing orders only to the unit.
+        if (m.kind < CMD.Reinforce) {
+          const failed = new Set(m.failed.map((f) => f.unit));
+          for (const id of selectionIds()) if (!failed.has(id)) feedback.trackOrder(id, m.hi, m.kind !== CMD.Dismount && m.kind !== CMD.Mount);
+        }
         const n = m.count + m.failed.length > 1 ? `${m.count} platoon${m.count === 1 ? '' : 's'}, ` : '';
         const when = m.kind === CMD.Build ? 'work starts now (24 hours if they stay)' : m.hi <= 0 ? 'at once' : m.lo === m.hi ? `arrives in ${m.lo} min` : `arrives in ${m.lo}-${m.hi} min`;
         report({ text: `${what}: ${n}${when}.`, notice: true });
@@ -401,11 +419,14 @@ function chunk(a: number[]): [number, number][] {
   return out;
 }
 
+let pulsing = false;
 function frame(): void {
   const r = state.renderer!;
   poll();
   toolsPoll(r);
-  if (state.dirty || r.busy()) {
+  const pulses = feedback.pulses(); // located alerts and orders reaching their units, for a few seconds
+  if (state.dirty || r.busy() || pulses.length || pulsing) {
+    pulsing = pulses.length > 0;
     state.dirty = false;
     const sel = new Set(selectionIds());
     if (state.inspect >= 0) sel.add(state.inspect);
@@ -427,6 +448,7 @@ function frame(): void {
       tools: toolsOverlay(),
       civilians: civiliansShown(),
       civSelected: state.civ,
+      pulses,
       dest: state.pending && ou ? { from: ou, col: state.pending.col, row: state.pending.row, mode: state.pending.mode } : undefined,
       waypoints: ou ? state.waypoints.map((w) => ({ col: w[0], row: w[1], mode: w[2] })) : undefined,
       routeFrom: ou ? { col: ou.col, row: ou.row } : undefined,

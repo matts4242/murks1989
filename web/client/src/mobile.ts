@@ -33,6 +33,8 @@ import { detailsHtml, ordersHtml } from './details.ts';
 import { sandboxButton, sandboxHtml, type SandboxHooks } from './sandbox.ts';
 import { unitState } from './desktop.ts';
 import { install } from './install.ts';
+import { eventClass, eventHtml, alertMs, filterChange, haptic, historyFilterHtml, passesFilter, settingsButton, settingsHtml, settingsInput } from './feedbackui.ts';
+import { SEVERITY_RANK } from './feedback.ts';
 import type { Ui } from './ui.ts';
 
 const WEATHER = ['Clear', 'Overcast', 'Rain', 'Fog', 'Snow', 'Mist'];
@@ -75,7 +77,7 @@ export interface MobileOptions {
 export function mobileUi(opts: MobileOptions): Ui {
   const reports: Report[] = [];
   let unread = 0;
-  let sheet: '' | 'units' | 'reports' | 'menu' | 'pick' | 'orders' | 'details' | 'company' | 'place' | 'fire' | 'map' | 'sandbox' = '';
+  let sheet: '' | 'units' | 'reports' | 'alerts' | 'menu' | 'pick' | 'orders' | 'details' | 'company' | 'place' | 'fire' | 'map' | 'sandbox' = '';
   let detailId = -1;        // the unit the details sheet shows
   let placeId = -1;         // the place the place sheet shows
   let lastInfoAsk = 0;
@@ -151,6 +153,13 @@ export function mobileUi(opts: MobileOptions): Ui {
     q('#m-sheet-close').onclick = () => openSheet('');
     q('#m-card').addEventListener('click', onCardClick);
     q('#m-sheet-body').addEventListener('click', onSheetClick);
+    const onChange = (ev: Event) => {
+      const t = ev.target as HTMLElement;
+      if (filterChange(t)) renderSheet();
+      else settingsInput(t);
+    };
+    q('#m-sheet-body').addEventListener('change', onChange);
+    q('#m-sheet-body').addEventListener('input', (ev) => settingsInput(ev.target as HTMLElement));
     install.onChange(() => { if (sheet === 'menu') renderSheet(); });
   };
 
@@ -325,7 +334,7 @@ export function mobileUi(opts: MobileOptions): Ui {
       html = `<div class="m-head">${teamDot(sel)}<b>${escapeHtml(title)}</b><span>${sub}</span><button class="m-x" data-act="deselect" aria-label="Deselect">×</button></div>
         ${members}
         <div class="m-bars">${bar('Strength', lead.strength)}${bar('Morale', lead.morale)}${bar('Fuel', lead.fuel)}${bar('Ammo', lead.ammo)}</div>
-        <p class="m-state ${ls.pending ? 'pend' : ''}">${ls.pending ? escapeHtml(ls.text) : `${escapeHtml(state.team && t ? 'Team ' + ls.text : s.text)} · orders take ${lead.delay ?? '?'} min`}</p>
+        <p class="m-state ${ls.cls}">${ls.cls ? escapeHtml(ls.text) : `${escapeHtml(state.team && t ? 'Team ' + ls.text : s.text)} · orders take ${lead.delay ?? '?'} min`}</p>
         ${sel.militia ? '<p class="m-note">Militia hold their town and take no orders.</p><div class="m-row"><button class="m-plain" data-act="details">Details</button></div>' : `<div class="m-row">
           <button class="m-plain" data-act="hold">Hold</button>
           <button class="m-go" data-act="orders">Orders</button>
@@ -407,13 +416,13 @@ export function mobileUi(opts: MobileOptions): Ui {
       case 'send':
         if (state.pending) {
           sendMove(state.pending);
-          navigator.vibrate?.(30);
+          haptic('order');
           state.pending = null;
         }
         break;
       case 'follow':
         sendFollow(state.followTarget);
-        navigator.vibrate?.(30);
+        haptic('order');
         state.followTarget = -1;
         break;
       case 'select-target':
@@ -426,10 +435,10 @@ export function mobileUi(opts: MobileOptions): Ui {
         break;
       case 'hold':
         sendHold();
-        navigator.vibrate?.(20);
+        haptic('order');
         break;
       case 'waypoint':
-        if (addWaypoint()) navigator.vibrate?.(15);
+        if (addWaypoint()) haptic('select');
         break;
       case 'undo-wp':
         undoWaypoint();
@@ -438,7 +447,7 @@ export function mobileUi(opts: MobileOptions): Ui {
       case 'blind-fire':
         if (state.pending) {
           callFire(state.pending.col, state.pending.row, b.dataset.act === 'blind-fire');
-          navigator.vibrate?.(30);
+          haptic('order');
           state.pending = null;
         }
         break;
@@ -499,7 +508,7 @@ export function mobileUi(opts: MobileOptions): Ui {
   const unitRow = (u: UnitView) => {
     const s = unitState(u);
     const f = Math.round(u.strength ?? 0);
-    return `<button class="m-unit ${selectionIds().includes(u.id) ? 'sel' : ''}" data-unit="${u.id}">${typeTag(u)}<span class="n">${escapeHtml(u.name ?? '')}</span><span class="s ${s.pending ? 'pend' : ''}">${escapeHtml(s.text)}</span><i class="m-mini"><b style="width:${f}%"></b></i></button>`;
+    return `<button class="m-unit ${selectionIds().includes(u.id) ? 'sel' : ''}" data-unit="${u.id}">${typeTag(u)}<span class="n">${escapeHtml(u.name ?? '')}</span><span class="s ${s.cls}">${escapeHtml(s.text)}</span><i class="m-mini"><b style="width:${f}%"></b></i></button>`;
   };
 
   const renderSheet = () => {
@@ -530,9 +539,14 @@ export function mobileUi(opts: MobileOptions): Ui {
       body.innerHTML = html || '<p class="m-note">No units left.</p>';
     } else if (sheet === 'reports') {
       title.textContent = state.seat === 0 ? 'Reports' : 'Messages';
-      body.innerHTML = reports.length
-        ? `<ol class="m-reports">${reports.map((r, i) => `<li class="${r.notice ? 'notice' : r.pause ? 'pause' : ''}" data-r="${i}">${r.clock ? `<span class="t">${escapeHtml(r.clock.slice(-5))}</span>` : ''}${escapeHtml(r.text)}</li>`).join('')}</ol>`
-        : '<p class="m-note">Nothing yet.</p>';
+      // The event history (feedback.ts): filter by kind and severity; tap a line to go there.
+      const shown = reports.map((r, i) => [r, i] as const).filter(([r]) => passesFilter(r.fb));
+      body.innerHTML = historyFilterHtml() + (shown.length
+        ? `<ol class="m-reports">${shown.map(([r, i]) => `<li class="${eventClass(r.fb, r.notice, r.pause)}" data-r="${i}">${eventHtml(r.text, r.clock, r.fb)}</li>`).join('')}</ol>`
+        : `<p class="m-note">${reports.length ? 'Nothing of that kind.' : 'Nothing yet.'}</p>`);
+    } else if (sheet === 'alerts') {
+      title.textContent = 'Alerts, sound and vibration';
+      body.innerHTML = `<div class="m-row" style="margin-top:4px"><button class="m-ghost" data-act="to-menu">\u2190 Menu</button></div>${settingsHtml()}`;
     } else if (sheet === 'orders') {
       const m = ordersModel();
       title.textContent = `Orders: ${selectionName()}`;
@@ -570,6 +584,7 @@ export function mobileUi(opts: MobileOptions): Ui {
         else if (install.ios()) inst = '<p class="m-note"><b>Install the app:</b> in Safari, tap Share, then <b>Add to Home Screen</b>.</p>';
       }
       body.innerHTML = `${objectiveHtml()}${inst}
+        <div class="m-row"><button class="m-plain" data-act="alerts">Alerts, sound, vibration</button></div>
         <div class="m-row"><button class="m-plain" data-act="save">Save now</button>${opts.local ? '<button class="m-plain" data-act="restart">Back to the title</button>' : ''}</div>
         ${savedNote ? `<p class="m-note">${escapeHtml(savedNote)}</p>` : ''}
         <h3>How to play</h3>
@@ -598,8 +613,9 @@ export function mobileUi(opts: MobileOptions): Ui {
     if (li) {
       const r = reports[Number(li.dataset.r)];
       const u = r?.unit !== undefined ? unitById(r.unit) : undefined;
-      if (u) {
-        state.renderer?.centerOn(u.col, u.row);
+      const at = u ?? r?.fb?.location; // where it happened, as far as the company knows
+      if (at) {
+        state.renderer?.centerOn(at.col, at.row);
         state.dirty = true;
         openSheet('');
       }
@@ -607,6 +623,9 @@ export function mobileUi(opts: MobileOptions): Ui {
     }
     if (!b) return;
     if (b.dataset.act === 'to-company') return openSheet('company');
+    if (b.dataset.act === 'to-menu') return openSheet('menu');
+    if (b.dataset.act === 'alerts') return openSheet('alerts');
+    if (sheet === 'alerts' && settingsButton(b)) return renderSheet();
     if (toolsButton(b, toolHooks)) return;
     if (sandboxButton(b, sandboxHooks)) {
       if (sheet) renderSheet();
@@ -619,7 +638,7 @@ export function mobileUi(opts: MobileOptions): Ui {
     if (b.dataset.cmd !== undefined) {
       const kind = Number(b.dataset.cmd);
       sendCmd(kind, Number(b.dataset.arg ?? 0));
-      navigator.vibrate?.(25);
+      haptic('order');
       if (kind >= 9) {
         setTimeout(() => askInfo(true), 150); // standing orders and Insist: show the change
       } else {
@@ -629,7 +648,7 @@ export function mobileUi(opts: MobileOptions): Ui {
     }
     if (b.dataset.act === 'hold' && sheet === 'orders') {
       sendHold();
-      navigator.vibrate?.(25);
+      haptic('order');
       openSheet('');
       return;
     }
@@ -693,22 +712,30 @@ export function mobileUi(opts: MobileOptions): Ui {
     b.textContent = unread > 9 ? '9+' : String(unread);
   };
 
+  // Alerts (feedback foundation): the severity written on each, the most severe on top, a
+  // critical one staying until it is tapped. Tap one to go where it happened.
   const toast = (r: Report) => {
     const box = q('#m-toasts');
+    const e = r.fb;
     const el = document.createElement('button');
-    el.className = `m-toast ${r.pause ? 'pause' : ''}`;
-    el.innerHTML = `${r.clock ? `<span class="t">${escapeHtml(r.clock.slice(-5))}</span>` : ''}${escapeHtml(r.text)}`;
+    el.className = `m-toast ${eventClass(e, false, r.pause)}`;
+    if (e?.severity === 'critical') el.setAttribute('role', 'alert');
+    el.innerHTML = eventHtml(r.text, r.clock, e);
+    const rank = e ? SEVERITY_RANK[e.severity] : 1;
+    el.dataset.rank = String(rank);
     el.onclick = () => {
       const u = r.unit !== undefined ? unitById(r.unit) : undefined;
-      if (u && state.renderer) {
-        state.renderer.centerOn(u.col, u.row);
+      const at = u ?? e?.location;
+      if (at && state.renderer) {
+        state.renderer.centerOn(at.col, at.row);
         state.dirty = true;
       }
       el.remove();
     };
-    box.prepend(el);
+    const before = [...box.children].find((c) => Number((c as HTMLElement).dataset.rank ?? 1) <= rank);
+    box.insertBefore(el, before ?? null);
     while (box.children.length > 3) box.lastChild?.remove();
-    setTimeout(() => el.remove(), r.pause ? TOAST_MS * 1.6 : TOAST_MS);
+    setTimeout(() => el.remove(), alertMs(e, r.pause ? TOAST_MS * 1.6 : TOAST_MS));
   };
 
   // ---- the map ------------------------------------------------------------------------------
@@ -808,14 +835,19 @@ export function mobileUi(opts: MobileOptions): Ui {
     onClock: showClock,
     onSelection: changed,
     report(r: Report) {
+      // The same report again, folded by the feedback manager: its line shows the count.
+      if (r.fb && reports.slice(0, 20).some((x) => x.fb === r.fb)) {
+        if (sheet === 'reports') renderSheet();
+        return;
+      }
       reports.unshift(r);
       if (reports.length > 200) reports.pop();
       if (!root) return; // before the map is up (server mode): kept for the Reports sheet
-      if (sheet !== 'reports' && !r.notice) {
+      if (sheet !== 'reports' && !r.notice && r.fb?.type !== 'order-ack') {
         unread++;
         showBadge();
       }
-      if (r.notice || r.pause) toast(r);
+      if (r.fb ? r.fb.channels.visual : r.notice || r.pause) toast(r);
       if (sheet === 'reports') renderSheet();
     },
     tap(sx, sy) {
@@ -824,7 +856,7 @@ export function mobileUi(opts: MobileOptions): Ui {
       if (toolActive()) {
         const h = r.hexAt(sx, sy);
         if (h) toolsTap(h);
-        navigator.vibrate?.(10);
+        haptic('select');
         return changed();
       }
       if (state.pick?.kind === 'sbx-remove') {
@@ -835,7 +867,7 @@ export function mobileUi(opts: MobileOptions): Ui {
         const h = r.hexAt(sx, sy);
         if (h && (hit || civ)) {
           pickTap(h, hit?.id ?? -1, civ?.id ?? -1);
-          navigator.vibrate?.(15);
+          haptic('select');
         } else {
           toast({ text: 'Nothing there: tap the unit or civilian to remove.', notice: true });
         }
@@ -852,7 +884,7 @@ export function mobileUi(opts: MobileOptions): Ui {
             toast({ text: `${place.name} is not yours: deliver to a place you hold, or to the field trains.`, notice: true });
           } else {
             pickTap(h);
-            navigator.vibrate?.(15);
+            haptic('select');
           }
         }
         return changed();

@@ -9,6 +9,7 @@ import {
   type UnitInfo, type UnitView, type View, type RoutePlan, type SandboxState, type Wp,
 } from '../../shared/protocol.ts';
 import { hexDistance } from '../../shared/hex.ts';
+import type { FeedbackEvent } from './feedback.ts';
 import type { LoadedMap } from './mapdata.ts';
 import type { MapRenderer } from './render.ts';
 
@@ -227,7 +228,8 @@ export function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
-export type Report = Partial<GameEvent> & { text: string; notice?: boolean };
+// fb: what the feedback manager made of it (feedback.ts): severity, category, where, repeats.
+export type Report = Partial<GameEvent> & { text: string; notice?: boolean; fb?: FeedbackEvent };
 
 // Team colours on the counters and in the lists (index = TeamView.color).
 export const TEAM_COLOURS = ['#ffd24a', '#5fd3c4', '#ff8fd0', '#a6e05a', '#ffa14a', '#b59cff', '#6fb6ff', '#e0e0e0'];

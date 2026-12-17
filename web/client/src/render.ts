@@ -32,7 +32,24 @@ export interface Overlay {
   tools?: ToolsOverlay;                                        // map tools (MRK-56)
   civilians?: CivilianView[];                                  // civilians the company sees (MRK-75)
   civSelected?: number;                                        // the civilian shown on the card
+  pulses?: Pulse[];                                            // feedback on the map (feedback.ts)
 }
+
+// A brief mark where something happened (feedback foundation): rings that spread and fade,
+// more of them the more it matters, and a sign for the orders (received, carried out, failed),
+// so the kind is told by shape as well as colour. t runs 0 -> 1 over the pulse's life.
+export interface Pulse { col: number; row: number; kind: 'critical' | 'urgent' | 'important' | 'routine' | 'info' | 'ack' | 'done' | 'fail'; t: number }
+const PULSE_STYLE: Record<Pulse['kind'], { colour: string; rings: number; sign: string }> = {
+  critical: { colour: '#ff4a3d', rings: 3, sign: '!' },
+  urgent: { colour: '#ffa040', rings: 2, sign: '' },
+  important: { colour: '#ffe9a0', rings: 1, sign: '' },
+  routine: { colour: '#d0d8dc', rings: 1, sign: '' },
+  info: { colour: '#d0d8dc', rings: 1, sign: '' },
+  ack: { colour: '#7fe08a', rings: 1, sign: '\u2713' },
+  done: { colour: '#7fe08a', rings: 2, sign: '\u2713' },
+  fail: { colour: '#ff5a4a', rings: 1, sign: '\u2715' },
+};
+const REDUCED_MOTION = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // Map tools (MRK-56): layer images as bricks of cells (a cell = `step` hexes, odd rows half a hex
 // over when step is 1), the grid's origin, markings, a marking being placed, the ruler.
@@ -453,6 +470,43 @@ export class MapRenderer {
     this.drawUnits(units, selected, mySide, overlay);
     this.drawPlaces(overlay); // over the counters, at the hex's corner, so a garrison never hides it
     if (overlay.tools?.ruler) this.drawRuler(overlay.tools.ruler);
+    if (overlay.pulses?.length) this.drawPulses(overlay.pulses);
+  }
+
+  private drawPulses(pulses: Pulse[]): void {
+    const g = this.g;
+    const base = Math.max(10, Math.min(26, this.pxPerHex() * 0.55));
+    g.save();
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    for (const p of pulses) {
+      const st = PULSE_STYLE[p.kind];
+      const x = this.toScreenX(hexCenterX(p.col, p.row)), y = this.toScreenY(hexCenterY(p.row));
+      const fade = Math.max(0, 1 - p.t);
+      for (let i = 0; i < st.rings; i++) {
+        // Each ring spreads from the counter in turn (held still with reduced motion).
+        const k = REDUCED_MOTION ? 0.5 : (p.t * (p.kind === 'critical' ? 3 : 1.5) + i / st.rings) % 1;
+        const r = base * (1 + (REDUCED_MOTION ? 0.4 + 0.35 * i : 1.6 * k));
+        g.globalAlpha = fade * (REDUCED_MOTION ? 0.9 : 1 - 0.7 * k);
+        g.lineWidth = p.kind === 'critical' ? 4 : 3;
+        g.strokeStyle = 'rgba(0,0,0,0.65)';
+        g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke();
+        g.lineWidth = p.kind === 'critical' ? 2.5 : 1.8;
+        g.strokeStyle = st.colour;
+        g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke();
+      }
+      if (st.sign) {
+        g.globalAlpha = Math.min(1, fade * 1.5);
+        g.font = `bold ${Math.round(base * 0.9)}px system-ui, sans-serif`;
+        const sy = y - base * 1.25;
+        g.lineWidth = 4;
+        g.strokeStyle = 'rgba(0,0,0,0.8)';
+        g.strokeText(st.sign, x + base * 0.95, sy);
+        g.fillStyle = st.colour;
+        g.fillText(st.sign, x + base * 0.95, sy);
+      }
+    }
+    g.restore();
   }
 
   // ---- map tools (MRK-56) ----------------------------------------------------------------
