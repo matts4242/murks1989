@@ -83,6 +83,7 @@ struct ProfilePoint {
     int ground = 0; // metres
     int cover = 0;  // metres above the ground (trees, buildings)
     int terrain = 0;
+    bool surveyed = true; // false: ground, cover and terrain are the general sheet's (MRK-33)
 };
 struct Profile {
     std::vector<ProfilePoint> pts;

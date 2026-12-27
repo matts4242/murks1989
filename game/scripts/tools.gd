@@ -369,6 +369,8 @@ func _show_panel() -> void:
 			if e.get("found", false):
 				text = "%s  %s  ·  %.1f km, %.1f on roads" % [MOBILITY[i][0], duration(float(e["minutes"])),
 					float(e["km"]), float(e["road_km"])]
+				if float(e.get("unsurveyed_km", 0.0)) >= 0.5:
+					text += ", %.1f not surveyed" % float(e["unsurveyed_km"]) # MRK-33: planned on the general map there
 			rows.append(text)
 		d["rows"] = rows
 		d["shown"] = shown_mob

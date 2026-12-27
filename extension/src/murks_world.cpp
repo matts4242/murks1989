@@ -180,6 +180,9 @@ void MurksWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("sandbox_place_civilian", "kind", "hex"), &MurksWorld::sandbox_place_civilian);
     ClassDB::bind_method(D_METHOD("sandbox_remove_civilian", "id"), &MurksWorld::sandbox_remove_civilian);
     ClassDB::bind_method(D_METHOD("get_reveal_hostiles"), &MurksWorld::get_reveal_hostiles);
+    ClassDB::bind_method(D_METHOD("set_reveal_terrain", "on"), &MurksWorld::set_reveal_terrain);
+    ClassDB::bind_method(D_METHOD("get_reveal_terrain"), &MurksWorld::get_reveal_terrain);
+    ClassDB::bind_method(D_METHOD("get_surveyed_percent"), &MurksWorld::get_surveyed_percent);
 }
 
 Dictionary MurksWorld::generate(int seed, int chunks_x, int chunks_y) {
@@ -500,6 +503,7 @@ Dictionary MurksWorld::get_route_estimate(Vector2i from, Vector2i to, int mobili
     d["minutes"] = r.minutes;
     d["km"] = r.km;
     d["road_km"] = r.road_km;
+    d["unsurveyed_km"] = r.unsurveyed_km; // MRK-33: planned on the general sheet there
     PackedVector2Array path;
     if (r.found && world_.map.in_bounds(a)) {
         murks::Vec2 c = murks::hex_center(a);
@@ -633,17 +637,36 @@ Dictionary MurksWorld::get_hex_info(Vector2i hex) const {
     Dictionary d;
     murks::HexCoord h{hex.x, hex.y};
     if (!generated_ || !world_.map.in_bounds(h)) return d;
-    const murks::Hex &x = world_.map.at(h);
+    // What the company knows of the hex (MRK-33): the true hex once surveyed, else the general
+    // sheet's view of it, so the readouts never show ground it has not seen.
+    const int hidx = world_.map.index(h);
+    const bool surveyed = world_.surveyed(murks::SIDE_PLAYER, hidx);
+    const murks::Hex x = world_.known_hex(murks::SIDE_PLAYER, hidx);
     d["col"] = hex.x;
     d["row"] = hex.y;
+    d["surveyed"] = surveyed;
     d["terrain"] = murks::terrain_name(x.terrain);
     d["elevation"] = (int)x.elev;
     d["cover"] = (int)x.cover;
     {
-        // Steepest grade to a neighbouring hex, and which way the ground falls.
+        // Steepest grade to a neighbouring hex, and which way the ground falls (on the smoothed
+        // heights where the hex is not surveyed).
         static const char *kDir[6] = {"east", "north-east", "north-west", "west", "south-west", "south-east"};
-        int dir;
-        double pct = murks::hex_slope(world_.map, hex.x, hex.y, dir);
+        int dir = -1;
+        double pct = 0;
+        if (surveyed) {
+            pct = murks::hex_slope(world_.map, hex.x, hex.y, dir);
+        } else {
+            for (int k = 0; k < 6; ++k) {
+                const murks::HexCoord nb = murks::neighbor(h, k);
+                if (!world_.map.in_bounds(nb)) continue;
+                const double g = 100.0 * (world_.general_elev(hidx) - world_.general_elev(world_.map.index(nb))) / murks::HEX_WIDTH;
+                if (g > pct) {
+                    pct = g;
+                    dir = k;
+                }
+            }
+        }
         d["slope_percent"] = pct;
         d["slope_degrees"] = std::atan(pct / 100.0) * 180.0 / 3.14159265358979323846;
         d["slope_class"] = murks::slope_class(pct);
@@ -652,7 +675,7 @@ Dictionary MurksWorld::get_hex_info(Vector2i hex) const {
     {
         // The planning map's figures for this hex: going off-road per mobility (minutes),
         // cover factors and whether it hides a unit that sits still.
-        const int idx = world_.map.index(h);
+        const int idx = hidx;
         d["going_tracked"] = murks::hex_going(world_, idx, murks::M_TRACKED);
         d["going_wheeled"] = murks::hex_going(world_, idx, murks::M_WHEELED);
         d["going_foot"] = murks::hex_going(world_, idx, murks::M_FOOT);
@@ -1840,6 +1863,14 @@ bool MurksWorld::set_start_time(int day, int hour) { return world_.set_start_tim
 bool MurksWorld::is_clock_started() const { return world_.clock_started(); }
 void MurksWorld::set_reveal_hostiles(bool on) { reveal_hostiles_ = on; }
 bool MurksWorld::get_reveal_hostiles() const { return reveal_hostiles_; }
+// Terrain intelligence (MRK-33): the sandbox's "show all terrain" changes what the company knows
+// (routes plan on it), unlike "show all hostiles"; off again, it knows what it has surveyed.
+void MurksWorld::set_reveal_terrain(bool on) { world_.reveal_player_terrain = on; }
+bool MurksWorld::get_reveal_terrain() const { return world_.reveal_player_terrain; }
+double MurksWorld::get_surveyed_percent() const {
+    if (!generated_ || world_.map.hex_count() == 0) return 100.0;
+    return 100.0 * world_.surveyed_count(murks::SIDE_PLAYER) / world_.map.hex_count();
+}
 
 PackedFloat32Array MurksWorld::get_civilians_snapshot() const {
     PackedFloat32Array out;

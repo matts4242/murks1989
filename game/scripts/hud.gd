@@ -106,6 +106,7 @@ var sbx_hour: OptionButton
 var sbx_time_note: Label
 var sbx_ai: CheckBox
 var sbx_reveal: CheckBox
+var sbx_terrain: CheckBox
 var title_new_game: Button
 var title_campaign: Button
 var title_three_way: Button
@@ -1666,10 +1667,17 @@ func _build_sandbox_panel() -> void:
 	sbx_reveal.tooltip_text = "Display only: every hostile is drawn where it is, seen or not. Spotting is unchanged."
 	sbx_reveal.toggled.connect(func(on: bool) -> void: menu_action.emit("sbx_reveal_%s" % ("on" if on else "off")))
 	col.add_child(sbx_reveal)
+	sbx_terrain = CheckBox.new()
+	sbx_terrain.text = "Show all terrain"
+	sbx_terrain.focus_mode = Control.FOCUS_NONE
+	sbx_terrain.tooltip_text = ("The company knows the whole map: the planning map shows it and routes are planned on the " +
+		"true ground (work board MRK-33). Off again: only what its units have surveyed.")
+	sbx_terrain.toggled.connect(func(on: bool) -> void: menu_action.emit("sbx_terrain_%s" % ("on" if on else "off")))
+	col.add_child(sbx_terrain)
 
 
 ## Fills the sandbox panel. `d`: visible, side, kind, tool ("", "place", "delete"), day, hour,
-## clock_started, hostile_ai, reveal.
+## clock_started, hostile_ai, reveal, terrain.
 func show_sandbox(d: Dictionary) -> void:
 	sandbox_panel.visible = d.get("visible", false)
 	if not sandbox_panel.visible:
@@ -1694,6 +1702,7 @@ func show_sandbox(d: Dictionary) -> void:
 	sbx_time_note.text = "Locked: the clock has moved." if locked else "Can be changed until the clock first moves."
 	sbx_ai.set_pressed_no_signal(d.get("hostile_ai", true))
 	sbx_reveal.set_pressed_no_signal(d.get("reveal", true))
+	sbx_terrain.set_pressed_no_signal(d.get("terrain", false))
 
 
 # --- Order of battle panel ---------------------------------------------------------------

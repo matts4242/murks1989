@@ -1,5 +1,6 @@
 // Headless check of the Murks core: builds the map, runs the simulation and
-// prints timings. Usage: core_bench [hostile_groups] [days]
+// prints timings. Usage: core_bench [hostile_groups] [days] [terrain_intel 1|0]
+// (0: everything known, as before MRK-33, to time the fog's own cost against the same run)
 #include "murks/render_data.hpp"
 #include "murks/sim.hpp"
 
@@ -14,6 +15,7 @@ static double ms(Clock::time_point t) { return std::chrono::duration<double, std
 int main(int argc, char **argv) {
     int groups = argc > 1 ? std::atoi(argv[1]) : 24;
     int days = argc > 2 ? std::atoi(argv[2]) : 2;
+    const bool intel = argc > 3 ? std::atoi(argv[3]) != 0 : true;
     World w;
     auto t0 = Clock::now();
     GenStats g = w.generate(1989, 24, 22);
@@ -28,6 +30,7 @@ int main(int argc, char **argv) {
     std::printf("chunk mesh build: %.2f ms per chunk\n", ms(t0) / 32);
 
     w.setup_scenario(groups);
+    if (!intel) w.set_terrain_intel(false);
     std::printf("units: %zu in %zu formations\n", w.units.size(), w.formations.size());
 
     // Send the recon east and the tanks after them.
@@ -50,6 +53,10 @@ int main(int argc, char **argv) {
     const SimStats &st = w.stats();
     std::printf("simulated %d days (%d ticks) in %.0f ms: %.1f us/tick avg, %.0f us max\n", days, days * 1440, run,
                 st.avg_tick_us, st.max_tick_us);
+    std::printf("terrain intel (MRK-33): %.0f ms surveying (%.0f ms) and re-planning (%.1f%% of the run), %lld re-plans on worse "
+                "ground, %lld onto roads found; player knows %.1f%% of the map\n",
+                st.intel_ms, st.survey_ms, 100.0 * st.intel_ms / run, (long long)st.surprise_replans, (long long)st.better_replans,
+                100.0 * w.surveyed_count(SIDE_PLAYER) / w.map.hex_count());
     std::printf("zones now: hot %d, warm %d, cold %d (alive %d)\n", st.hot, st.warm, st.cold, st.alive);
     std::printf("events %d, contacts %d, destroyed %d; stock: %.0f L diesel, %.1f t ammo, %.0f kg food\n",
                 total_events, contacts, destroyed, w.stock.diesel_l, w.stock.ammo_t, w.stock.food_kg);

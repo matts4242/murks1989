@@ -105,6 +105,34 @@ inline int conceal_spot_hexes(int terrain, bool recon) {
 // Eye and target heights (metres above ground) the spotting and direct-fire model uses.
 constexpr float SPOT_EYE_M = 3.0f;
 constexpr float SPOT_TARGET_M = 2.5f;
+
+// Terrain intelligence (MRK-33): fog of war for the ground itself. Each side knows the whole
+// map only as a general sheet (about 1:1,000,000): water, main roads, major rivers, towns of
+// GENERAL_TOWN_POP or more, and heights smoothed over GENERAL_ELEV_BLOCK hexes (5 km). The
+// rest (forest and wood edges, villages, minor roads, marsh, hedgerows, true relief) is known
+// only where the side has surveyed it: wherever one of its units has had the ground in sight
+// within its spotting range (so weather and night shrink it), around the places it holds, and
+// in its own operating area at the start. Orders are planned on what the side knows; the true
+// ground applies as the unit drives it. All values first estimates.
+constexpr int GENERAL_TOWN_POP = 20000;      // towns this size and up are on the general sheet
+constexpr int GENERAL_ELEV_BLOCK = 10;       // hexes per side of a smoothed-height block (5 km)
+constexpr int SURVEY_TOWN_HEXES = 10;        // a held town: 5 km around it is known
+constexpr int SURVEY_PLACE_HEXES = 4;        // a held village, farm, depot or garage: 2 km
+constexpr int SURVEY_AI_START_HEXES = 60;    // the AI sides start knowing 30 km around their units
+constexpr int SURVEY_PASS_MIN = 30;          // standing units and holdings re-survey this often
+// A unit that finds the ground ahead worse than it planned re-plans its leg on its own (no
+// command delay) once the surprises on this leg add up to more than SURPRISE_REPLAN_FRAC of
+// the leg as planned and at least SURPRISE_REPLAN_MINUTES (a commander pushes through a
+// small wood rather than redraw his route), or the way is blocked; and reports it when the
+// leg comes out more than SURPRISE_REPORT_FRAC longer than planned.
+constexpr float SURPRISE_REPLAN_FRAC = 0.10f;
+constexpr float SURPRISE_REPLAN_MINUTES = 10.0f;
+constexpr float SURPRISE_REPORT_FRAC = 0.15f;
+// A road it had not known of, seen near the way ahead, makes it look for a better way, kept only
+// when it is quicker; at most once every SURPRISE_BETTER_MIN minutes. Worse ground re-plans at
+// most once every SURPRISE_WORSE_MIN (a blocked way at once).
+constexpr int SURPRISE_BETTER_MIN = 20;
+constexpr int SURPRISE_WORSE_MIN = 5;
 // Routes (MRK-20). A move order carries up to MAX_WAYPOINTS waypoints. Each sets the move mode
 // for the leg that leads to it, how long to halt there, and (for a team leader) the formation
 // shape the team takes for that leg. The whole route goes down the chain as one order with one
@@ -206,6 +234,15 @@ struct Unit {
     uint8_t route_pause = RP_NONE;
     HexCoord blocked_hex;         // RP_ENEMY_HEX: the hex it halted in front of
     int64_t route_check = 0;      // next check whether a paused route is clear
+    // Terrain intelligence (MRK-33): where and how far this unit last surveyed the ground.
+    HexCoord survey_at{-1, -1};
+    float survey_r = 0;
+    int64_t replan_after = 0;     // no look for a better way before then (SURPRISE_BETTER_MIN)
+    float leg_plan_min = 0;       // the present leg as planned: minutes on what the side knew
+    float surprise_min = 0;       // minutes the ground found since then has added to it
+    int64_t leg_start = 0;        // when the leg was first planned (re-plans on the way keep it)
+    float leg_orig_min = 0;       // and what it was planned to take then
+    bool leg_reported = false;    // a leg that came out longer than planned has been reported
     int64_t last_adjust_at = -100000; // when the last adjustment was issued
     int adjust_streak = 0;            // adjustments in a row, each within ADJUST_WINDOW of the last
     size_t path_i = 0;
@@ -381,6 +418,7 @@ struct RouteEstimate {
     float minutes = 0;     // at full readiness (a tired unit is up to 40% slower)
     float km = 0;          // along the route, hex centre to hex centre
     float road_km = 0;     // of which on roads
+    float unsurveyed_km = 0; // of which over ground the side has not surveyed (MRK-33)
     std::vector<int> path; // hex indices after the start, up to the end
 };
 
@@ -837,6 +875,9 @@ struct SimStats {
     int kills = 0;  // hostile units destroyed
     int losses = 0; // own units destroyed
     int civilians = 0; // civilian vehicles on the map
+    double survey_ms = 0; // of which surveying
+    double intel_ms = 0;  // terrain intelligence (MRK-33): time spent surveying and re-planning, all ticks
+    int64_t surprise_replans = 0, better_replans = 0;
 };
 
 class World {
@@ -974,6 +1015,47 @@ public:
     // The same step cost for a mobility and move mode, with the road choice made by the caller
     // (move_cost passes road_step). Used by the planning map's going mode.
     float step_minutes(int mobility, int move_mode, int from_idx, int to_idx, bool road, bool planning = false) const;
+    // The same cost from two hexes as given (the true ones, or what a side knows of them).
+    float step_minutes_hex(int mobility, int move_mode, const Hex &a, const Hex &b, bool road, bool planning) const;
+
+    // Terrain intelligence (MRK-33). Off (everything known, as before) until setup_scenario or
+    // a save turns it on; the rules tests' hand-built worlds keep it off unless they ask.
+    bool terrain_intel = false;
+    void set_terrain_intel(bool on);         // on: starts every side knowing nothing surveyed
+    // The sandbox's "show all terrain": the company knows the whole map while it is on (its
+    // surveyed hexes are kept, so turning it off brings back what it had really seen).
+    bool reveal_player_terrain = false;
+    bool surveyed(int side, int idx) const { // the side knows this hex in full detail
+        if (!terrain_intel || side < 0 || side >= SIDE_COUNT) return true;
+        if (side == SIDE_PLAYER && reveal_player_terrain) return true;
+        const auto &b = surveyed_[side];
+        return (size_t)(idx >> 6) < b.size() && ((b[(size_t)idx >> 6] >> (idx & 63)) & 1);
+    }
+    // The hex as the side knows it: the true hex once surveyed, else the general sheet's view
+    // of it (water stays water, a main road stays a road, a big town stays a town, everything
+    // else reads as open ground at the smoothed height).
+    Hex known_hex(int side, int idx) const;
+    Hex general_hex(int idx) const;
+    int general_elev(int idx) const;
+    // A step's cost as the side would plan or estimate it. Both hexes surveyed: the true cost.
+    // off_road: the step as if no road joined the hexes (the planning map's going).
+    float known_step_minutes(int side, int mobility, int move_mode, int from_idx, int to_idx, bool planning,
+                             bool off_road = false) const;
+    // sight_block on the ground as the side knows it (true where surveyed, the general sheet's
+    // heights and no cover elsewhere): the planning map's sight tools, so they never show what
+    // the side has not seen.
+    int known_sight_block(int side, HexCoord a, HexCoord b, float eye, float target) const;
+    // What a unit expects a step to cost (its side's knowledge, the driving rate). Route
+    // previews and ETAs use it, so they never show what the side has not surveyed.
+    float expected_cost(const Unit &u, int from_idx, int to_idx) const;
+    // Surveys from a hex: every hex within `range` whose ground (or its cover) is in sight
+    // from there, plus the hex and its neighbours. Returns how many hexes were new; their
+    // indices go to `fresh` when given.
+    int survey_from(int side, HexCoord at, float range, std::vector<int> *fresh = nullptr);
+    int survey_radius(int side, HexCoord at, int radius); // local knowledge: no sight needed
+    void reveal_terrain(int side);                       // the sandbox's "reveal all terrain"
+    int surveyed_count(int side) const;
+    void update_intel();                                 // every SURVEY_PASS_MIN minutes
     bool road_step(int from_idx, int to_idx) const; // both hexes joined by a road edge
     bool line_of_sight(HexCoord a, HexCoord b, float eye, float target) const;
     // The hex that blocks that sight line: its index along hex_line(a, b) (1 .. n-1), -1 if the
@@ -981,7 +1063,8 @@ public:
     int sight_block(HexCoord a, HexCoord b, float eye, float target) const;
     // Planning (MRK-26): see RouteEstimate. Uses the order pathfinder's scratch space, so it is
     // not const, but it changes no simulation state.
-    RouteEstimate route_estimate(HexCoord a, HexCoord b, int mobility, int move_mode);
+    // Planned on what `side` knows of the ground (MRK-33); unsurveyed_km counts the rest.
+    RouteEstimate route_estimate(HexCoord a, HexCoord b, int mobility, int move_mode, int side = SIDE_PLAYER);
     // Markings (MRK-26). add_marking: the index, or -1 if the kind, points or count are bad.
     int add_marking(const Marking &m);
     bool rename_marking(int i, const std::string &name);
@@ -1312,6 +1395,16 @@ private:
         return pf_;
     }
     std::vector<int32_t> region_; // land region per hex, -1 for water
+    std::vector<uint64_t> surveyed_[SIDE_COUNT]; // MRK-33: one bit per hex and side
+    bool replanning_ = false;                    // MRK-33: start_path is re-planning a leg on the way
+    std::vector<int16_t> general_elev_;          // MRK-33: the smoothed heights, built on first use
+    std::vector<uint8_t> general_cls_;           // MRK-33: what the general sheet shows per hex (GC_ bits)
+    void build_general_elev();
+    void init_intel();                           // the starting knowledge of every side
+    void survey_unit(Unit &u, std::vector<int> *fresh);
+    // Re-plans on worse ground ahead; with may_search, also looks for a better way when it has
+    // found a road it did not know of (within the tick's path budget).
+    void check_surprise(Unit &u, const std::vector<int> &fresh, bool may_search);
     Rng rng_;
     std::vector<Event> events_;
     SimStats stats_;
