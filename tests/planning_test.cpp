@@ -27,6 +27,9 @@ int main() {
     World w;
     w.generate(1989, 24, 22);
     w.setup_scenario(0);
+    // These checks hold the planning figures to the rules on ground the company knows; what it
+    // shows of ground it has not surveyed is checked in intel_test (MRK-33).
+    w.reveal_terrain(SIDE_PLAYER);
     const Map &m = w.map;
 
     // A unit of each mobility (tank: tracked, recon: wheeled, rifles: foot), moving normally.
@@ -177,6 +180,7 @@ int main() {
         World v;
         v.generate(1989, 24, 22);
         v.setup_scenario(0);
+        v.reveal_terrain(SIDE_PLAYER); // known ground: the estimate is the drive (MRK-33)
         int tank = -1;
         for (const Unit &u : v.units)
             if (u.type == U_TANK && u.side == SIDE_PLAYER && u.group < 0) {

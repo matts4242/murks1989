@@ -49,6 +49,8 @@ var show_steps := true           # elevation step lines along hex edges (band si
 var show_tint := true            # elevation tint
 var plan_mode := PLAN_OFF        # the planning mode shown
 var plan_built := -1             # the whole-map mode whose tint image is loaded
+var plan_known := -1.0           # MRK-33: how much of the map the company knew when it was built
+var plan_known_at := 0           # and when (ms)
 var plan_build_ms := 0.0
 var chunk_count := Vector2i.ZERO
 var chunk_size_m := Vector2.ZERO
@@ -129,8 +131,22 @@ func set_plan_mode(mode: int) -> void:
 			img.generate_mipmaps()
 			terrain_mat.set_shader_parameter("plan_tex", ImageTexture.create_from_image(img))
 			plan_built = plan_mode
+			plan_known = world.get_surveyed_percent()
+			plan_known_at = Time.get_ticks_msec()
 			plan_build_ms = (Time.get_ticks_usec() - t0) / 1000.0
 		terrain_mat.set_shader_parameter("plan_mode", 1)
+
+
+## Terrain intelligence (MRK-33): the whole-map tints show only what the company has surveyed,
+## so they are built again once it knows more (at most every 5 s, as a build takes a moment).
+func refresh_plan_knowledge(force := false) -> void:
+	if plan_mode == PLAN_OFF or plan_mode == PLAN_SIGHT or plan_mode == PLAN_INFLUENCE:
+		return
+	var known: float = world.get_surveyed_percent()
+	if not force and (absf(known - plan_known) < 0.00001 or Time.get_ticks_msec() - plan_known_at < 5000):
+		return
+	plan_built = -1
+	set_plan_mode(plan_mode)
 
 
 ## The line-of-sight tint from MurksWorld.get_viewshed.

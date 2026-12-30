@@ -269,6 +269,11 @@ void World::attach_map() {
     next_fire_plan = 1;
     next_fire_request = 1;
     label_land_regions();
+    terrain_intel = false; // MRK-33: a new map starts with everything known until a scenario says otherwise
+    reveal_player_terrain = false;
+    for (auto &b : surveyed_) b.clear();
+    general_elev_.clear();
+    general_cls_.clear();
 }
 
 // Every connected piece of land gets its own number, so a route to an island or across
@@ -565,6 +570,7 @@ void World::setup_scenario(int extra_groups, int kind) {
     }
     for (int f = 0; f < (int)formations.size(); ++f) formations[f].start_combat = effective_combat_units(f);
     setup_holdings();
+    init_intel(); // what each side knows of the ground at the start (MRK-33)
     if (three_way)
         push_event(EV_INFO, -1, false,
                    fmt("Company Murks is billeted at %s. The 7th Guards Remnant is coming from the east and "
@@ -1806,8 +1812,11 @@ bool World::road_step(int from_idx, int to_idx) const {
 
 float World::move_cost(const Unit &u, int from_idx, int to_idx, bool planning) const {
     if (map.at_index(to_idx).terrain == T_WATER) return -1;
+    // Routes are planned on what the unit's side knows of the ground (MRK-33); it drives the
+    // true ground.
     const bool road = road_step(from_idx, to_idx);
-    float c = step_minutes(unit_type_info(u.type).mobility, u.mode, from_idx, to_idx, road, planning);
+    float c = planning ? known_step_minutes(u.side, unit_type_info(u.type).mobility, u.mode, from_idx, to_idx, true)
+                       : step_minutes(unit_type_info(u.type).mobility, u.mode, from_idx, to_idx, road, planning);
     // Officers route round known enemy fire: a cautious one goes well out of his way, a bold one
     // hardly (estimates). Insisted orders go the way the player planned.
     if (planning && c > 0 && u.temperament != OT_NONE && !u.insist && !threat_[u.side].empty()) {
@@ -1827,7 +1836,10 @@ float World::move_cost(const Unit &u, int from_idx, int to_idx, bool planning) c
 }
 
 float World::step_minutes(int mob, int move_mode, int from_idx, int to_idx, bool road, bool planning) const {
-    const Hex &a = map.at_index(from_idx), &b = map.at_index(to_idx);
+    return step_minutes_hex(mob, move_mode, map.at_index(from_idx), map.at_index(to_idx), road, planning);
+}
+
+float World::step_minutes_hex(int mob, int move_mode, const Hex &a, const Hex &b, bool road, bool planning) const {
     if (b.terrain == T_WATER) return -1;
     float c = road ? kRoadCost[mob] : kTerrainCost[mob][b.terrain];
     if (road && (a.features & F_MAJOR_ROAD) && (b.features & F_MAJOR_ROAD)) c *= 0.8f;
@@ -1865,7 +1877,7 @@ int World::sight_block(HexCoord a, HexCoord b, float eye, float target) const {
     return -1;
 }
 
-RouteEstimate World::route_estimate(HexCoord a, HexCoord b, int mobility, int move_mode) {
+RouteEstimate World::route_estimate(HexCoord a, HexCoord b, int mobility, int move_mode, int side) {
     RouteEstimate r;
     if (!map.in_bounds(a) || !map.in_bounds(b) || mobility < 0 || mobility > M_FOOT) return r;
     if (a == b) {
@@ -1876,7 +1888,7 @@ RouteEstimate World::route_estimate(HexCoord a, HexCoord b, int mobility, int mo
     // As start_path: the same minimum step for the heuristic, the same weight and limit.
     float min_step = kRoadCost[mobility] * 0.8f * (move_mode == MV_ROAD ? 0.85f : 1.0f);
     PathResult pr = pathfinder().find(
-        a, b, [&](int f, int t) { return step_minutes(mobility, move_mode, f, t, road_step(f, t), true); }, min_step,
+        a, b, [&](int f, int t) { return known_step_minutes(side, mobility, move_mode, f, t, true); }, min_step,
         r.path, 400000, 1.3f);
     if (!pr.found || r.path.empty()) {
         r.path.clear();
@@ -1885,12 +1897,15 @@ RouteEstimate World::route_estimate(HexCoord a, HexCoord b, int mobility, int mo
     r.found = true;
     int from = map.index(a);
     for (int idx : r.path) {
-        const bool road = road_step(from, idx);
-        r.minutes += step_minutes(mobility, move_mode, from, idx, road); // driven, not planned, cost
+        // Driven, not planned, cost; on the ground the side knows (MRK-33).
+        const Hex ka = known_hex(side, from), kb = known_hex(side, idx);
+        const bool road = (ka.features & F_ROAD) && (kb.features & F_ROAD) && road_step(from, idx);
+        r.minutes += std::max(0.0f, known_step_minutes(side, mobility, move_mode, from, idx, false));
         Vec2 p = hex_center(map.coord_of(from)), q = hex_center(map.coord_of(idx));
         const float km = (float)(std::hypot(q.x - p.x, q.y - p.y) / 1000.0);
         r.km += km;
         if (road) r.road_km += km;
+        if (!surveyed(side, idx)) r.unsurveyed_km += km;
         from = idx;
     }
     return r;
@@ -3083,11 +3098,12 @@ int World::order_rejoin(int unit_id) {
 }
 
 // Minutes for the rest of the unit's present leg.
+// What the unit expects the rest of its leg to take: on the ground its side knows (MRK-33).
 static float leg_cost(const World &w, const Unit &u) {
     float cost = 0;
     int from = w.map.index(u.pos);
     for (size_t i = u.path_i; i < u.path.size(); ++i) {
-        cost += std::max(0.0f, w.move_cost(u, from, u.path[i]));
+        cost += std::max(0.0f, w.expected_cost(u, from, u.path[i]));
         from = u.path[i];
     }
     return cost;
@@ -3170,9 +3186,24 @@ void World::start_path(Unit &u, HexCoord target, OrderKind kind, bool announce) 
     u.dest = target;
     deploy_if_off_road(u);
     u.step_cost = move_cost(u, map.index(u.pos), u.path[0]);
+    // The leg as planned, on what the side knows: surprises on the way count against it (MRK-33).
+    u.surprise_min = 0;
+    u.leg_plan_min = 0;
+    if (terrain_intel) {
+        int from = map.index(u.pos);
+        for (int idx : u.path) {
+            u.leg_plan_min += std::max(0.0f, expected_cost(u, from, idx));
+            from = idx;
+        }
+    }
+    if (!replanning_) {
+        u.leg_start = time_min;
+        u.leg_orig_min = u.leg_plan_min;
+        u.leg_reported = false;
+    }
     if (announce) {
-        float cost = move_cost(u, map.index(u.pos), u.path[0]);
-        for (size_t i = 1; i < u.path.size(); ++i) cost += std::max(0.0f, move_cost(u, u.path[i - 1], u.path[i]));
+        float cost = std::max(0.0f, expected_cost(u, map.index(u.pos), u.path[0])); // what the side knows (MRK-33)
+        for (size_t i = 1; i < u.path.size(); ++i) cost += std::max(0.0f, expected_cost(u, u.path[i - 1], u.path[i]));
         int mins = (int)cost;
         push_event(EV_ORDER, u.id, false,
                    fmt("%s moving: %.0f km, about %dh%02d.", u.name.c_str(), u.path.size() * 0.5, mins / 60, mins % 60));
@@ -3461,6 +3492,7 @@ void World::tick() {
     update_standoff();
     if (hostile_ai) update_ai();
     if (time_min % 60 == 0) update_logistics();
+    if (terrain_intel && time_min % SURVEY_PASS_MIN == 0) update_intel(); // MRK-33
     if (time_min % 5 == 0) update_seat();
     update_influence();
     if (time_min % 1440 == 6 * 60) write_diary_day();
@@ -4209,6 +4241,23 @@ void World::update_movement() {
             u.pos = map.coord_of(u.path[u.path_i++]);
             u.fuel = std::max(0.0f, u.fuel - ti.fuel_per_hex);
             u.readiness = std::max(20.0f, u.readiness - 0.08f);
+            // A new hex: the ground in sight is surveyed, and worse ground ahead than the unit
+            // planned on makes it plan the leg again (MRK-33).
+            // Every second hex is enough: the views from neighbouring hexes nearly match.
+            if (terrain_intel && !u.embarked && !u.removed &&
+                (hex_distance(u.pos, u.survey_at) >= 2 || effective_spot_range(u) > u.survey_r + 0.01f)) {
+                thread_local std::vector<int> fresh;
+                fresh.clear();
+                survey_unit(u, &fresh);
+                if (!fresh.empty() && u.moving()) {
+                    std::sort(fresh.begin(), fresh.end());
+                    check_surprise(u, fresh, paths_this_tick_ < MAX_PATHS_PER_TICK); // a new leg's first step is costed below
+                    if (!u.moving()) {
+                        halted_by_enemy = true; // halted, not arrived (it has reported why)
+                        break;
+                    }
+                }
+            }
             if (u.moving()) {
                 deploy_if_off_road(u);
                 u.step_cost = move_cost(u, map.index(u.pos), u.path[u.path_i]);
@@ -5633,7 +5682,7 @@ bool World::set_start_time(int day, int hour) {
 // ------------------------------------------------------------------------------------
 
 namespace {
-constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'O'}; // v24: the web branch merged in (v21 war diary, v22 seat of the company, v23 garage work (MRK-73), the sphere of influence) on top of v20: officers; v19: units' HQ links (MRK-36); v18: fire plans; v17: no-fire areas, danger close; v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
+constexpr char kSaveMagic[8] = {'M', 'U', 'R', 'K', 'S', 'S', 'V', 'P'}; // v25: terrain intelligence (MRK-33); v24: the web branch merged in (v21 war diary, v22 seat of the company, v23 garage work (MRK-73), the sphere of influence) on top of v20: officers; v19: units' HQ links (MRK-36); v18: fire plans; v17: no-fire areas, danger close; v16: fire support requests and pools; v15: weather; v14: engineers (courses, building, garages and depots); v13: reinforcement requests (MRK-07); v12: civilians (MRK-34), the scenario kind (three-way)
 
 struct SaveWriter {
     std::vector<uint8_t> b;
@@ -5751,6 +5800,38 @@ template <typename A, typename U> void io_unit(A &a, U &u) {
     // v20: officers.
     a.str(u.officer); a.pod(u.temperament); a.pod(u.experience); a.pod(u.trust); a.pod(u.officer_alive);
     a.pod(u.officer_replaced_at); a.pod(u.insist); a.pod(u.gone_to_ground); a.pod(u.pending.insist);
+    a.pod(u.survey_at); a.pod(u.survey_r); a.pod(u.replan_after); a.pod(u.leg_plan_min); a.pod(u.surprise_min);
+    a.pod(u.leg_start); a.pod(u.leg_orig_min); a.pod(u.leg_reported); // v25: terrain intelligence (MRK-33)
+}
+
+// v25: a side's surveyed hexes (MRK-33), as runs of equal 64-bit words: mostly all-unknown or
+// all-known, so a whole map of bits saves to a few kilobytes.
+static void write_bits(SaveWriter &w, const std::vector<uint64_t> &b) {
+    w.pod((uint32_t)b.size());
+    for (size_t i = 0; i < b.size();) {
+        size_t j = i + 1;
+        while (j < b.size() && b[j] == b[i] && j - i < 0xFFFFFFFFu) ++j;
+        w.pod((uint32_t)(j - i));
+        w.pod(b[i]);
+        i = j;
+    }
+}
+
+static bool read_bits(SaveReader &r, std::vector<uint64_t> &b, size_t words) {
+    uint32_t n = 0;
+    r.pod(n);
+    if (!r.ok || (n != 0 && n != words)) return false;
+    b.assign(n, 0);
+    for (size_t i = 0; i < n && r.ok;) {
+        uint32_t run = 0;
+        uint64_t v = 0;
+        r.pod(run);
+        r.pod(v);
+        if (!r.ok || run == 0 || run > n - i) return false;
+        std::fill(b.begin() + i, b.begin() + i + run, v);
+        i += run;
+    }
+    return r.ok;
 }
 
 template <typename A, typename H> void io_holding(A &a, H &h) {
@@ -5841,6 +5922,9 @@ std::vector<uint8_t> World::save_state() const {
     w.pod((uint32_t)diary_day_.notes.size());
     for (const auto &n : diary_day_.notes) w.str(n);
     w.pod(seat_stage); w.pod(cp_since); // v22
+    // v25: terrain intelligence (MRK-33), also before the scenario kind.
+    w.pod(terrain_intel); w.pod(reveal_player_terrain);
+    for (const auto &b : surveyed_) write_bits(w, b);
     w.pod(scenario); // v12 (three-way; v11 on its own branch)
     w.pod((uint32_t)reinforcements.size()); // v13
     for (const auto &q : reinforcements) { w.pod(q.unit); w.pod(q.count); w.pod(q.asked); w.pod(q.due); }
@@ -5959,6 +6043,14 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     int64_t cps = -1;
     r.pod(seat); r.pod(cps);
     if (seat > SEAT_BASE) return fail("save is truncated or corrupt");
+    bool intel_on = false, intel_reveal = false; // v25: terrain intelligence (MRK-33)
+    r.pod(intel_on); r.pod(intel_reveal);
+    std::vector<uint64_t> svy[SIDE_COUNT];
+    const size_t svy_words = ((size_t)map.hex_count() + 63) / 64;
+    for (auto &b : svy)
+        if (!read_bits(r, b, svy_words)) return fail("save is truncated or corrupt");
+    for (const auto &b : svy)
+        if (intel_on != !b.empty()) return fail("save is corrupt");
     uint8_t scn = SC_CONTRACT;
     r.pod(scn);
     uint32_t n_reinf = 0;
@@ -6026,6 +6118,7 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
         r.pod(j.garage); r.pod(j.kind); r.pod(j.unit); r.pod(j.count); r.pod(j.built); r.pod(j.handed); r.pod(j.due);
         r.pod(j.ordered); r.pod(j.dm_each); r.pod(j.minutes_each); r.pod(j.crew_each); r.pod(j.squad_men); r.str(j.model);
     }
+
     for (const auto &fp : fps) {
         if (fp.pool < 1 || fp.pool > FS_POOLS) return fail("save is corrupt");
         for (const auto &h : fp.targets)
@@ -6119,6 +6212,10 @@ bool World::load_state(const uint8_t *data, size_t size, std::string *error) {
     scenario = scn;
     reinforcements = std::move(reinf);
     garage_jobs = std::move(gjs);
+    terrain_intel = intel_on; // MRK-33
+    reveal_player_terrain = intel_reveal;
+    for (int k = 0; k < SIDE_COUNT; ++k) surveyed_[k] = std::move(svy[k]);
+    if (intel_on && general_elev_.size() != (size_t)map.hex_count()) build_general_elev();
     weather = wx;
     ground_wet = wet;
     weather_since = wx_since;

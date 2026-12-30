@@ -293,7 +293,8 @@ func _refresh_sandbox_panel() -> void:
 	var t := int(world.get_objectives()["time_minutes"])
 	hud.show_sandbox({"visible": true, "side": sbx_side, "kind": sbx_kind, "tool": sbx_tool,
 		"day": 14 + t / 1440, "hour": (t % 1440) / 60, "clock_started": world.is_clock_started(),
-		"hostile_ai": world.get_hostile_ai(), "reveal": world.get_reveal_hostiles()})
+		"hostile_ai": world.get_hostile_ai(), "reveal": world.get_reveal_hostiles(),
+		"terrain": world.get_reveal_terrain()})
 
 
 func _sandbox_set_tool(tool: String) -> void:
@@ -413,6 +414,7 @@ func _process(delta: float) -> void:
 	var _t_start := Time.get_ticks_usec()
 	if not hud.is_modal():
 		_keyboard_pan(delta)
+	map_view.refresh_plan_knowledge() # MRK-33: the planning tints follow what the company knows
 
 	var eff := effective_speed()
 	if eff > 0:
@@ -1012,6 +1014,11 @@ func _on_menu_action(name: String) -> void:
 			world.set_reveal_hostiles(name == "sbx_reveal_on")
 			_refresh_snapshot()
 			_refresh_sandbox_panel()
+		"sbx_terrain_on", "sbx_terrain_off":
+			# MRK-33: the company knows the whole map (routes plan on it) until turned off again.
+			world.set_reveal_terrain(name == "sbx_terrain_on")
+			map_view.refresh_plan_knowledge(true)
+			_refresh_sandbox_panel()
 		"continue":
 			if FileAccess.file_exists(SAVE_FILE):
 				hud.hide_title()
@@ -1109,6 +1116,8 @@ func _open_order_menu(screen_pos: Vector2) -> void:
 	var where := "off the map"
 	if not hi.is_empty():
 		var bits: Array[String] = [String(hi["terrain"]), "%d m" % int(hi["elevation"]), _slope_text(hi)]
+		if not hi.get("surveyed", true):
+			bits[0] = "not surveyed (map: %s)" % String(hi["terrain"]).to_lower()
 		if hi.get("major_road", false): bits.append("main road")
 		elif hi.get("road", false): bits.append("road")
 		if hi.get("bridge", false): bits.append("bridge")
@@ -1958,12 +1967,20 @@ func _plan_text(info: Dictionary, hex: Vector2i) -> String:
 
 
 func _update_status() -> void:
-	var hex := world.world_to_hex(get_global_mouse_position())
+	hud.set_status(_status_text(get_global_mouse_position()))
+
+
+## The status-bar line for the map point `pos` (world metres), "" off the map.
+func _status_text(pos: Vector2) -> String:
+	var hex := world.world_to_hex(pos)
 	var info: Dictionary = world.get_hex_info(hex)
 	if info.is_empty():
-		hud.set_status("")
-		return
+		return ""
 	var bits: Array[String] = [String(info["terrain"]), "%d m" % int(info["elevation"]), _slope_text(info)]
+	if not info.get("surveyed", true):
+		# MRK-33: only the general map's view of it; units survey what they see.
+		bits[0] = "Not surveyed (map: %s)" % String(info["terrain"]).to_lower()
+		bits[1] = "about %d m" % int(info["elevation"])
 	var pt := _plan_text(info, hex)
 	if pt != "":
 		bits.insert(0, pt)
@@ -1972,20 +1989,20 @@ func _update_status() -> void:
 	if info.get("rail", false): bits.append("railway")
 	if info.get("bridge", false): bits.append("bridge")
 	elif info.get("river", false): bits.append("river")
-	var civ := civilian_at(get_global_mouse_position())
+	var civ := civilian_at(pos)
 	if civ >= 0:
 		bits.insert(0, _civilian_text(civ))
 	if info.has("settlement"):
 		bits.append("%s (pop. %s)" % [info["settlement"], hud._thousands(int(info["population"]))])
 	else:
 		bits.append(String(info["place"]))
-	var ll: Vector2 = world.world_to_lonlat(get_global_mouse_position())
+	var ll: Vector2 = world.world_to_lonlat(pos)
 	var where := "Hex %d,%d" % [hex.x, hex.y]
 	if not is_nan(ll.x):
 		where += "  %.3f°%s %.3f°%s" % [absf(ll.y), "N" if ll.y >= 0 else "S", absf(ll.x), "E" if ll.x >= 0 else "W"]
 	if tools.show_km_grid:
-		where += "  GR " + world.get_grid_ref(get_global_mouse_position())
-	hud.set_status("%s   %s" % [where, "  ·  ".join(bits)])
+		where += "  GR " + world.get_grid_ref(pos)
+	return "%s   %s" % [where, "  ·  ".join(bits)]
 
 
 ## The civilian (MRK-34) under a map point, -1 none: within its counter, the top one of a stack.
@@ -2894,10 +2911,18 @@ func _run_uitest() -> void:
 			if absf(with_lines.get_pixel(x, y).v - plain.get_pixel(x, y).v) > 0.04:
 				changed += 1
 	check.call(changed > 800, "the contours show in the hills (%d of 27,940 sampled pixels differ)" % changed)
+	# The readout of surveyed ground (the hills are far from the company, so it is shown known for
+	# this check; unsurveyed ground reads the general map's smoothed slope, MRK-33).
+	var steep_unsurveyed: Dictionary = world.get_hex_info(Vector2i(900, 1330))
+	world.set_reveal_terrain(true)
 	var steep: Dictionary = world.get_hex_info(Vector2i(900, 1330))
 	var flat: Dictionary = world.get_hex_info(world.world_to_hex(cam_was))
+	world.set_reveal_terrain(false)
 	check.call(float(steep["slope_percent"]) > float(flat["slope_percent"]) and _slope_text(steep).contains("down to the") ,
 		"the hex readout gives the slope: hills \"%s\", home \"%s\"" % [_slope_text(steep), _slope_text(flat)])
+	check.call(not steep_unsurveyed.get("surveyed", true) and float(steep_unsurveyed["slope_percent"]) < float(steep["slope_percent"]),
+		"unsurveyed, the same hills read gentler: the general map's heights (%.0f%% against %.0f%%)" %
+		[float(steep_unsurveyed["slope_percent"]), float(steep["slope_percent"])])
 	camera.zoom = Vector2.ONE * 0.024   # 12 px per hex
 	await _frames(3)
 	check.call(map_view.topo_lod == 1 and is_equal_approx(float(tm.get_shader_parameter("contour_interval")), 100.0), "further out the contours are 100 m apart")
@@ -3353,6 +3378,21 @@ func _run_uitest() -> void:
 	await _frames(1)
 	var fresh_world := world.get_objectives()
 	check.call(world.get_hostile_ai() and int(fresh_world["outcome"]) == 0, "and on again; no outcome in the sandbox")
+	# Terrain intelligence (MRK-33): far from the company the ground is not surveyed, and the
+	# status bar says so; the sandbox's Show all terrain lets the company know it all.
+	var far_hex := world.world_to_hex(sbx_cam) + Vector2i(200, 0)
+	var far_info: Dictionary = world.get_hex_info(far_hex)
+	check.call(not far_info.is_empty() and not far_info.get("surveyed", true), "ground 100 km off is not surveyed")
+	check.call(_status_text(world.hex_to_world(far_hex)).contains("Not surveyed"), "the status bar reads \"Not surveyed\" there")
+	var known_before: float = world.get_surveyed_percent()
+	hud.sbx_terrain.button_pressed = true
+	await _frames(1)
+	check.call(world.get_reveal_terrain() and world.get_hex_info(far_hex).get("surveyed", false) and world.get_surveyed_percent() > 99.9,
+		"Show all terrain: the company knows the whole map")
+	hud.sbx_terrain.button_pressed = false
+	await _frames(1)
+	check.call(not world.get_reveal_terrain() and absf(world.get_surveyed_percent() - known_before) < 0.001,
+		"and off again: what it had surveyed (%.2f%% of the map)" % known_before)
 	camera.position = sbx_cam
 	camera.zoom = sbx_zoom
 	await _frames(2)

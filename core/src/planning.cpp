@@ -26,6 +26,8 @@ const uint32_t kGoingTint[6] = {
     tint8(190, 25, 35, 170),   // slower still
 };
 const uint32_t kImpassable = tint8(30, 45, 95, 150);
+// Ground the company has not surveyed (MRK-33): the planning map shows nothing it doesn't know.
+const uint32_t kNotSurveyed = tint8(110, 110, 120, 150);
 
 int going_band(float ratio) {
     int k = 0;
@@ -84,10 +86,11 @@ float hex_going(const World &w, int idx, int mobility) {
     for (int d = 0; d < 6; ++d) {
         HexCoord nb = neighbor(h, d);
         if (!m.in_bounds(nb) || m.at(nb).terrain == T_WATER) continue;
-        sum += w.step_minutes(mobility, MV_HASTY, m.index(nb), idx, false);
+        // As the company knows the ground (MRK-33): the true step once both hexes are surveyed.
+        sum += w.known_step_minutes(SIDE_PLAYER, mobility, MV_HASTY, m.index(nb), idx, false, true);
         ++n;
     }
-    if (n == 0) return w.step_minutes(mobility, MV_HASTY, idx, idx, false);
+    if (n == 0) return w.known_step_minutes(SIDE_PLAYER, mobility, MV_HASTY, idx, idx, false, true);
     return sum / (float)n;
 }
 
@@ -102,7 +105,9 @@ void build_plan_rgba(const World &w, int mode, std::vector<uint8_t> &rgba) {
             const int idx = m.index({c, r});
             const Hex &hx = m.at_index(idx);
             uint32_t t = 0;
-            if (mob >= 0) {
+            if (hx.terrain != T_WATER && !w.surveyed(SIDE_PLAYER, idx)) {
+                t = kNotSurveyed;
+            } else if (mob >= 0) {
                 float g = hex_going(w, idx, mob);
                 t = g < 0 ? kImpassable : kGoingTint[going_band(g / open)];
             } else if (mode == PLAN_COVER) {
@@ -120,7 +125,7 @@ void build_plan_rgba(const World &w, int mode, std::vector<uint8_t> &rgba) {
     }
 }
 
-void plan_key(int mode, std::vector<PlanKey> &out) {
+static void plan_key_body(int mode, std::vector<PlanKey> &out) {
     out.clear();
     const int mob = plan_mobility(mode);
     if (mob >= 0) {
@@ -215,6 +220,14 @@ void plan_key(int mode, std::vector<PlanKey> &out) {
     }
 }
 
+void plan_key(int mode, std::vector<PlanKey> &out) {
+    plan_key_body(mode, out);
+    if (mode == PLAN_OFF || mode == PLAN_INFLUENCE) return;
+    out.push_back({kNotSurveyed, "Not surveyed",
+                   "Known only from the general map: planned as open ground at smoothed heights, with main roads, "
+                   "big towns and water. Units survey what they see."});
+}
+
 uint32_t sight_tint(int kind) {
     switch (kind) {
         case 0: return tint8(255, 236, 170, 46);
@@ -299,7 +312,7 @@ void viewshed(const World &w, HexCoord from, float eye_m, float target_m, int ra
                 t = sight_tint(2);
             } else {
                 ++out.total;
-                bool seen = w.line_of_sight(from, h, eye_m, target_m);
+                bool seen = w.known_sight_block(SIDE_PLAYER, from, h, eye_m, target_m) == -1; // MRK-33
                 if (seen) ++out.seen;
                 t = sight_tint(seen ? 0 : 1);
             }
@@ -325,13 +338,15 @@ static void finish_profile(const World &w, const std::vector<HexCoord> &hexes, P
             Vec2 p = hex_center(hexes[i - 1]), q = hex_center(c);
             km += std::hypot(q.x - p.x, q.y - p.y) / 1000.0;
         }
-        const Hex &h = w.map.at(c);
+        const int idx = w.map.index(c);
+        const Hex h = w.known_hex(SIDE_PLAYER, idx); // what the company knows of it (MRK-33)
         ProfilePoint pp;
         pp.hex = c;
         pp.km = (float)km;
         pp.ground = std::max<int>(0, h.elev);
         pp.cover = h.cover;
         pp.terrain = h.terrain;
+        pp.surveyed = w.surveyed(SIDE_PLAYER, idx);
         if (!out.pts.empty()) {
             const ProfilePoint &b = out.pts.back();
             const int dz = pp.ground - b.ground;
@@ -350,7 +365,7 @@ void profile_line(const World &w, HexCoord a, HexCoord b, float eye_m, float tar
     finish_profile(w, line, out);
     out.eye_m = eye_m;
     out.target_m = target_m;
-    out.block = out.pts.size() == line.size() ? w.sight_block(a, b, eye_m, target_m) : -2;
+    out.block = out.pts.size() == line.size() ? w.known_sight_block(SIDE_PLAYER, a, b, eye_m, target_m) : -2;
 }
 
 void profile_route(const World &w, const std::vector<HexCoord> &hexes, Profile &out) {

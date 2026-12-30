@@ -231,6 +231,9 @@ public:
     int sandbox_place_civilian(int kind, Vector2i hex);
     bool sandbox_remove_civilian(int id);
     bool get_reveal_hostiles() const;
+    void set_reveal_terrain(bool on); // MRK-33
+    bool get_reveal_terrain() const;
+    double get_surveyed_percent() const;
 
 protected:
     static void _bind_methods();

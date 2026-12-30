@@ -19,6 +19,7 @@ add_library(murks_core STATIC
     core/src/render_data.cpp
     core/src/sim.cpp
     core/src/civilians.cpp
+    core/src/intel.cpp
     core/src/weather.cpp
 )
 target_include_directories(murks_core PUBLIC core/include)
@@ -135,6 +136,10 @@ target_link_libraries(fire_request_test PRIVATE murks_core)
 # Officers: temperament, stopping short, Insist, routing round fire, going to ground, experience, killed and replaced. build/officer_test
 add_executable(officer_test tests/officer_test.cpp)
 target_link_libraries(officer_test PRIVATE murks_core)
+
+# Terrain intelligence (MRK-33): the general sheet, surveying by sight, routes on assumed ground and re-plans, save/load. build/intel_test
+add_executable(intel_test tests/intel_test.cpp)
+target_link_libraries(intel_test PRIVATE murks_core)
 
 # Real-map 4-day scripted runs over several seeds (needs zlib). build/playtest game/data/poland_1989.murkz 4 active 1989 8
 find_package(ZLIB)
