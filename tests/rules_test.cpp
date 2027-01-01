@@ -217,6 +217,37 @@ int main() {
               "v3 saves are refused");
     }
 
+    // Line of sight through scattered woods (MRK-30): on flat ground a 6 m scattered-woods hex
+    // thins the line, two are seen through, the third blocks; forest, towns and ground still block.
+    {
+        World w = flat_world();
+        const HexCoord a{10, 30}, b{20, 30};
+        auto set = [&](int col, uint8_t terrain, uint8_t cover) {
+            Hex &h = w.map.at(col, 30);
+            h.terrain = terrain;
+            h.cover = cover;
+        };
+        check(w.line_of_sight(a, b, SPOT_EYE_M, SPOT_TARGET_M), "flat open ground: clear sight");
+        set(13, T_OPEN, 6);
+        check(w.line_of_sight(a, b, SPOT_EYE_M, SPOT_TARGET_M), "one scattered-woods hex thins the line, not blocks it");
+        set(16, T_FIELDS, 6);
+        check(w.line_of_sight(a, b, SPOT_EYE_M, SPOT_TARGET_M), "two scattered-woods hexes are still seen through");
+        set(18, T_OPEN, 6);
+        check(w.sight_block(a, b, SPOT_EYE_M, SPOT_TARGET_M) == 8, "the third scattered-woods hex blocks, and is the one named");
+        set(16, T_OPEN, 0);
+        set(18, T_OPEN, 0);
+        set(15, T_FOREST, 18);
+        check(w.sight_block(a, b, SPOT_EYE_M, SPOT_TARGET_M) == 5, "a forest hex still blocks outright");
+        set(15, T_URBAN, 12);
+        check(!w.line_of_sight(a, b, SPOT_EYE_M, SPOT_TARGET_M), "a town hex still blocks outright");
+        set(15, T_OPEN, 0);
+        w.map.at(15, 30).elev = 110;
+        check(!w.line_of_sight(a, b, SPOT_EYE_M, SPOT_TARGET_M), "a rise in the ground still blocks");
+        w.map.at(15, 30).elev = 100;
+        check(w.line_of_sight(a, b, 30.0f, SPOT_TARGET_M) && w.sight_block(a, b, 30.0f, SPOT_TARGET_M) == -1,
+              "a 30 m mast sees over scattered woods without counting them");
+    }
+
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

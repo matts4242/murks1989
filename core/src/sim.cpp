@@ -1867,12 +1867,16 @@ int World::sight_block(HexCoord a, HexCoord b, float eye, float target) const {
     if (n <= 1) return -1;
     auto ground = [&](HexCoord h) { return (float)std::max<int>(0, map.at(h).elev); };
     float ea = ground(a) + eye, eb = ground(b) + target;
+    int thin = 0; // scattered-woods hexes whose cover the line has passed through (MRK-30)
     for (int i = 1; i < n; ++i) {
         if (!map.in_bounds(line[i])) return -2;
         const Hex &h = map.at(line[i]);
-        float obstacle = std::max<int>(0, h.elev) + h.cover;
+        const float g = (float)std::max<int>(0, h.elev);
         float ray = ea + (eb - ea) * ((float)i / n);
-        if (obstacle > ray) return i;
+        if (g + h.cover <= ray) continue;
+        if (g > ray) return i; // the ground itself
+        const bool thin_cover = h.cover <= THIN_COVER_MAX_M && h.terrain != T_FOREST && h.terrain != T_URBAN;
+        if (!thin_cover || ++thin >= THIN_HEXES_BLOCK) return i;
     }
     return -1;
 }
